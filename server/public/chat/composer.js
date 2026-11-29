@@ -525,31 +525,39 @@
       return `${Math.round(h / 24)} 天后重置`;
     }
 
+    // usage of the account this tab's node is logged into, read by TAKT through Claude Code's /usage
+    function currentUsage(tab) {
+      const t = tab && tab.tabObj;
+      return (t && window.TaktUsage && window.TaktUsage.forNode(t.nodeId)) || null;
+    }
+
     function usageRowsHtml(usage) {
       if (!usage) return '';
+      // shown as remaining, like UsageBar
       const row = (label, item) => {
         if (!item || typeof item.pct !== 'number') return '';
-        const pct = Math.max(0, Math.min(100, Math.round(item.pct)));
-        const tone = pct >= 90 ? ' is-crit' : pct >= 75 ? ' is-warn' : '';
+        const rem = Math.max(0, Math.min(100, Math.round(100 - item.pct)));
+        const tone = rem <= 10 ? ' is-crit' : rem <= 25 ? ' is-warn' : '';
+        const reset = item.resetsAt ? formatResetIn(item.resetsAt) : (item.resetsText ? `${item.resetsText} 重置` : '');
         return `
           <div class="cc-quota${tone}">
-            <div class="cc-quota-top"><span>${label}</span><span><b>${pct}%</b>${item.resetsAt ? ` · ${Md.escapeHtml(formatResetIn(item.resetsAt))}` : ''}</span></div>
-            <div class="cc-meter"><i style="width:${pct}%"></i></div>
+            <div class="cc-quota-top"><span>${label}</span><span><b>${rem}%</b>${reset ? ` · ${Md.escapeHtml(reset)}` : ''}</span></div>
+            <div class="cc-meter"><i style="width:${rem}%"></i></div>
           </div>`;
       };
-      const rows = [row('5 小时', usage.fiveHour), row('本周', usage.week), row('本周 · Opus', usage.weekOpus)].filter(Boolean).join('');
+      const rows = [row('5 小时余量', usage.fiveHour), row('1 周余量', usage.week), row('1 周 · Opus', usage.weekOpus)].filter(Boolean).join('');
       if (!rows) return '';
       const ago = usage.fetchedAt ? Math.max(0, Math.round((Date.now() - usage.fetchedAt) / 60000)) : -1;
       return `
         <div class="cc-menu-sep"></div>
-        <div class="cc-ctx-head"><span>用量</span><span class="cc-ctx-nums">${ago >= 0 ? `Claude Code 缓存 · ${ago < 1 ? '刚刚' : `${ago} 分钟前`}` : ''}</span></div>
+        <div class="cc-ctx-head"><span>用量${usage.plan ? ` · ${Md.escapeHtml(usage.plan)}` : ''}</span><span class="cc-ctx-nums">${ago >= 0 ? `/usage · ${ago < 1 ? '刚刚' : `${ago} 分钟前`}` : ''}</span></div>
         ${rows}`;
     }
 
     function renderCtxMenu() {
       const st = (currentTab && currentTab.state) || {};
       const ctx = st.contextUsage;
-      const usage = currentTab && currentTab.offlineMeta && currentTab.offlineMeta.usage;
+      const usage = currentUsage(currentTab);
       let html = '';
       if (ctx) {
         const total = Number(ctx.totalTokens || 0);
@@ -656,6 +664,7 @@
         tabView.attachments.length,
         st.suggestion || '',
         (st.pendingUsers || []).length,
+        JSON.stringify(currentUsage(tabView)),
       ]);
       if (!changedTab && sig === lastRenderSig) {
         updateSuggestion();
@@ -677,21 +686,22 @@
       modelBtn.title = busy ? 'Claude 工作时不能切换模型' : `模型与思考强度${effort ? `（当前 ${effort}）` : ''}`;
 
       // One meter for context; usage (5h / week) lives in its popover and only tints the meter when it runs low
-      const usage = tabView.offlineMeta && tabView.offlineMeta.usage;
+      const usage = currentUsage(tabView);
       const u5 = usage && usage.fiveHour && typeof usage.fiveHour.pct === 'number' ? usage.fiveHour.pct : -1;
       const uw = usage && usage.week && typeof usage.week.pct === 'number' ? usage.week.pct : -1;
       const quotaHigh = Math.max(u5, uw);
       const hasCtx = Boolean(ctx && typeof ctx.percentage === 'number');
-      if (hasCtx || quotaHigh >= 0) {
-        const pct = hasCtx ? Math.min(100, Math.max(0, Math.round(ctx.percentage))) : Math.round(u5 >= 0 ? u5 : uw);
+      // the ring is the context meter; the account's usage (status bar) only tints it when it runs low
+      if (hasCtx) {
+        const pct = Math.min(100, Math.max(0, Math.round(ctx.percentage)));
         const circ = 2 * Math.PI * 9;
         ctxArc.style.strokeDasharray = `${circ}`;
         ctxArc.style.strokeDashoffset = `${circ * (1 - pct / 100)}`;
         const crit = pct >= 90 || quotaHigh >= 90;
         ctxBtn.classList.toggle('is-crit', crit);
         ctxBtn.classList.toggle('is-warn', !crit && (pct >= 75 || quotaHigh >= 75));
-        ctxPct.textContent = hasCtx ? `${pct}%` : `5h ${pct}%`;
-        ctxBtn.title = `${hasCtx ? `上下文 ${pct}%` : '上下文：暂无'}${u5 >= 0 ? ` · 5 小时用量 ${Math.round(u5)}%` : ''}${uw >= 0 ? ` · 本周 ${Math.round(uw)}%` : ''}`;
+        ctxPct.textContent = `${pct}%`;
+        ctxBtn.title = `上下文 ${pct}%${u5 >= 0 ? ` · 5 小时余量 ${Math.round(100 - u5)}%` : ''}${uw >= 0 ? ` · 1 周余量 ${Math.round(100 - uw)}%` : ''}`;
         ctxBtn.hidden = false;
       } else {
         ctxBtn.hidden = true;

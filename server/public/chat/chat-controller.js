@@ -90,7 +90,7 @@
         const q = new URLSearchParams({
           nodeId: t.nodeId || '',
           cwd: t.cwd || '',
-          parts: 'usage,models,current,commands',
+          parts: 'models,current,commands', // usage comes from /usage (window.TaktUsage), not the cache
         });
         if (force) q.set('force', '1');
         const res = await fetch(`/api/claude-meta?${q.toString()}`, { cache: 'no-store' });
@@ -439,6 +439,11 @@
       return tv.globalExpand;
     }
 
+    // usage numbers changed (status bar poller): redraw the composer / empty state
+    function rerender() {
+      scheduleRender(false);
+    }
+
     function isExpandAll() {
       const tv = activeView();
       return Boolean(tv && tv.globalExpand);
@@ -459,6 +464,7 @@
       toggleFind,
       toggleExpandAll,
       isExpandAll,
+      rerender,
       hasActiveFocus,
     };
   }

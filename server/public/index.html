@@ -1855,6 +1855,56 @@
       background: var(--danger);
     }
 
+    /* ---- Claude usage (UsageBar style): split ring = top 5-hour, bottom weekly remaining ---- */
+    .status-usage {
+      display: inline-flex; align-items: center; gap: 8px; height: 22px; padding: 0 6px;
+      border: none; border-radius: var(--radius-sm); background: transparent; cursor: pointer;
+      color: var(--text-muted); font: inherit; font-size: var(--t-meta); font-variant-numeric: tabular-nums;
+    }
+    .status-usage:hover, .status-usage.open { background: var(--bg-hover); color: var(--text-secondary); }
+    .us-acct { display: inline-flex; align-items: center; gap: 4px; }
+    .us-ring { width: 16px; height: 16px; flex-shrink: 0; display: block; }
+    .us-ring .trk { stroke: var(--border-strong); }
+    .us-ring .val { stroke: var(--text-secondary); }
+    .us-ring .val.warn { stroke: var(--warning); }
+    .us-ring .val.crit { stroke: var(--danger); }
+    .us-ring .ctr { fill: var(--text-faint); }
+    .us-ring.spin { animation: ccSpinSlow 1.6s linear infinite; }
+    @keyframes ccSpinSlow { to { transform: rotate(360deg); } }
+    .tag-menu.usage-pop { width: 340px; max-width: 340px; padding: 10px; }
+    .up-top { display: flex; align-items: center; gap: 8px; padding: 0 2px 8px; }
+    .up-top b { font-size: var(--t-ui); font-weight: 600; flex: 1; }
+    .up-top .btn { height: 24px; }
+    .up-card { border: 1px solid var(--border-hairline); border-radius: var(--radius-lg); background: var(--bg-surface); padding: 10px 11px; margin-bottom: 8px; }
+    .up-head { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+    .up-head .us-ring { width: 26px; height: 26px; }
+    .up-id { flex: 1; min-width: 0; }
+    .up-id b { font-weight: 600; font-size: var(--t-ui); }
+    .up-id .dom { color: var(--text-muted); font-size: var(--t-ui); }
+    .up-id > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .up-sub { font-size: var(--t-meta); color: var(--text-muted); }
+    .up-state { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--bg-active); font-size: var(--t-meta); color: var(--text-secondary); }
+    .up-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); }
+    .up-state.ok::before { background: var(--status-online); }
+    .up-state.err::before { background: var(--danger); }
+    .up-state.run::before { background: var(--warning); }
+    .up-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 7px; font-size: var(--t-meta); color: var(--text-secondary); }
+    .up-row .muted { color: var(--text-muted); }
+    .up-row b { font-size: var(--t-ui); font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+    .up-row b.warn { color: var(--warning); } .up-row b.crit { color: var(--danger); }
+    .up-bar { height: 4px; margin-top: 4px; border-radius: 999px; background: var(--bg-active); overflow: hidden; }
+    .up-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--text-secondary); }
+    .up-bar > i.warn { background: var(--warning); } .up-bar > i.crit { background: var(--danger); }
+    .up-err { margin-top: 7px; font-size: var(--t-meta); color: var(--danger); }
+    .up-foot > span:last-child { white-space: nowrap; }
+    .up-unavail { margin: 0 2px 8px; font-size: var(--t-meta); color: var(--text-muted); line-height: 1.6; }
+    .up-unavail b { font-weight: 600; color: var(--text-secondary); margin-right: 4px; }
+    .up-foot { display: flex; justify-content: space-between; gap: 8px; padding: 2px 2px 0; font-size: var(--t-meta); color: var(--text-muted); }
+    .up-empty { padding: 14px 6px; font-size: var(--t-meta); color: var(--text-muted); text-align: center; line-height: 1.6; }
+    .st-note { font-size: var(--t-meta); color: var(--text-muted); line-height: 1.55; }
+    .st-note code { font-family: var(--font-mono); background: var(--bg-active); padding: 0 4px; border-radius: 3px; }
+    .home-usage { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-hairline); }
+
     /* Native Modal Dialog */
     dialog.ag-dialog {
       margin: auto;
@@ -2467,6 +2517,7 @@
       </div>
 
       <div class="status-group">
+        <button type="button" class="status-usage" id="statusUsage" title="Claude 用量" hidden></button>
         <span id="activePtySummary" style="font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap;">标签 0</span>
         <button class="btn" id="btnHealLinks" style="height: 20px; font-size: var(--t-meta); padding: 0 7px;" title="重建所有节点的 SSH / MCP 隧道" hidden>
           <svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -2536,6 +2587,13 @@
           <label class="st-row"><span>对话宽度</span><input type="range" id="stWidth" min="560" max="1200" step="20" /><output id="stWidthV"></output></label>
           <label class="st-switch"><span>减少动画</span><input type="checkbox" id="stMotion" /></label>
           <label class="st-switch"><span>终端光标闪烁</span><input type="checkbox" id="stBlink" /></label>
+        </div>
+        <div class="st-sec">
+          <h4>用量</h4>
+          <label class="st-row st-row--sel"><span>刷新间隔</span><select class="st-select" id="stUsageInterval">
+            <option value="10">每 10 分钟</option><option value="15">每 15 分钟</option><option value="30">每 30 分钟</option><option value="60">每小时</option><option value="0">不自动刷新</option>
+          </select></label>
+          <div class="st-note">在每台机器的隐藏终端里启动 Claude Code、输入 <code>/usage</code> 读取用量后退出，和你手动输入一样；不调用接口、不读登录凭据。只在 TAKT 开着时刷新。</div>
         </div>
         <div class="st-sec">
           <h4>预览</h4>
@@ -6240,6 +6298,227 @@
           e.currentTarget.classList.toggle('is-on', Boolean(on));
         });
       }
+
+      // ============================================================================
+      // Claude usage per account (UsageBar style). Numbers come only from Claude Code's own /usage, run by
+      // the server in a hidden terminal on each node; this page just shows them.
+      // ============================================================================
+      let usageData = { accounts: [], intervalMin: 15, pending: [] };
+      const usageListeners = [];
+      const usageBtn = document.getElementById('statusUsage');
+
+      function usageWin(acct, key) {
+        return (acct.windows || []).find((w) => w.key === key) || null;
+      }
+      function remainingOf(w) {
+        return w && typeof w.pct === 'number' ? Math.max(0, Math.min(100, Math.round(100 - w.pct))) : null;
+      }
+      function toneOf(rem) {
+        return rem === null ? '' : rem <= 10 ? 'crit' : rem <= 25 ? 'warn' : '';
+      }
+      function resetIn(w) {
+        if (!w) return '';
+        const t = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+        if (!Number.isFinite(t)) return w.resetsText ? `${w.resetsText} 重置` : '';
+        const mins = Math.max(0, Math.round((t - Date.now()) / 60000));
+        if (mins < 60) return `${mins}m 后重置`;
+        const h = Math.floor(mins / 60);
+        if (h < 24) return `${h}h ${mins % 60}m 后重置`;
+        return `${Math.floor(h / 24)}d ${h % 24}h 后重置`;
+      }
+      // split ring: upper half = 5-hour remaining, lower half = weekly remaining
+      function usageRing(acct, { spin = false } = {}) {
+        const L = 17.8;
+        const r5 = remainingOf(usageWin(acct, 'session'));
+        const rw = remainingOf(usageWin(acct, 'week'));
+        const arc = (d, rem) => `<path class="trk" d="${d}"/>${rem === null ? '' : `<path class="val ${toneOf(rem)}" d="${d}" stroke-dasharray="${(L * rem / 100).toFixed(2)} ${L}"/>`}`;
+        return `<svg class="us-ring${spin ? ' spin' : ''}" viewBox="0 0 16 16" fill="none" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          ${arc('M2.02 7.48 A6 6 0 0 1 13.98 7.48', r5)}
+          ${arc('M13.98 8.52 A6 6 0 0 1 2.02 8.52', rw)}
+          <circle class="ctr" cx="8" cy="8" r="1.6"/></svg>`;
+      }
+      function acctLabel(acct) {
+        if (acct.email) return acct.email.split('@')[0];
+        return acct.name || (acct.nodes[0] && acct.nodes[0].badge) || 'Claude';
+      }
+
+      function renderUsageBar() {
+        const accts = usageData.accounts || [];
+        const running = accts.some((a) => a.running);
+        if (!accts.length) {
+          usageBtn.hidden = !(usageData.pending && usageData.pending.length) && !(usageData.unavailable || []).length;
+          const waiting = (usageData.pending || []).length > 0;
+          usageBtn.innerHTML = `${usageRing({ windows: [] }, { spin: waiting })}<span>${waiting ? '读取用量…' : '用量不可用'}</span>`;
+          usageBtn.title = waiting ? '正在通过 Claude Code 的 /usage 读取各账号用量' : '没有机器能通过 /usage 读到订阅用量，点击查看原因';
+        } else {
+          usageBtn.hidden = false;
+          usageBtn.innerHTML = accts.map((a) => {
+            const r5 = remainingOf(usageWin(a, 'session'));
+            const rw = remainingOf(usageWin(a, 'week'));
+            const nums = r5 === null && rw === null ? '—' : `5h ${r5 === null ? '—' : `${r5}%`} · 周 ${rw === null ? '—' : `${rw}%`}`;
+            return `<span class="us-acct">${usageRing(a, { spin: a.running && !a.windows.length })}${accts.length > 1 ? `<span>${escapeHtml(acctLabel(a))}</span>` : ''}<span>${nums}</span></span>`;
+          }).join('');
+          usageBtn.title = accts.map((a) => {
+            const w5 = usageWin(a, 'session');
+            const ww = usageWin(a, 'week');
+            return `${a.email || acctLabel(a)}${a.plan ? ` · ${a.plan}` : ''}\n  5 小时余量 ${remainingOf(w5) ?? '—'}%${w5 ? ` · ${resetIn(w5)}` : ''}\n  1 周余量 ${remainingOf(ww) ?? '—'}%${ww ? ` · ${resetIn(ww)}` : ''}${a.error ? `\n  ${a.error}` : ''}`;
+          }).join('\n') + `\n上半环 5 小时 · 下半环 1 周 · 点击查看${running ? ' · 正在刷新…' : ''}`;
+        }
+        if (!tagMenu.hidden && tagMenu._anchor === usageBtn) buildUsagePopover(tagMenu, true);
+        usageListeners.forEach((fn) => { try { fn(); } catch {} });
+        renderHomeUsage();
+      }
+
+      function buildUsagePopover(menu, rebuild = false) {
+        if (rebuild) menu.innerHTML = '';
+        menu.classList.add('usage-pop');
+        const accts = usageData.accounts || [];
+        const running = accts.some((a) => a.running);
+        const top = document.createElement('div');
+        top.className = 'up-top';
+        top.innerHTML = `<b>Claude 用量</b>`;
+        const ref = document.createElement('button');
+        ref.type = 'button';
+        ref.className = 'btn btn-icon btn-ghost';
+        ref.title = '现在用 /usage 刷新';
+        ref.disabled = running;
+        ref.innerHTML = '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>';
+        ref.addEventListener('click', (e) => { e.stopPropagation(); refreshUsage(); });
+        top.appendChild(ref);
+        menu.appendChild(top);
+        if (!accts.length) {
+          const em = document.createElement('div');
+          em.className = 'up-empty';
+          em.innerHTML = '正在每台机器上用 Claude Code 的 <code>/usage</code> 读取用量…<br>第一次大约需要十几秒。';
+          menu.appendChild(em);
+        }
+        for (const a of accts) {
+          const card = document.createElement('div');
+          card.className = 'up-card';
+          const [local, dom] = a.email ? [a.email.split('@')[0], `@${a.email.split('@')[1] || ''}`] : [acctLabel(a), ''];
+          const state = a.running ? ['run', '刷新中'] : a.error ? ['err', '失败'] : ['ok', '正常'];
+          const rows = [['session', '5 小时余量'], ['week', '1 周余量'], ['week_opus', '1 周 · Opus'], ['week_sonnet', '1 周 · Sonnet']]
+            .map(([k, lbl]) => {
+              const w = usageWin(a, k);
+              if (!w) return '';
+              const rem = remainingOf(w);
+              const tone = toneOf(rem);
+              return `<div class="up-row"><span>${lbl}<span class="muted"> · ${escapeHtml(resetIn(w))}</span></span><b class="${tone}">${rem}%</b></div><div class="up-bar"><i class="${tone}" style="width:${rem}%"></i></div>`;
+            }).join('');
+          card.innerHTML = `
+            <div class="up-head">${usageRing(a)}
+              <div class="up-id"><div><b>${escapeHtml(local)}</b><span class="dom">${escapeHtml(dom)}</span></div>
+                <div class="up-sub">${escapeHtml(a.plan || 'Claude')} · ${a.nodes.map((n) => escapeHtml(n.badge)).join(' · ')}</div></div>
+              <span class="up-state ${state[0]}">${state[1]}</span>
+            </div>
+            ${rows || '<div class="up-row"><span class="muted">还没有读到用量</span></div>'}
+            ${a.error ? `<div class="up-err">${escapeHtml(a.error)}${a.windows.length ? '（显示的是上一次的数字）' : ''}</div>` : ''}`;
+          card.title = a.nodes.map((n) => `${n.badge} ${n.name}${n.error ? ` · ${n.error}` : ''}`).join('\n');
+          menu.appendChild(card);
+        }
+        const unavailable = usageData.unavailable || [];
+        if (unavailable.length) {
+          const un = document.createElement('div');
+          un.className = 'up-unavail';
+          un.innerHTML = unavailable.map((u) => `<div><b>${escapeHtml(u.badge)}</b> ${escapeHtml(u.error || '没有读到用量')}</div>`).join('');
+          menu.appendChild(un);
+        }
+        const last = Math.max(0, ...accts.map((a) => a.fetchedAt || 0));
+        const foot = document.createElement('div');
+        foot.className = 'up-foot';
+        foot.innerHTML = `<span>上半环 5 小时 · 下半环 1 周 · ${usageData.intervalMin ? `每 ${usageData.intervalMin} 分钟用 /usage 刷新` : '不自动刷新'}</span><span>${last ? `更新于 ${new Date(last).toTimeString().slice(0, 5)}` : ''}</span>`;
+        menu.appendChild(foot);
+      }
+
+      usageBtn.addEventListener('click', () => {
+        if (!tagMenu.hidden && tagMenu._anchor === usageBtn) {
+          closeTagMenu();
+          return;
+        }
+        usageBtn.classList.add('open');
+        openTagMenu(usageBtn, (menu) => buildUsagePopover(menu));
+      });
+      new MutationObserver(() => {
+        if (tagMenu.hidden) {
+          tagMenu.classList.remove('usage-pop');
+          usageBtn.classList.remove('open');
+        }
+      }).observe(tagMenu, { attributes: true, attributeFilter: ['hidden'] });
+
+      let usagePollTimer = 0;
+      async function loadUsage() {
+        clearTimeout(usagePollTimer);
+        try {
+          const res = await fetch('/api/usage', { cache: 'no-store' });
+          const data = await res.json();
+          if (data && data.ok) usageData = data;
+        } catch {}
+        renderUsageBar();
+        const busy = (usageData.accounts || []).some((a) => a.running) || (usageData.pending || []).length;
+        usagePollTimer = setTimeout(loadUsage, busy ? 2500 : 60000);
+      }
+      async function refreshUsage() {
+        try {
+          const res = await fetch('/api/usage/refresh', { method: 'POST' });
+          const data = await res.json();
+          if (data && data.ok) usageData = data;
+        } catch {}
+        (usageData.accounts || []).forEach((a) => { a.running = true; });
+        renderUsageBar();
+        clearTimeout(usagePollTimer);
+        usagePollTimer = setTimeout(loadUsage, 1500);
+      }
+
+      // settings → refresh interval
+      const stUsageInterval = document.getElementById('stUsageInterval');
+      document.getElementById('btnSettings').addEventListener('click', () => {
+        stUsageInterval.value = String(usageData.intervalMin ?? 15);
+      });
+      stUsageInterval.addEventListener('change', async () => {
+        try {
+          const res = await fetch('/api/usage/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ intervalMin: Number(stUsageInterval.value) }) });
+          const data = await res.json();
+          if (data && data.ok) usageData.intervalMin = data.intervalMin;
+        } catch {}
+      });
+
+      function renderHomeUsage() {
+        const nodesCard = document.getElementById('homeNodes');
+        if (!nodesCard) return;
+        let box = document.getElementById('homeUsage');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'homeUsage';
+          box.className = 'home-usage';
+          nodesCard.after(box);
+        }
+        const accts = usageData.accounts || [];
+        box.hidden = !accts.length;
+        box.innerHTML = `<div class="home-card-h">用量（余量）</div>${accts.map((a) => {
+          const r5 = remainingOf(usageWin(a, 'session'));
+          const rw = remainingOf(usageWin(a, 'week'));
+          return `<button type="button" class="home-row" data-home-usage>${usageRing(a)}<span class="home-row-t">${escapeHtml(acctLabel(a))} <span style="color:var(--text-muted)">${escapeHtml(a.plan || '')}</span></span><span class="home-row-m">5h ${r5 ?? '—'}% · 周 ${rw ?? '—'}%</span></button>`;
+        }).join('')}`;
+        box.querySelectorAll('[data-home-usage]').forEach((b) => b.addEventListener('click', () => usageBtn.click()));
+      }
+
+      // for the chat view: usage of the account a node is logged into, in the shape the composer uses
+      window.TaktUsage = {
+        forNode(nodeId) {
+          const a = (usageData.accounts || []).find((x) => x.nodes.some((n) => n.id === nodeId));
+          if (!a || !a.windows.length) return null;
+          const pick = (k) => {
+            const w = usageWin(a, k);
+            return w ? { pct: w.pct, resetsAt: w.resetsAt || '', resetsText: w.resetsText || '' } : null;
+          };
+          return { fiveHour: pick('session'), week: pick('week'), weekOpus: pick('week_opus'), fetchedAt: a.fetchedAt, plan: a.plan, source: 'usage' };
+        },
+        onChange(fn) { usageListeners.push(fn); },
+        open() { usageBtn.click(); },
+      };
+
+      window.TaktUsage.onChange(() => { if (window.TaktChat && window.TaktChat.rerender) window.TaktChat.rerender(); });
+      loadUsage();
 
       syncDocktermViewUI();
 

@@ -217,7 +217,9 @@ function detectFooterPermissionMode(rawLines) {
 }
 
 function extractSpinnerActivity(lines) {
-  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 16); i--) {
+  const spinnerAt = findRunningSpinner(lines);
+  const from = spinnerAt >= 0 ? spinnerAt : lines.length - 1;
+  for (let i = from; i >= Math.max(0, from - 16); i--) {
     const trimmed = String(lines[i] || '').trim();
     if (!trimmed) continue;
     const m = trimmed.match(/^[·✢✳✶✻✽∗*]\s+(.+?)\s*$/);
@@ -225,6 +227,7 @@ function extractSpinnerActivity(lines) {
     const act = m[1]
       .replace(/\s*\(?\besc to interrupt\b[^)]*\)?$/i, '')
       .replace(/\s*[·•]\s*$/, '')
+      .replace(/\s*\([^)]*$/, '') // "(12s · ↓ 1.2k tokens" left over once "esc to interrupt)" is cut
       .trim();
     if (act) return act;
   }
@@ -309,6 +312,10 @@ function extractLiveStreamText(rawScreen) {
     }
   }
 
+  // Everything below the running spinner (todo list, tips, output previews) is not reply prose
+  const spinnerAt = findRunningSpinner(lines);
+  if (spinnerAt >= 0 && spinnerAt < bodyEnd) bodyEnd = spinnerAt;
+
   // Strip footer hints, rules, and completed/active spinner rows at the bottom
   while (bodyEnd > 0) {
     const t = lines[bodyEnd - 1].trim();
@@ -384,6 +391,27 @@ function extractLiveStreamText(rawScreen) {
   return outLines.join('\n').trim();
 }
 
+// The spinner of the running turn sits above Claude Code's input box, but a todo list or an output preview
+// can push it far up. Walk up from the input box until the previous turn's prompt or "done" line.
+function findRunningSpinner(lines) {
+  let boxTop = -1;
+  for (let i = lines.length - 1; i >= Math.max(1, lines.length - 12); i--) {
+    if (/^\s*❯/.test(unframeLine(lines[i])) && isClaudeRuleLine(String(lines[i - 1] || '').trim())) {
+      boxTop = i - 1;
+      break;
+    }
+  }
+  if (boxTop < 0) return -1;
+  for (let i = boxTop - 1; i >= Math.max(0, boxTop - 60); i--) {
+    const raw = String(lines[i] || '');
+    const t = raw.trim();
+    if (!t) continue;
+    if (/\besc to interrupt\b/i.test(t) || CLAUDE_SPINNER_LINE_RE.test(raw)) return i;
+    if (/^❯\s/.test(t) || CLAUDE_DONE_TURN_RE.test(raw)) return -1; // reached the previous turn
+  }
+  return -1;
+}
+
 function classifyClaudeScreen(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
   const lines = clean.split('\n').map((l) => l.trimEnd());
@@ -394,7 +422,7 @@ function classifyClaudeScreen(rawScreen) {
   let status = 'idle';
   const asking = /\bEsc to cancel\b/i.test(lastText) || lastLines.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l)));
   if (asking) status = 'asking';
-  else if (/\besc to interrupt\b/i.test(lastText) || lastLines.some((l) => CLAUDE_SPINNER_LINE_RE.test(l))) status = 'working';
+  else if (/\besc to interrupt\b/i.test(lastText) || lastLines.some((l) => CLAUDE_SPINNER_LINE_RE.test(l)) || findRunningSpinner(lines) >= 0) status = 'working';
 
   const ask = status === 'asking' ? parseClaudeAsk(lines.join('\n')) : null;
   const permissionMode = detectFooterPermissionMode(lines);

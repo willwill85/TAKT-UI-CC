@@ -663,8 +663,11 @@
       return seg.parts.map((part) => {
         if (part.kind === 'thinking') {
           const thinkKey = `think:${part.id}`;
-          const firstLine = (part.text.split('\n').find((l) => l.trim()) || '思考过程').trim().slice(0, 72);
-          const thinkOpen = isDetailsOpen(thinkKey, Boolean(part.active));
+          // Thinking stays one line (it used to open while streaming and snap shut when the next step came,
+          // which made the whole conversation jump); while active the line shows the newest thought
+          const thinkLines = part.text.split('\n').map((l) => l.trim()).filter(Boolean);
+          const firstLine = ((part.active ? thinkLines[thinkLines.length - 1] : thinkLines[0]) || '思考过程').slice(0, 96);
+          const thinkOpen = isDetailsOpen(thinkKey, false);
           let thinkBody = '';
           if (thinkOpen) {
             lazyBodies.delete(thinkKey);
@@ -673,9 +676,9 @@
             lazyBodies.set(thinkKey, () => Md.renderMarkdown(part.text));
           }
           return `
-            <details class="cc-thinking" data-key="${Md.escapeHtml(thinkKey)}"${thinkOpen ? ' open' : ' data-lazy="1"'}>
+            <details class="cc-thinking${part.active ? ' is-active' : ''}" data-key="${Md.escapeHtml(thinkKey)}"${thinkOpen ? ' open' : ' data-lazy="1"'}>
               <summary class="cc-thinking-sum">
-                <span class="cc-think-tag">思考</span>
+                <span class="cc-think-tag">${part.active ? '思考中' : '思考'}</span>
                 <span class="cc-think-preview">${Md.escapeHtml(firstLine)}</span>
               </summary>
               <div class="cc-thinking-body">${thinkBody}</div>
@@ -757,6 +760,11 @@
 
     // A turn that waited on a background task or sat at a prompt overnight reports its wall time (e.g. 73h):
     // past a few hours that number says nothing about the work, so it is shown as "> 6h"
+    function runTimer(startedAt) {
+      const ms = Math.max(0, Date.now() - startedAt);
+      return ms > 6 * 3600 * 1000 ? '' : Act.duration(ms);
+    }
+
     function turnDuration(ms) {
       return Number(ms) > 6 * 3600 * 1000 ? '超过 6 小时' : Act.duration(ms);
     }
@@ -1130,7 +1138,29 @@
       liveTailEl.innerHTML = '';
     }
 
+    let liveStopAt = 0;
+    let liveStopVer = -1;
+    let liveStopTimer = 0;
     function updateLiveStream(tabView, isWorking, liveText) {
+      // While "working" is only being held through a screen redraw, keep what is already shown
+      const held = isWorking && (tabView.state || {}).status !== 'working';
+      if (held && !liveText) return;
+      // The text left the screen (the next step started) slightly before the transcript delivers it:
+      // keep it until new transcript events arrive (they render in the same frame) or a moment passed
+      if (isWorking && !liveText && streamTarget) {
+        const ver = Number(tabView.eventsVersion || 0);
+        if (!liveStopAt) {
+          liveStopAt = Date.now();
+          liveStopVer = ver;
+        }
+        const waited = Date.now() - liveStopAt;
+        if (ver === liveStopVer && waited < 1500) {
+          clearTimeout(liveStopTimer);
+          liveStopTimer = setTimeout(() => { if (currentTab === tabView) render(tabView); }, 1530 - waited);
+          return;
+        }
+      }
+      liveStopAt = 0;
       if (!isWorking || !liveText) {
         stopLiveStream({ resetPeak: false });
         return;
@@ -1261,7 +1291,7 @@
             const turns = lastConversation.turns || [];
             const lastTurn = turns[turns.length - 1];
             runStatusTimer.textContent = lastTurn && lastTurn.startedAt
-              ? Act.duration(Math.max(0, Date.now() - lastTurn.startedAt))
+              ? runTimer(lastTurn.startedAt)
               : '';
           }, 1000);
         }
@@ -1295,18 +1325,18 @@
       const st = tabView.state || {};
       const t = tabView.tabObj || {};
       const sessions = (actions.getProjectSessions && actions.getProjectSessions(t)) || [];
-      const usage = tabView.offlineMeta && tabView.offlineMeta.usage;
+      const usage = window.TaktUsage ? window.TaktUsage.forNode(t.nodeId) : null;
       const where = `${t.nodeBadge || ''} · ${(t.cwd || '').split('/').filter(Boolean).pop() || t.cwd || ''}`;
       const sig = JSON.stringify([t.tabId, Boolean(st.claudeRunning), sessions.map((x) => [x.id, x.title, x.when]), usage ? [usage.fiveHour, usage.week] : 0, new Date().getHours()]);
       if (sig === lastEmptySig) return;
       lastEmptySig = sig;
       const quota = (label, item) => {
         if (!item || typeof item.pct !== 'number') return '';
-        const pct = Math.max(0, Math.min(100, Math.round(item.pct)));
-        const tone = pct >= 90 ? ' is-crit' : pct >= 75 ? ' is-warn' : '';
-        return `<div class="cc-quota${tone}"><div class="cc-quota-top"><span>${label}</span><span><b>${pct}%</b></span></div><div class="cc-meter"><i style="width:${pct}%"></i></div></div>`;
+        const rem = Math.max(0, Math.min(100, Math.round(100 - item.pct)));
+        const tone = rem <= 10 ? ' is-crit' : rem <= 25 ? ' is-warn' : '';
+        return `<div class="cc-quota${tone}"><div class="cc-quota-top"><span>${label}</span><span><b>${rem}%</b></span></div><div class="cc-meter"><i style="width:${rem}%"></i></div></div>`;
       };
-      const quotaHtml = usage ? [quota('5 小时用量', usage.fiveHour), quota('本周用量', usage.week)].join('') : '';
+      const quotaHtml = usage ? [quota('5 小时余量', usage.fiveHour), quota('1 周余量', usage.week)].join('') : '';
       emptyEl.innerHTML = `
         <div class="cc-hero">
           <div class="cc-hero-title">${Md.escapeHtml(greeting())}</div>
@@ -1324,7 +1354,7 @@
               <div class="cc-hero-card-h">这个项目的其他对话</div>
               ${sessions.map((x, i) => `<button type="button" class="cc-hero-row" data-open-session="${i}"><span>${Md.escapeHtml(x.title)}</span><span class="cc-hero-when">${Md.escapeHtml(x.when || '')}</span></button>`).join('')}
             </div>` : ''}
-          ${quotaHtml ? `<div class="cc-hero-card cc-hero-card--quota"><div class="cc-hero-card-h">用量</div>${quotaHtml}</div>` : ''}
+          ${quotaHtml ? `<div class="cc-hero-card cc-hero-card--quota"><div class="cc-hero-card-h">用量${usage.plan ? ` · ${Md.escapeHtml(usage.plan)}` : ''}</div>${quotaHtml}</div>` : ''}
         </div>` : ''}
       `;
       emptyEl._sessions = sessions;
@@ -1419,6 +1449,26 @@
       stepTurn(e.key === 'ArrowUp' ? -1 : 1);
     });
 
+    // "working" read from the terminal can flicker for a moment (screen redraws, a prompt in between).
+    // Every flicker used to remove the "正在思考" line and fold the running steps, then bring them back.
+    // Going idle therefore only counts after it held for a moment — or right away once the turn has its stats.
+    const WORKING_HOLD_MS = 1800;
+    let holdTimer = 0;
+    function stableWorking(tabView, st, lastTurn) {
+      const now = Date.now();
+      if (st.status === 'working') {
+        tabView._workingSeenAt = now;
+        return true;
+      }
+      if (st.status !== 'idle' || !tabView._workingSeenAt) return false;
+      if (lastTurn && lastTurn.stats) return false; // the transcript says this turn is finished
+      const left = WORKING_HOLD_MS - (now - tabView._workingSeenAt);
+      if (left <= 0) return false;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => { if (currentTab === tabView) render(tabView); }, left + 30);
+      return true;
+    }
+
     function render(tabView, { full = false } = {}) {
       if (!tabView) return;
       const prevTab = currentTab;
@@ -1453,10 +1503,9 @@
       }
       lastConversation = conv;
       const st = tabView.state || {};
-      const isWorking = st.status === 'working';
       const isAsking = st.status === 'asking';
-
       const lastTurn = conv.turns[conv.turns.length - 1];
+      const isWorking = stableWorking(tabView, st, lastTurn);
       const curTurnId = (lastTurn && lastTurn.id) || '';
       if (curTurnId !== peakTurnId) {
         peakTurnId = curTurnId;
@@ -1540,7 +1589,7 @@
         }
         runStatusText.textContent = label || st.activity || 'Claude 正在思考…';
         runStatusTimer.textContent = lastTurn && lastTurn.startedAt
-          ? Act.duration(Math.max(0, Date.now() - lastTurn.startedAt))
+          ? runTimer(lastTurn.startedAt)
           : '';
       }
 

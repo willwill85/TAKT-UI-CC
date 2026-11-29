@@ -483,3 +483,15 @@ test('wire compaction caps generic tool payloads at 16k/12k while preserving Edi
   assert.ok(compacted.res.message.content[0].content.length < 16500);
   assert.ok(compacted.res.message.content[0].content.includes('已截断'));
 });
+
+test('a todo list under the spinner keeps the screen "working" and stays out of the streamed text', () => {
+  const { classifyClaudeScreen, extractLiveStreamText } = require('../server/claude-chat/tmux-bridge');
+  const rule = '─'.repeat(60);
+  const todos = ['读配置', '改服务端', '改前端', '跑测试', '更新文档', '截图', '检查浅色', '检查窄窗口', '检查密度', '写总结', '提交']
+    .map((t) => `     ☐ ${t}`);
+  const running = ['❯ 帮我改一下', '', '● 我先看一下配置文件，然后修改服务端', '', '✻ Cogitating… (12s · ↓ 1.2k tokens · esc to interrupt)', '  ⎿  ☐ 第一步', ...todos, '', rule, '❯ ', rule, '  ⏵⏵ auto mode on'].join('\n');
+  assert.equal(classifyClaudeScreen(running).status, 'working');
+  assert.equal(extractLiveStreamText(running), '我先看一下配置文件，然后修改服务端');
+  const done = ['❯ 帮我改一下', '● 改好了', '✻ Worked for 6s · done 9:57 AM', '', rule, '❯ ', rule, '  ⏵⏵ auto mode on'].join('\n');
+  assert.equal(classifyClaudeScreen(done).status, 'idle');
+});

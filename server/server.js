@@ -25,6 +25,7 @@ const { DatabaseSync } = require('node:sqlite');
 const pty = require('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty');
 const { WebSocketServer } = require('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/ws');
 const { createChatHub } = require('./claude-chat/chat-hub');
+const { createUsagePoller } = require('./usage-probe');
 
 const PORT = Number(process.env.PORT || 3080);
 const BASE_TAKT_DIR = '/Users/will/.takt-ai';
@@ -1821,6 +1822,23 @@ const chatHub = createChatHub({
   },
 });
 
+// Claude usage per account: Claude Code's own /usage, run in a hidden tmux on each node (see usage-probe.js)
+const usagePoller = createUsagePoller({
+  loadNodes,
+  runCmd,
+  configFile: path.join(BASE_TAKT_DIR, 'usage.json'),
+  // offline machines are skipped (unknown = try)
+  isNodeOnline: (id) => {
+    try {
+      const row = workbenchDb.prepare('SELECT online FROM node_status WHERE node_id = ?').get(id);
+      return !row || Number(row.online) === 1;
+    } catch {
+      return true;
+    }
+  },
+});
+usagePoller.start();
+
 // ============================================================================
 // 4C. Local copies on the Mac: remote files, inline chat images, Claude usage/models
 //     Everything the UI previews or opens is read from the Mac's disk. Files outside the
@@ -2961,6 +2979,28 @@ const server = http.createServer(async (req, res) => {
     }
 
     // API: Claude usage (5h / weekly) + model list + configured model/effort for a node
+    // API: Claude usage per account (from /usage, refreshed periodically while TAKT is open)
+    if (req.method === 'GET' && u.pathname === '/api/usage') {
+      sendJson(res, 200, usagePoller.snapshot());
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/usage/refresh') {
+      const nodeId = u.searchParams.get('nodeId') || '';
+      usagePoller.markViewed();
+      const node = nodeId ? loadNodes().find((n) => n.id === nodeId) : null;
+      const job = node ? usagePoller.probeNode(node, { force: true }) : usagePoller.refreshAll({ force: true });
+      if (u.searchParams.get('wait') === '1') await job.catch(() => {});
+      else job.catch(() => {});
+      sendJson(res, 200, usagePoller.snapshot());
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/usage/config') {
+      let body = {};
+      try { body = (await readJsonBody(req)) || {}; } catch {}
+      sendJson(res, 200, { ok: true, intervalMin: usagePoller.setInterval(body.intervalMin) });
+      return;
+    }
+
     if (req.method === 'GET' && u.pathname === '/api/claude-meta') {
       const data = await fetchClaudeMeta({
         nodeId: u.searchParams.get('nodeId') || '',

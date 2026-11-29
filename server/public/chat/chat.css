@@ -403,11 +403,14 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
   flex-shrink: 0;
 }
 .cc-think-preview {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-style: italic;
 }
+/* while Claude is thinking the line stays put; only its text and the tag's pulse change */
+.cc-thinking.is-active .cc-think-tag { animation: ccBreath 1.6s ease-in-out infinite; }
 .cc-thinking-body {
   margin: 4px 0 8px 22px;
   padding: 10px 13px;

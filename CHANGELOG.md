@@ -2,6 +2,15 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Claude usage per account (UsageBar style)**
+- Each machine's usage is read with Claude Code's own `/usage`: TAKT starts Claude Code in a hidden tmux server on the node (`tmux -L takt-usage`, apart from every terminal tab), types `/usage`, reads "Current session / Current week" off the screen and `/exit`s. No API calls, no credentials; the account (email, plan) comes from Claude Code's ~/.claude.json and its usage cache only adds exact reset times when it matches what /usage showed. Runs every 15 min while TAKT is open (设置 → 用量: 10 / 15 / 30 / 60 min or off), one machine at a time, never twice within a minute; offline machines are skipped.
+- Status bar: one split ring per account (upper half 5-hour, lower half weekly remaining, amber ≤ 25 %, red ≤ 10 %); click for UsageBar-like cards with remaining %, reset countdowns, plan and machines (accounts shared by several machines are merged); machines without numbers (API-key / gateway logins) are listed in one line. The composer's context popover, the empty conversation and the home screen show the same numbers.
+
+**Conversation no longer jumps while Claude works**
+- "Working" was read from the last 14 lines of the screen only, so a todo list or output preview under the spinner flipped it to idle and back: the "正在思考" line and the running steps appeared and vanished. The spinner is now found above the input box, and a brief idle reading is held for 1.8 s.
+- Todo lists below the spinner are no longer taken for streamed reply text; streamed text is kept through screen redraws and until the transcript delivers the same text (no gap in between).
+- Thinking blocks stay one line (showing the newest thought while active) instead of opening and snapping shut.
+
 **UI redesign (quieter, Prism-style)**
 - Sidebar: header is just name + search (⌘K) + ⋯; a "新建对话" row (in the current tab's project); one "全部机器 ▾" dropdown holds the machine and tag filters; default view "最近" lists every conversation by time (今天 / 昨天 / 过去 7 天 …) with project + machine on the right, "项目" keeps the machine → project tree (counts only on hover); search highlights matches; settings and the machine manager moved to the bottom.
 - Headless Claude Code runs (`claude -p` / SDK: title generators, scripted checks) no longer show up as conversations, and a continued session's "This session is being continued…" summary is not used as its title.
