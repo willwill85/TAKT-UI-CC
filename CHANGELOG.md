@@ -2,6 +2,17 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**UI redesign (quieter, Prism-style)**
+- Sidebar: header is just name + search (⌘K) + ⋯; a "新建对话" row (in the current tab's project); one "全部机器 ▾" dropdown holds the machine and tag filters; default view "最近" lists every conversation by time (今天 / 昨天 / 过去 7 天 …) with project + machine on the right, "项目" keeps the machine → project tree (counts only on hover); search highlights matches; settings and the machine manager moved to the bottom.
+- Headless Claude Code runs (`claude -p` / SDK: title generators, scripted checks) no longer show up as conversations, and a continued session's "This session is being continued…" summary is not used as its title.
+- Right panel: 目录 and 预览 are tabs with the full height (a button switches back to the split); it starts closed in the conversation view and on the home screen and opens by itself when a file is previewed; open/closed is remembered per view.
+- Conversation: "(no content)" and repeated CLI notices are dropped, notices are one quiet line and long ones fold; turn times over 6 h show as "超过 6 小时" (they included waiting on background tasks); reply footers only on the latest reply (others on hover); content fades out under a floating composer; "回到最新" sits centered above it; a prompt outline on the right edge (hover for the list, Alt+↑/↓ to jump between questions); "展开 / 折叠全部步骤" moved to the context bar.
+- Composer: model and thinking effort in one menu ("Opus 5.5 · 中") with a check on the current model; the context ring's popover also shows 5-hour / weekly usage with reset times (from Claude Code's own cache) and the ring turns amber / red when either runs low; send / stop follow the theme accent; Claude Code's prompt suggestion is back (placeholder + "Tab 填入", read from the tmux screen, never offered while Claude works); sending when no Claude runs in the tab asks first instead of typing into the shell.
+- Empty conversation: greeting, where the tab lives, "启动 Claude" when Claude is not running, the project's other conversations and usage, with the composer centered right below. Home screen (no tab): greeting, 新建对话, recent conversations and machine status.
+- Machines dialog: one card per machine with live status, latency and conversation count; the form opens only when editing or adding; machines can be deleted.
+- Visual system: font sizes reduced to one scale (10 badges · 11 meta · 12.5 UI · 14 body · 16 · 20); monospace only for code, paths and commands; fewer outlines (status bar, badges); the sidebar is darker than the canvas in dark themes; the status bar hides Tailscale unless SSH is down and "修复连接" unless something is broken.
+- Settings: 界面密度 (舒适 / 紧凑); the 对话宽度 slider works again (the conversation CSS overrode it).
+
 **Layout**
 - Tab bar: one compact `终端 | 对话` switch (⌘E) instead of four separate DockTerm toggles; rarely used actions moved into a `⋯` menu; tabs show machine badge + title, middle-click closes.
 - One context bar under the tabs for both views (machine · path · status · actions) replaces the CLI hint bar and the DockTerm sub-bar.

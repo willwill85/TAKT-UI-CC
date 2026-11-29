@@ -15,11 +15,11 @@
 
       /* Theme tokens (default = 石墨 Graphite). Other themes override via html[data-theme]. */
       --ov: 255, 255, 255;               /* overlay base: white on dark, ink on light */
-      --bg-app: #0d0d0d;
-      --bg-sidebar: #141414;
-      --bg-surface: #1c1c1e;
-      --bg-elevated: #262629;
-      --bg-input: #111112;
+      --bg-app: #0d0d0d;            /* = the macOS app's native terminal background */
+      --bg-sidebar: #080809;
+      --bg-surface: #1a1a1d;
+      --bg-elevated: #232327;
+      --bg-input: #121214;
       --bg-media: #090a0d;
       --bg-media-alt: #0e1015;
       --term-bg: #0d0d0d;
@@ -61,10 +61,13 @@
       --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
       --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", monospace;
 
-      /* Font scaling: every font-size is calc(Npx * var(--fs)). Chat area multiplies by --fs-chat. */
+      /* Type scale: every font-size is one of these steps (10 badges · 11 meta · 12.5 UI · 14 body · 16 · 20).
+         They scale with --fs; the chat area multiplies by --fs-chat and re-declares them for its own --fs. */
       --fs-ui: 1;
       --fs-chat: 1;
       --fs: var(--fs-ui);
+      --t-micro: calc(10px * var(--fs, 1)); --t-meta: calc(11px * var(--fs, 1)); --t-ui: calc(12.5px * var(--fs, 1));
+      --t-body: calc(14px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1));
 
       --left-width: 276px;
       --right-width: 368px;
@@ -77,8 +80,8 @@
 
     /* ---- Themes ---- */
     html[data-theme="midnight"] {
-      --bg-app: #0b1020; --bg-sidebar: #0f1528; --bg-surface: #151d35; --bg-elevated: #1d2744; --bg-input: #0c1224;
-      --bg-media: #080c19; --bg-media-alt: #0c1224; --term-bg: #0b1020;
+      --bg-app: #0d1324; --bg-sidebar: #080c19; --bg-surface: #151d35; --bg-elevated: #1d2744; --bg-input: #0c1224;
+      --bg-media: #080c19; --bg-media-alt: #0c1224; --term-bg: #0d1324;
       --text-primary: #e8edfb; --text-secondary: #9aa6c6; --text-muted: #5f6b8c; --text-soft: #c6cfe8; --text-dim: #6d7a9c; --text-faint: #46506d;
       --accent: #8ab4ff; --accent-hover: #b0cdff; --accent-bright: #a6c4ff; --accent-ink: #0b1020;
       --shadow-md: 0 8px 24px rgba(2, 5, 16, 0.7);
@@ -86,7 +89,7 @@
     html[data-theme="light"] {
       color-scheme: light;
       --ov: 24, 24, 27;
-      --bg-app: #ffffff; --bg-sidebar: #f5f5f6; --bg-surface: #ffffff; --bg-elevated: #f0f0f2; --bg-input: #ffffff;
+      --bg-app: #ffffff; --bg-sidebar: #f3f3f5; --bg-surface: #ffffff; --bg-elevated: #f0f0f2; --bg-input: #ffffff;
       --bg-media: #f1f1f3; --bg-media-alt: #e8e8eb; --term-bg: #ffffff;
       --bg-hover: rgba(var(--ov), 0.05); --bg-active: rgba(var(--ov), 0.08); --bg-active-strong: rgba(var(--ov), 0.13);
       --border-hairline: rgba(var(--ov), 0.1); --border-strong: rgba(var(--ov), 0.2); --border-accent: rgba(var(--ov), 0.38);
@@ -107,12 +110,27 @@
       --status-online: #4d7c0f; --warning: #b45309; --danger: #b91c1c; --danger-bg: rgba(185, 28, 28, 0.1);
       --shadow-sm: 0 1px 3px rgba(60, 46, 28, 0.14); --shadow-md: 0 10px 28px rgba(60, 46, 28, 0.2);
     }
+    /* Density "紧凑": tighter rows in the sidebar and file tree, less air in the conversation */
+    html[data-density="compact"] .session-item,
+    html[data-density="compact"] .project-header { height: 24px; }
+    html[data-density="compact"] .sb-new { height: 26px; }
+    html[data-density="compact"] .sb-group { padding-top: 8px; }
+    html[data-density="compact"] .tree-row { padding-top: 2px; padding-bottom: 2px; }
+    html[data-density="compact"] .home-row { height: 26px; }
+    html[data-density="compact"] .cc-turns { gap: 14px; }
+    html[data-density="compact"] .cc-turn { gap: 8px; }
+    html[data-density="compact"] .cc-closing, html[data-density="compact"] .cc-mid-text { line-height: 1.6; }
+    html[data-density="compact"] .cc-p { margin-bottom: 7px; }
+    html[data-density="compact"] .cc-composer { padding-bottom: 8px; }
+    .st-density .seg-opt { height: 22px; padding: 0 14px; }
     html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
       animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;
       transition-duration: 0.001ms !important; scroll-behavior: auto !important;
     }
     /* Chat area has its own text scale on top of the UI scale */
-    .reading, .composer, .cc-chat { --fs: calc(var(--fs-ui) * var(--fs-chat)); }
+    .reading, .composer, .cc-chat { --fs: calc(var(--fs-ui) * var(--fs-chat));
+      --t-micro: calc(10px * var(--fs, 1)); --t-meta: calc(11px * var(--fs, 1)); --t-ui: calc(12.5px * var(--fs, 1));
+      --t-body: calc(14px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1)); }
 
 
     * {
@@ -131,7 +149,7 @@
       background: var(--bg-app);
       color: var(--text-primary);
       font-family: var(--font-sans);
-      font-size: calc(12.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
@@ -316,7 +334,7 @@
       align-items: center;
       gap: 7px;
       font-weight: 600;
-      font-size: calc(12.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       color: var(--text-primary);
       letter-spacing: -0.01em;
       min-width: 0;
@@ -354,7 +372,7 @@
       border: 1px solid var(--border-hairline);
       background: var(--bg-surface);
       color: var(--text-secondary);
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       font-weight: 500;
       cursor: pointer;
       transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
@@ -399,7 +417,7 @@
 
     .sub-bar {
       padding: 5px 10px;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-muted);
       background: rgba(var(--ov), 0.015);
       border-bottom: 1px solid var(--border-hairline);
@@ -437,7 +455,7 @@
       background: rgba(var(--ov), 0.03);
       color: var(--text-secondary);
       font: inherit;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       font-weight: 500;
       display: inline-flex;
       align-items: center;
@@ -459,13 +477,13 @@
     }
     .node-pill-count {
       font-family: var(--font-mono);
-      font-size: calc(10px * var(--fs, 1));
+      font-size: var(--t-micro);
       color: var(--text-muted);
     }
 
     .session-total {
       padding: 6px 14px 2px;
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-muted);
       flex-shrink: 0;
       display: flex;
@@ -502,7 +520,7 @@
       background: rgba(var(--ov), 0.03);
       color: var(--text-secondary);
       font: inherit;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       cursor: pointer;
       white-space: nowrap;
       transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
@@ -515,7 +533,7 @@
     }
     .tag-chip .tag-count {
       font-family: var(--font-mono);
-      font-size: calc(10px * var(--fs, 1));
+      font-size: var(--t-micro);
       color: var(--text-muted);
     }
     .tag-chip.active {
@@ -530,7 +548,7 @@
       height: 16px;
       padding: 0 5px;
       border-radius: 4px;
-      font-size: calc(10px * var(--fs, 1));
+      font-size: var(--t-micro);
       font-weight: 500;
       line-height: 16px;
       color: var(--tag-c);
@@ -562,7 +580,7 @@
       border: none;
       background: none;
       font: inherit;
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       color: var(--text-muted);
       text-align: left;
       cursor: pointer;
@@ -575,19 +593,28 @@
       position: fixed;
       z-index: 9999;
       margin: 0;
-      min-width: 180px;
-      max-width: 240px;
+      min-width: 200px;
+      max-width: 260px;
       padding: 4px;
       border-radius: var(--radius-md);
       border: 1px solid var(--border-strong);
       background: var(--bg-elevated);
       color: var(--text-primary);
       box-shadow: var(--shadow-md);
-      font-size: calc(12px * var(--fs, 1));
+      font-size: var(--t-ui);
+      --srv-ring: var(--bg-elevated);
     }
+    .tag-menu-item .tag-menu-sub {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--text-muted); font-size: var(--t-meta);
+    }
+    .tag-menu-item .tag-menu-count { margin-left: auto; padding-left: 8px; color: var(--text-muted); font-size: var(--t-meta); }
+    .tag-menu-item .tag-menu-count + .tag-check { margin-left: 6px; }
+    .tag-menu-item:not(:has(.tag-menu-count)) .tag-check { margin-left: auto; }
+    .sb-scope-sep { color: var(--text-faint); margin: 0 1px; }
     .tag-menu-title {
       padding: 4px 8px 6px;
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-muted);
     }
     .tag-menu-item {
@@ -638,13 +665,12 @@
       height: 16px;
       padding: 0 5px;
       border-radius: 4px;
-      font-family: var(--font-mono);
-      font-size: calc(9.5px * var(--fs, 1));
+      font-size: var(--t-micro);
       font-weight: 600;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.01em;
       color: var(--text-soft);
       background: rgba(var(--ov), 0.07);
-      border: 1px solid rgba(var(--ov), 0.14);
+      border: none;
       flex-shrink: 0;
       white-space: nowrap;
     }
@@ -652,7 +678,6 @@
     .machine-badge.secondary {
       color: var(--text-secondary);
       background: rgba(var(--ov), 0.05);
-      border-color: rgba(var(--ov), 0.12);
     }
 
     .dialog-input:user-invalid {
@@ -669,14 +694,28 @@
 
     .node-card {
       padding: 9px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-hairline);
       background: var(--bg-app);
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
+      gap: 10px;
+      cursor: pointer;
+      --srv-ring: var(--bg-app);
     }
+    .node-card:hover { border-color: var(--border-strong); }
+    .node-card.active { border-color: var(--border-accent); background: var(--bg-active); --srv-ring: var(--bg-elevated); }
+    .node-card .node-srv { width: 16px; height: 16px; }
+    .node-card .node-srv svg { width: 16px; height: 16px; }
+    .node-card-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .node-card-title { display: flex; align-items: baseline; gap: 8px; font-size: var(--t-ui); color: var(--text-primary); }
+    .node-card-title b { font-weight: 600; }
+    .node-card-title span { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node-card-meta { font-size: var(--t-meta); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node-card-state { flex-shrink: 0; font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: right; }
+    .node-card-state.ok { color: var(--status-online); }
+    .node-card-state.err { color: var(--danger); }
+    .node-del-btn:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
 
     .node-card.editing {
       border-color: var(--accent-bright);
@@ -698,7 +737,7 @@
       background: var(--bg-elevated);
       color: var(--text-secondary);
       font-family: var(--font-mono);
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       cursor: pointer;
     }
 
@@ -722,6 +761,82 @@
        groups were squeezed and their overflow:hidden session lists got clipped. */
     .project-list > * { flex-shrink: 0; }
 
+    /* ---- Sidebar: quiet header, one filter row, time-grouped list, settings at the bottom ---- */
+    .sb-head { border-bottom: none; }
+    .sb-search {
+      display: flex; align-items: center; gap: 6px;
+      margin: 0 10px 6px; padding: 0 8px; height: 28px;
+      border-radius: var(--radius-sm); background: var(--bg-hover); color: var(--text-muted);
+    }
+    .sb-search:focus-within { box-shadow: 0 0 0 1px var(--border-accent); }
+    .sb-search input {
+      flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+      color: var(--text-primary); font: inherit; font-size: var(--t-ui);
+    }
+    .sb-search input::-webkit-search-cancel-button { display: none; }
+    .sb-new {
+      display: flex; align-items: center; gap: 8px;
+      margin: 0 6px 2px; height: 30px; padding: 0 8px;
+      border: none; border-radius: var(--radius-sm); background: transparent;
+      color: var(--text-primary); font: inherit; font-size: var(--t-ui); font-weight: 500;
+      cursor: pointer; text-align: left;
+    }
+    .sb-new:hover { background: var(--bg-hover); }
+    .sb-new .icon { color: var(--text-secondary); }
+    .sb-new-where {
+      margin-left: auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--text-muted); font-weight: 400; font-size: var(--t-meta);
+      opacity: 0; transition: opacity 0.12s ease;
+    }
+    .sb-new:hover .sb-new-where, .sb-new:focus-visible .sb-new-where { opacity: 1; }
+    .sb-bar {
+      display: flex; align-items: center; gap: 6px;
+      padding: 2px 8px 8px 6px; border-bottom: 1px solid var(--border-hairline);
+    }
+    .sb-scope {
+      display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: 1;
+      height: 24px; padding: 0 6px 0 8px; border: none; border-radius: var(--radius-sm);
+      background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--t-meta);
+      cursor: pointer; text-align: left;
+    }
+    .sb-scope:hover, .sb-scope.open { background: var(--bg-hover); color: var(--text-primary); }
+    .sb-scope.filtered { color: var(--text-primary); }
+    .sb-scope-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; white-space: nowrap; }
+    .sb-scope-label > span { overflow: hidden; text-overflow: ellipsis; }
+    .sb-scope .tag-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .sb-scope > .icon { flex-shrink: 0; color: var(--text-muted); }
+    .sb-view .seg-opt { height: 20px; padding: 0 8px; font-size: var(--t-meta); }
+    .sb-group {
+      padding: 12px 8px 3px; font-size: var(--t-meta); font-weight: 500; color: var(--text-muted);
+      user-select: none;
+    }
+    .sb-group:first-child { padding-top: 6px; }
+    .session-item.flat { padding-left: 10px; }
+    .session-item.flat.active::before { left: 3px; }
+    .session-where {
+      flex-shrink: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: var(--t-meta); color: var(--text-muted);
+    }
+    .session-where .sw-badge { color: var(--text-faint); margin-left: 4px; }
+    .session-item:hover .session-where { display: none; }
+    .panel-left { container-type: inline-size; container-name: sidebar; }
+    @container sidebar (max-width: 270px) {
+      .session-where { max-width: 34%; }
+      .session-where .sw-badge { display: none; }
+    }
+    .sb-foot {
+      display: flex; align-items: center; gap: 2px; padding: 6px 6px;
+      border-top: 1px solid var(--border-hairline); flex-shrink: 0;
+    }
+    .sb-foot-btn {
+      flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px;
+      border: none; border-radius: var(--radius-sm); background: transparent;
+      color: var(--text-secondary); font: inherit; font-size: var(--t-ui); cursor: pointer; text-align: left;
+    }
+    .sb-foot-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .sb-empty { padding: 18px 10px; font-size: var(--t-meta); color: var(--text-muted); line-height: 1.6; }
+    mark.sb-hit { background: var(--accent-soft); color: inherit; border-radius: 2px; }
+
     /* Machine section header (only in "全部" view) — click to fold the whole machine */
     .node-section {
       display: flex;
@@ -730,7 +845,7 @@
       margin-top: 8px;
       padding: 4px 6px 4px 4px;
       border-radius: var(--radius-sm);
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       font-weight: 600;
       letter-spacing: 0.04em;
       color: var(--text-muted);
@@ -745,9 +860,10 @@
     .node-section .node-section-meta {
       margin-left: auto;
       font-weight: 400;
-      font-family: var(--font-mono);
       letter-spacing: 0;
+      opacity: 0;
     }
+    .node-section:hover .node-section-meta, .node-section.offline .node-section-meta { opacity: 1; }
 
     .node-srv {
       position: relative;
@@ -799,7 +915,7 @@
       gap: 6px;
       min-width: 0;
       flex: 1;
-      font-size: calc(12.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       font-weight: 500;
     }
 
@@ -825,13 +941,13 @@
     .project-name-sub {
       color: var(--text-muted);
       font-weight: 400;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       flex-shrink: 0;
     }
 
     .project-count-pill {
-      font-size: calc(10.5px * var(--fs, 1));
-      font-family: var(--font-mono);
+      font-size: var(--t-meta);
+      font-variant-numeric: tabular-nums;
       color: var(--text-muted);
       min-width: 16px;
       text-align: right;
@@ -856,7 +972,8 @@
       color: var(--text-primary);
     }
     .project-header:hover .project-new-btn { display: inline-flex; }
-    .project-header:hover .project-count-pill { display: none; }
+    .project-count-pill { visibility: hidden; }
+    .project-header:hover .project-count-pill { visibility: visible; }
 
     /* Smooth Intrinsic Collapse per `animate-to-intrinsic-sizes` */
     .session-items {
@@ -924,16 +1041,16 @@
     }
 
     .session-title {
-      font-size: calc(12.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
     .session-meta {
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-muted);
-      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
       flex-shrink: 0;
     }
 
@@ -970,7 +1087,7 @@
 
     .empty-sessions {
       padding: 4px 6px 6px 26px;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-muted);
     }
 
@@ -980,7 +1097,7 @@
       border: none;
       background: none;
       font: inherit;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-muted);
       text-align: left;
       cursor: pointer;
@@ -992,7 +1109,7 @@
        ============================================================================ */
     .tab-bar {
       height: 40px;
-      background: var(--bg-sidebar);
+      background: var(--bg-app);
       border-bottom: 1px solid var(--border-hairline);
       display: flex;
       align-items: center;
@@ -1022,7 +1139,7 @@
       background: transparent;
       border: 1px solid transparent;
       color: var(--text-muted);
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       font-weight: 500;
       cursor: pointer;
       max-width: 220px;
@@ -1053,8 +1170,8 @@
     .term-tab-dot.asking { background: #38bdf8; }
 
     .term-tab-badge {
-      font-family: var(--font-mono);
-      font-size: calc(9.5px * var(--fs, 1));
+      font-variant-numeric: tabular-nums;
+      font-size: var(--t-micro);
       font-weight: 600;
       color: var(--text-muted);
       flex-shrink: 0;
@@ -1114,7 +1231,7 @@
       background: transparent;
       color: var(--text-muted);
       font: inherit;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
@@ -1128,8 +1245,7 @@
     }
     .seg-opt:disabled { opacity: 0.4; cursor: default; }
     .seg-kbd {
-      font-family: var(--font-mono);
-      font-size: calc(9.5px * var(--fs, 1));
+      font-size: var(--t-micro);
       color: var(--text-muted);
     }
 
@@ -1137,12 +1253,12 @@
     .context-bar {
       height: 30px;
       padding: 0 10px 0 12px;
-      background: var(--bg-input);
+      background: var(--bg-app);
       border-bottom: 1px solid var(--border-hairline);
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       flex-shrink: 0;
       min-width: 0;
     }
@@ -1169,8 +1285,9 @@
       gap: 5px;
       flex-shrink: 0;
     }
-    .context-right .btn { height: 22px; font-size: calc(10.5px * var(--fs, 1)); padding: 0 7px; }
+    .context-right .btn { height: 22px; font-size: var(--t-meta); padding: 0 7px; }
     .context-right .btn.btn-icon { width: 22px; min-width: 22px; padding: 0; }
+    .context-right .btn.is-on { background: var(--bg-active); color: var(--text-primary); border-color: var(--border-strong); }
     .cmd-pill {
       font-family: var(--font-mono);
       color: var(--text-primary);
@@ -1178,7 +1295,7 @@
       border: 1px solid var(--border-hairline);
       padding: 1px 6px;
       border-radius: 4px;
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       max-width: 280px;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1192,7 +1309,7 @@
       height: 18px;
       padding: 0 7px;
       border-radius: 999px;
-      font-size: calc(10.5px * var(--fs, 1));
+      font-size: var(--t-meta);
       font-weight: 500;
       background: var(--bg-surface);
       border: 1px solid var(--border-hairline);
@@ -1247,7 +1364,7 @@
       justify-content: center;
       gap: 8px;
       color: var(--accent-bright);
-      font-size: calc(13px * var(--fs, 1));
+      font-size: var(--t-body);
       font-weight: 600;
       pointer-events: none;
     }
@@ -1267,31 +1384,30 @@
       background: radial-gradient(circle at 50% 25%, rgba(var(--ov), 0.04) 0%, transparent 65%);
     }
 
-    .empty-term-card {
-      max-width: 430px;
-      padding: 26px 24px;
-      border-radius: var(--radius-lg);
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
-      box-shadow: var(--shadow-md);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 10px;
+    /* Home (no tab open): greeting, new conversation, recent conversations and the machines */
+    .home { width: min(720px, 100%); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .home-title {
+      font-family: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
+      font-size: calc(28px * var(--fs, 1)); font-weight: 500; color: var(--text-primary); letter-spacing: 0.01em;
     }
-
-    .empty-term-card h3 {
-      font-size: calc(14px * var(--fs, 1));
-      font-weight: 600;
-      color: var(--text-primary);
+    .home-sub { font-size: var(--t-meta); color: var(--text-muted); }
+    .home-actions { display: flex; gap: 8px; margin: 10px 0 18px; flex-wrap: wrap; justify-content: center; }
+    .home-actions .btn { height: 32px; padding: 0 14px; font-size: var(--t-ui); }
+    .home-new-where { font-weight: 400; opacity: .7; }
+    .home-new-where:empty { display: none; }
+    .home-cards { width: 100%; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; text-align: left; }
+    .home-card { padding: 10px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border-hairline); background: var(--bg-surface); min-width: 0; }
+    .home-card-h { font-size: var(--t-meta); color: var(--text-muted); margin-bottom: 6px; }
+    .home-row {
+      display: flex; align-items: center; gap: 10px; width: calc(100% + 12px); height: 30px; margin: 0 -6px; padding: 0 6px;
+      border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary);
+      font: inherit; font-size: var(--t-ui); text-align: left; cursor: pointer;
     }
-
-    .empty-term-card p {
-      font-size: calc(12px * var(--fs, 1));
-      color: var(--text-secondary);
-      line-height: 1.55;
-      margin-bottom: 6px;
-    }
+    .home-row:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .home-row-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .home-row-m { flex-shrink: 0; font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .home-empty { font-size: var(--t-meta); color: var(--text-muted); padding: 6px 0; }
+    @media (max-width: 900px) { .home-cards { grid-template-columns: 1fr; } }
 
     /* Inline Media Cards */
     .term-inline-tray {
@@ -1326,7 +1442,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       font-weight: 600;
       color: var(--text-primary);
     }
@@ -1350,6 +1466,25 @@
       flex-direction: column;
       min-height: 0;
     }
+
+    /* Directory and preview are tabs of the right panel, each with the full height */
+    .rp-tabs .seg-opt { height: 22px; padding: 0 10px; font-size: var(--t-ui); }
+    .rp-count { margin-left: 5px; color: var(--text-muted); font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
+    .rp-count:empty { display: none; }
+    #panelRight .panel-header { border-bottom: 1px solid var(--border-hairline); }
+    .rp-split-title { display: none; font-weight: 600; font-size: var(--t-ui); color: var(--text-primary); }
+    #panelRight:has(.right-split[data-layout="split"]) .rp-tabs { display: none; }
+    #panelRight:has(.right-split[data-layout="split"]) .rp-split-title { display: inline; }
+    #panelRight:has(.right-split[data-layout="split"]) #btnRightLayout { color: var(--text-primary); background: var(--bg-active); }
+    .right-split[data-layout="tabs"] > .row-resizer { display: none; }
+    .right-split[data-layout="tabs"] .section-subhead { cursor: default; }
+    .right-split[data-layout="tabs"] .section-subhead .chevron-icon { display: none; }
+    .right-split[data-layout="tabs"] #toggleFileBrowserSection { display: none; }
+    .right-split[data-layout="tabs"][data-tab="files"] .preview-pane { display: none; }
+    .right-split[data-layout="tabs"][data-tab="files"] .file-browser-pane { height: auto !important; flex: 1 1 auto; border-bottom: none; }
+    .right-split[data-layout="tabs"][data-tab="preview"] .file-browser-pane { display: none; }
+    .right-split[data-layout="tabs"][data-tab="preview"] .preview-pane { flex: 1 1 auto !important; height: auto !important; }
+    #panelRight:has(.right-split[data-layout="tabs"][data-tab="preview"]) .rp-files-actions > :not(#btnRightLayout) { display: none; }
 
     .file-browser-pane {
       height: var(--right-top-ratio);
@@ -1390,7 +1525,7 @@
       align-items: center;
       gap: 6px;
       min-width: 0;
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       font-weight: 600;
       color: var(--text-primary);
     }
@@ -1404,7 +1539,7 @@
       justify-content: space-between;
       gap: 6px;
       font-family: var(--font-mono);
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-secondary);
       transition: background 0.12s ease, border-color 0.12s ease;
     }
@@ -1440,7 +1575,7 @@
       width: 100%;
       border: none;
       padding: 6px 10px 6px 28px;
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       outline: none;
       background: transparent;
       color: var(--text-primary);
@@ -1490,7 +1625,7 @@
       border-radius: var(--radius-xs);
       cursor: pointer;
       user-select: none;
-      font-size: calc(12px * var(--fs, 1));
+      font-size: var(--t-ui);
       color: var(--text-secondary);
       gap: 6px;
       border: 1px solid transparent;
@@ -1561,7 +1696,7 @@
       border-radius: 3px;
       height: 18px;
       padding: 0 4px;
-      font-size: calc(10px * var(--fs, 1));
+      font-size: var(--t-micro);
       font-family: var(--font-mono);
       cursor: pointer;
       display: inline-flex;
@@ -1580,9 +1715,9 @@
     }
 
     .tree-size {
-      font-size: calc(10px * var(--fs, 1));
+      font-size: var(--t-micro);
       color: var(--text-muted);
-      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
     }
 
     /* Preview Pane */
@@ -1614,7 +1749,7 @@
       align-items: center;
       justify-content: center;
       color: var(--text-muted);
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       padding: 18px;
       text-align: center;
       gap: 8px;
@@ -1623,7 +1758,7 @@
     .preview-code {
       padding: 12px;
       font-family: var(--font-mono);
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       line-height: 1.55;
       color: var(--text-primary);
       white-space: pre-wrap;
@@ -1670,7 +1805,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: calc(11px * var(--fs, 1));
+      font-size: var(--t-meta);
       color: var(--text-secondary);
       user-select: none;
     }
@@ -1690,15 +1825,16 @@
       align-items: center;
       gap: 6px;
       height: 20px;
-      padding: 0 8px;
-      border-radius: 999px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
-      font-size: calc(10.5px * var(--fs, 1));
-      font-family: var(--font-mono);
-      color: var(--text-secondary);
+      padding: 0 6px;
+      border-radius: var(--radius-sm);
+      font-size: var(--t-meta);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
       white-space: nowrap;
+      cursor: default;
     }
+    .status-pill:hover { background: var(--bg-hover); color: var(--text-secondary); }
+    .status-pill:has(.status-dot.warn), .status-pill:has(.status-dot.err) { color: var(--text-secondary); }
 
     .status-dot {
       width: 6px;
@@ -1745,7 +1881,7 @@
     }
 
     .dialog-box h3 {
-      font-size: calc(13.5px * var(--fs, 1));
+      font-size: var(--t-body);
       font-weight: 600;
       display: flex;
       align-items: center;
@@ -1760,7 +1896,7 @@
       border-radius: var(--radius-sm);
       background: var(--bg-input);
       color: var(--text-primary);
-      font-size: calc(12.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       outline: none;
     }
 
@@ -1786,7 +1922,7 @@
       border: 1px solid var(--border-accent);
       padding: 6px 12px;
       border-radius: var(--radius-sm);
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       box-shadow: var(--shadow-md);
       z-index: 200;
       opacity: 0;
@@ -1852,7 +1988,7 @@
       align-items: center;
       gap: 8px;
       max-width: 100%;
-      font-size: calc(11.5px * var(--fs, 1));
+      font-size: var(--t-ui);
       color: var(--text-secondary);
     }
     .dt-lightbox__name {
@@ -1874,14 +2010,14 @@
     .st-body { overflow-y: auto; padding: 4px 18px 6px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
     .st-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px 14px; border-top: 1px solid var(--border-hairline); }
     .st-sec { display: flex; flex-direction: column; gap: 8px; }
-    .st-sec > h4 { font-size: calc(10.5px * var(--fs, 1)); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin: 0; }
-    .st-row { display: grid; grid-template-columns: 96px 1fr 52px; align-items: center; gap: 10px; font-size: calc(12px * var(--fs, 1)); color: var(--text-secondary); }
+    .st-sec > h4 { font-size: var(--t-meta); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin: 0; }
+    .st-row { display: grid; grid-template-columns: 96px 1fr 52px; align-items: center; gap: 10px; font-size: var(--t-ui); color: var(--text-secondary); }
     .st-row.st-row--sel { grid-template-columns: 96px 1fr; }
-    .st-row output { text-align: right; font-family: var(--font-mono); font-size: calc(11px * var(--fs, 1)); color: var(--text-primary); }
+    .st-row output { text-align: right; font-family: var(--font-mono); font-size: var(--t-meta); color: var(--text-primary); }
     .st-row input[type=range] { width: 100%; accent-color: var(--accent); }
-    .st-select { height: 28px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font-size: calc(12px * var(--fs, 1)); padding: 0 8px; outline: none; }
+    .st-select { height: 28px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font-size: var(--t-ui); padding: 0 8px; outline: none; }
     .st-themes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
-    .st-theme { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 6px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; font-size: calc(11px * var(--fs, 1)); }
+    .st-theme { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 6px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; font-size: var(--t-meta); }
     .st-theme:hover { background: var(--bg-hover); }
     .st-theme[aria-pressed="true"] { border-color: var(--accent-bright); box-shadow: 0 0 0 1px var(--accent-bright); color: var(--text-primary); }
     .st-theme__pv { height: 38px; border-radius: 5px; border: 1px solid rgba(128,128,128,.25); display: grid; grid-template-columns: 30% 1fr; overflow: hidden; }
@@ -1892,21 +2028,21 @@
     .st-sw[aria-pressed="true"] { border-color: var(--bg-surface); outline: 2px solid var(--text-primary); }
     .st-sw--auto { background: conic-gradient(var(--text-primary) 0 50%, var(--bg-elevated) 0 100%); }
     .st-color { width: 30px; height: 22px; padding: 0; border: 1px solid var(--border-strong); border-radius: 5px; background: none; cursor: pointer; }
-    .st-switch { display: flex; align-items: center; justify-content: space-between; font-size: calc(12px * var(--fs, 1)); color: var(--text-secondary); }
+    .st-switch { display: flex; align-items: center; justify-content: space-between; font-size: var(--t-ui); color: var(--text-secondary); }
     .st-preview { border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-app); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
-    .st-preview p { margin: 0; font-size: calc(13px * var(--fs, 1)); color: var(--text-primary); line-height: 1.55; }
-    .st-preview code { font-family: var(--font-mono); font-size: calc(12px * var(--fs, 1)); background: var(--bg-active); padding: 1px 5px; border-radius: 4px; }
+    .st-preview p { margin: 0; font-size: var(--t-body); color: var(--text-primary); line-height: 1.55; }
+    .st-preview code { font-family: var(--font-mono); font-size: var(--t-ui); background: var(--bg-active); padding: 1px 5px; border-radius: 4px; }
   </style>
 <script>
 /* TAKT appearance module: theme / accent / font / layout settings, persisted in localStorage. */
 (function () {
   var KEY = 'takt_appearance';
   var DEFAULTS = { theme: 'graphite', accent: '', uiSize: 13, chatSize: 100, termSize: 13, termLH: 1.4,
-    sans: 'inter', mono: 'jetbrains', cursor: 'block', blink: true, radius: 8, width: 820, motion: false };
+    sans: 'inter', mono: 'jetbrains', cursor: 'block', blink: true, radius: 8, width: 820, motion: false, density: 'comfortable' };
   var THEMES = [
-    { id: 'graphite', name: '石墨', bg: '#0d0d0d', side: '#141414', bar: '#ececef', dark: true },
-    { id: 'midnight', name: '午夜', bg: '#0b1020', side: '#0f1528', bar: '#8ab4ff', dark: true },
-    { id: 'light',    name: '浅色', bg: '#ffffff', side: '#f5f5f6', bar: '#18181b', dark: false },
+    { id: 'graphite', name: '石墨', bg: '#0d0d0d', side: '#080809', bar: '#ececef', dark: true },
+    { id: 'midnight', name: '午夜', bg: '#0d1324', side: '#080c19', bar: '#8ab4ff', dark: true },
+    { id: 'light',    name: '浅色', bg: '#ffffff', side: '#f3f3f5', bar: '#18181b', dark: false },
     { id: 'paper',    name: '纸张', bg: '#faf6ee', side: '#f2ecdf', bar: '#b45f2a', dark: false },
     { id: 'system',   name: '跟随系统', bg: 'linear-gradient(90deg,#0d0d0d 50%,#fff 50%)', side: 'transparent', bar: '#888', dark: true }
   ];
@@ -1951,6 +2087,7 @@
     var root = document.documentElement, st = root.style, t = resolved();
     root.setAttribute('data-theme', t);
     root.classList.toggle('reduce-motion', !!S.motion);
+    root.setAttribute('data-density', S.density === 'compact' ? 'compact' : 'comfortable');
     st.setProperty('--fs-ui', String(S.uiSize / 13));
     st.setProperty('--fs-chat', String(S.chatSize / 100));
     st.setProperty('--chat-width', S.width + 'px');
@@ -2017,6 +2154,7 @@
     bind('stSans', 'sans', function (el) { return el.value; }); bind('stMono', 'mono', function (el) { return el.value; }); bind('stCursor', 'cursor', function (el) { return el.value; });
     bind('stMotion', 'motion', function (el) { return el.checked; }); bind('stBlink', 'blink', function (el) { return el.checked; });
     $('stReset').addEventListener('click', function () { window.TaktAppearance.reset(); });
+    $('stDensity').addEventListener('click', function (e) { var b = e.target.closest('[data-density]'); if (b) window.TaktAppearance.set({ density: b.dataset.density }); });
   }
   function syncUI() {
     if (!built) return;
@@ -2028,6 +2166,7 @@
     set('stTermLH', S.termLH, S.termLH.toFixed(2)); set('stRadius', S.radius, S.radius + 'px'); set('stWidth', S.width, S.width + 'px');
     $('stSans').value = S.sans; $('stMono').value = S.mono; $('stCursor').value = S.cursor;
     $('stMotion').checked = S.motion; $('stBlink').checked = S.blink;
+    Array.prototype.forEach.call(document.querySelectorAll('#stDensity [data-density]'), function (b) { var on = b.dataset.density === S.density; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
   }
   document.addEventListener('DOMContentLoaded', function () {
     var btn = $('btnSettings'), dlg = $('settingsDialog'); if (!btn || !dlg) return;
@@ -2044,40 +2183,62 @@
     <main class="workbench-main" id="workbenchMain">
       <!-- 1. LEFT PANEL: Collapsible Projects & Conversations -->
       <aside class="panel-col panel-left" id="panelLeft">
-        <div class="panel-header">
+        <div class="panel-header sb-head">
           <div class="brand-title">
             <span class="brand-mark">
               <svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             </span>
             <span>TAKT</span>
-            <button class="btn btn-icon btn-ghost" id="btnSettings" type="button" title="外观与显示设置" aria-label="外观与显示设置">
-              <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            </button>
           </div>
           <div class="header-actions">
-            <button class="btn btn-icon btn-ghost" id="btnOpenNodeManager" title="管理机器节点">
-              <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            <button class="btn btn-icon btn-ghost" id="btnSidebarSearch" type="button" title="搜索对话 (⌘K)" aria-label="搜索对话">
+              <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
             </button>
-            <button class="btn btn-icon btn-ghost" id="btnNewProject" title="新建项目">
-              <svg class="icon" viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><line x1="12" y1="10" x2="12" y2="16"/><line x1="9" y1="13" x2="15" y2="13"/></svg>
+            <button class="btn btn-icon btn-ghost" id="btnSidebarMenu" type="button" title="更多" aria-label="侧栏更多操作">
+              <svg class="icon" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
             </button>
-            <button class="btn btn-icon btn-ghost" id="btnToggleAllProjects" title="折叠 / 展开全部项目">
-              <svg class="icon" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
-            </button>
-            <button class="btn btn-icon btn-ghost" id="btnRefreshTree" title="刷新项目与对话">
-              <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-            </button>
+            <!-- reached through the ⋯ menu -->
+            <button class="btn btn-icon btn-ghost" id="btnNewProject" type="button" hidden>新建项目</button>
+            <button class="btn btn-icon btn-ghost" id="btnToggleAllProjects" type="button" hidden>折叠全部</button>
+            <button class="btn btn-icon btn-ghost" id="btnRefreshTree" type="button" hidden>刷新</button>
           </div>
         </div>
-        <div class="sidebar-filters" id="sidebarFilters">
-          <div class="filter-row" id="nodeFilterBar" aria-label="按机器筛选"></div>
-          <div class="filter-row" id="tagBar" aria-label="按标签筛选"></div>
+        <div class="sb-search" id="sbSearch" hidden>
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          <input type="search" id="sbSearchInput" placeholder="搜索对话、项目…" autocomplete="off" spellcheck="false" />
         </div>
-        <div class="session-total">
-          <span id="sessionTotalBadge">0 个对话</span>
+        <button type="button" class="sb-new" id="btnSidebarNew" title="在当前项目新建对话">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>新建对话</span>
+          <span class="sb-new-where" id="sbNewWhere"></span>
+        </button>
+        <div class="sb-bar">
+          <button type="button" class="sb-scope" id="btnScope" aria-haspopup="true" title="按机器 / 标签筛选">
+            <span class="sb-scope-label" id="sbScopeLabel">全部</span>
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="seg sb-view" id="sbViewSeg" role="tablist" aria-label="侧栏视图">
+            <button type="button" class="seg-opt" data-sb-view="recent" role="tab">最近</button>
+            <button type="button" class="seg-opt" data-sb-view="projects" role="tab">项目</button>
+          </div>
+        </div>
+        <!-- legacy filter rows (kept for their ids; the scope menu replaces them) -->
+        <div class="sidebar-filters" id="sidebarFilters" hidden>
+          <div class="filter-row" id="nodeFilterBar"></div>
+          <div class="filter-row" id="tagBar"></div>
+          <span id="sessionTotalBadge"></span>
           <button type="button" class="link-btn" id="btnClearFilters" hidden>清除筛选</button>
         </div>
         <div class="project-list scroller" id="projectList"></div>
+        <div class="sb-foot">
+          <button class="sb-foot-btn" id="btnSettings" type="button" title="外观与偏好设置">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>外观与偏好设置</span>
+          </button>
+          <button class="btn btn-icon btn-ghost" id="btnOpenNodeManager" type="button" title="管理机器节点" aria-label="管理机器节点">
+            <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+          </button>
+        </div>
         <div class="tag-menu" id="tagMenu" hidden></div>
       </aside>
 
@@ -2145,6 +2306,9 @@
               <svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               <span id="btnDocktermStartClaudeLabel">启动 Claude</span>
             </button>
+            <button class="btn btn-icon" id="btnChatExpandAll" data-view="chat" title="展开 / 折叠所有过程步骤">
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+            </button>
             <button class="btn btn-icon" id="btnDocktermRefreshNow" data-view="chat" title="重新加载对话记录">
               <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
             </button>
@@ -2171,16 +2335,29 @@
           </div>
 
           <div class="empty-term-placeholder" id="emptyTermPlaceholder">
-            <div class="empty-term-card">
-              <span class="brand-mark" style="width:36px; height:36px; border-radius:8px;">
-                <svg class="icon icon-lg" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-              </span>
-              <h3>打开一个终端开始工作</h3>
-              <p>每个标签页对应远端的一个 tmux 会话，断网或关闭应用后都能原样恢复。可以在左侧选一个历史对话，也可以直接新建终端。</p>
-              <button class="btn btn-primary" id="btnStartDefaultSession" style="height:30px; padding:0 14px;">
-                <svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                <span id="btnStartDefaultSessionLabel">打开工作区终端</span>
-              </button>
+            <div class="home">
+              <div class="home-title" id="homeTitle">准备做什么？</div>
+              <div class="home-sub">每个标签页对应远端的一个 tmux 会话，断网或关闭应用后都能原样恢复。</div>
+              <div class="home-actions">
+                <button class="btn btn-primary home-new" id="btnHomeNew" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                  <span>新建对话</span>
+                  <span class="home-new-where" id="homeNewWhere"></span>
+                </button>
+                <button class="btn" id="btnStartDefaultSession" type="button">
+                  <span id="btnStartDefaultSessionLabel">打开工作区终端</span>
+                </button>
+              </div>
+              <div class="home-cards">
+                <div class="home-card">
+                  <div class="home-card-h">最近对话</div>
+                  <div id="homeRecent"></div>
+                </div>
+                <div class="home-card home-card--nodes">
+                  <div class="home-card-h">机器</div>
+                  <div id="homeNodes"></div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -2194,11 +2371,15 @@
       <!-- 3. RIGHT PANEL: Collapsible & Drag-and-Drop Directory Tree + Previewer -->
       <aside class="panel-col panel-right" id="panelRight">
         <div class="panel-header">
-          <div class="brand-title">
-            <svg class="icon icon-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-            <span>文件</span>
+          <div class="seg rp-tabs" id="rpTabs" role="tablist" aria-label="右侧面板">
+            <button type="button" class="seg-opt active" data-rp-tab="files" role="tab">目录<span class="rp-count" id="rpFileCount"></span></button>
+            <button type="button" class="seg-opt" data-rp-tab="preview" role="tab">预览</button>
           </div>
-          <div class="header-actions">
+          <span class="rp-split-title">文件</span>
+          <div class="header-actions rp-files-actions">
+            <button class="btn btn-icon btn-ghost" id="btnRightLayout" type="button" title="目录与预览：上下分屏 / 分页切换">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
+            </button>
             <button class="btn btn-icon btn-ghost" id="btnNewSubfolder" title="在当前目录下新建文件夹">
               <svg class="icon" viewBox="0 0 24 24"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
             </button>
@@ -2217,7 +2398,7 @@
           </div>
         </div>
 
-        <div class="right-split" id="rightSplit">
+        <div class="right-split" id="rightSplit" data-tab="files" data-layout="tabs">
           <!-- Top: Collapsible & Drag-and-Drop File Tree -->
           <div class="file-browser-pane" id="fileBrowserPane">
             <div class="section-subhead" id="toggleFileBrowserSection" aria-expanded="true" title="点击折叠 / 展开。文件可拖到其它目录移动、拖进终端插入路径；从 Finder 拖入即上传">
@@ -2225,7 +2406,7 @@
                 <svg class="icon icon-sm chevron-icon" id="fileSectionChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
                 <span>目录</span>
               </div>
-              <span id="fileCountLabel" style="font-size:10.5px; color:var(--text-muted); font-family:var(--font-mono);">0 项</span>
+              <span id="fileCountLabel" style="font-size: var(--t-meta); color:var(--text-muted); font-variant-numeric: tabular-nums;">0 项</span>
             </div>
 
             <div class="file-path-bar" id="rootDropBar" title="把文件拖到这里可移回项目根目录">
@@ -2271,7 +2452,7 @@
           <span class="status-dot" id="dotSsh"></span>
           <span id="textSsh">SSH 检测中</span>
         </div>
-        <div class="status-pill" id="pillTailscale" title="Tailscale">
+        <div class="status-pill" id="pillTailscale" title="Tailscale" hidden>
           <span class="status-dot" id="dotTailscale"></span>
           <span id="textTailscale">Tailscale</span>
         </div>
@@ -2286,8 +2467,8 @@
       </div>
 
       <div class="status-group">
-        <span id="activePtySummary" style="font-size: 10.5px; color: var(--text-muted); font-family: var(--font-mono); white-space: nowrap;">标签 0</span>
-        <button class="btn" id="btnHealLinks" style="height: 20px; font-size: 10.5px; padding: 0 7px;" title="重建所有节点的 SSH / MCP 隧道">
+        <span id="activePtySummary" style="font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap;">标签 0</span>
+        <button class="btn" id="btnHealLinks" style="height: 20px; font-size: var(--t-meta); padding: 0 7px;" title="重建所有节点的 SSH / MCP 隧道" hidden>
           <svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           <span id="healBtnText">修复连接</span>
         </button>
@@ -2303,7 +2484,7 @@
         <span id="modalTitleText">新建项目文件夹</span>
       </h3>
       <div id="newProjectNodeRow" style="display:flex; flex-direction:column; gap:5px;">
-        <label for="newProjectNodeSelect" style="font-size:11px; color:var(--text-secondary);">所属 Linux 机器与本地同步目录</label>
+        <label for="newProjectNodeSelect" style="font-size: var(--t-meta); color:var(--text-secondary);">所属 Linux 机器与本地同步目录</label>
         <select class="dialog-input" id="newProjectNodeSelect"></select>
       </div>
       <input type="text" class="dialog-input" id="newProjectNameInput" placeholder="例如: ESP32_Audio_Board" required />
@@ -2345,6 +2526,12 @@
         </div>
         <div class="st-sec">
           <h4>布局</h4>
+          <div class="st-row st-row--sel"><span>界面密度</span>
+            <div class="seg st-density" id="stDensity" role="radiogroup" aria-label="界面密度">
+              <button type="button" class="seg-opt" data-density="comfortable" role="radio">舒适</button>
+              <button type="button" class="seg-opt" data-density="compact" role="radio">紧凑</button>
+            </div>
+          </div>
           <label class="st-row"><span>圆角</span><input type="range" id="stRadius" min="0" max="16" step="1" /><output id="stRadiusV"></output></label>
           <label class="st-row"><span>对话宽度</span><input type="range" id="stWidth" min="560" max="1200" step="20" /><output id="stWidthV"></output></label>
           <label class="st-switch"><span>减少动画</span><input type="checkbox" id="stMotion" /></label>
@@ -2367,60 +2554,62 @@
       <div style="display:flex; align-items:center; justify-content:space-between;">
         <h3 id="nodeManagerDialogTitle">
           <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-          <span>多 Linux 节点与本地 Work 映射管理</span>
+          <span>机器</span>
         </h3>
-        <button type="button" class="btn" id="btnResetNewNodeForm" style="height:22px; font-size:11px;">
+        <button type="button" class="btn" id="btnResetNewNodeForm" style="height:22px; font-size: var(--t-meta);">
           <svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>新增节点</span>
         </button>
       </div>
 
-      <div style="font-size:11px; color:var(--text-secondary); line-height:1.45;">
-        每台 Linux 独立绑定本地一个目录（如 <code>work</code>、<code>work2</code>），保存后自动创建本地目录、注册 Syncthing 双向同步，并建立专用逆向隧道使该机器直接调用本机 Mac 的 21 个 MCP 工具。
+      <div style="font-size: var(--t-meta); color:var(--text-secondary); line-height:1.45;">
+        每台 Linux 绑定本地一个文件夹（<code>work</code>、<code>work2</code>…）：保存后自动建好目录、Syncthing 双向同步和 MCP 反向隧道。
       </div>
 
       <div class="node-manager-list scroller" id="nodeManagerList"></div>
 
-      <div style="border-top:1px solid var(--border-hairline); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
-        <div style="font-size:11.5px; font-weight:600; color:var(--text-primary);" id="nodeEditSectionTitle">编辑 / 接入节点: LX-2 (work2)</div>
+      <div id="nodeEditor" hidden style="border-top:1px solid var(--border-hairline); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
+        <div style="font-size: var(--t-ui); font-weight:600; color:var(--text-primary);" id="nodeEditSectionTitle">编辑 / 接入节点: LX-2 (work2)</div>
         <input type="hidden" id="nodeInputId" value="linux-work2" />
 
         <div style="display:grid; grid-template-columns: 1fr 90px 110px; gap:8px;">
           <div>
-            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:3px;">机器显示名称</div>
+            <div style="font-size: var(--t-meta); color:var(--text-muted); margin-bottom:3px;">机器显示名称</div>
             <input type="text" class="dialog-input" id="nodeInputName" placeholder="例如: 日本东京节点" required />
           </div>
           <div>
-            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:3px;">UI 徽标</div>
+            <div style="font-size: var(--t-meta); color:var(--text-muted); margin-bottom:3px;">UI 徽标</div>
             <input type="text" class="dialog-input" id="nodeInputBadge" placeholder="LX-2" maxlength="8" required />
           </div>
           <div>
-            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:3px;">Mac 本地文件夹</div>
+            <div style="font-size: var(--t-meta); color:var(--text-muted); margin-bottom:3px;">Mac 本地文件夹</div>
             <input type="text" class="dialog-input" id="nodeInputAlias" placeholder="work2" pattern="[a-zA-Z0-9_-]+" required />
           </div>
         </div>
 
         <div style="display:grid; grid-template-columns: 1.3fr 1fr; gap:8px;">
           <div>
-            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:3px;">SSH Host (别名或 root@IP，留空则仅本地目录)</div>
+            <div style="font-size: var(--t-meta); color:var(--text-muted); margin-bottom:3px;">SSH Host (别名或 root@IP，留空则仅本地目录)</div>
             <input type="text" class="dialog-input" id="nodeInputSshHost" placeholder="例如: linuxpc 或 root@1.2.3.4" />
             <div class="ssh-chip-bar" id="sshCandidateChips"></div>
           </div>
           <div>
-            <div style="font-size:10.5px; color:var(--text-muted); margin-bottom:3px;">Linux 远端工作区路径</div>
+            <div style="font-size: var(--t-meta); color:var(--text-muted); margin-bottom:3px;">Linux 远端工作区路径</div>
             <input type="text" class="dialog-input" id="nodeInputRemoteDir" value="/root/work" required />
           </div>
         </div>
 
-        <label style="display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-secondary); cursor:pointer;">
+        <label style="display:flex; align-items:center; gap:6px; font-size: var(--t-ui); color:var(--text-secondary); cursor:pointer;">
           <input type="checkbox" id="nodeInputEnabled" checked />
           <span>启用此 Linux 节点的 SSH 扫描与 Mac MCP 逆向隧道 (:18765 / :49620)</span>
         </label>
       </div>
 
       <div class="dialog-footer">
+        <button type="button" class="btn node-del-btn" id="btnDeleteNode" hidden>删除这台机器</button>
+        <span style="flex:1"></span>
         <button type="button" class="btn" id="btnCloseNodeManager">关闭</button>
-        <button type="submit" class="btn btn-primary" id="btnSaveNodeConfig">保存并接入节点</button>
+        <button type="submit" class="btn btn-primary" id="btnSaveNodeConfig" hidden>保存并接入</button>
       </div>
     </form>
   </dialog>
@@ -2430,7 +2619,7 @@
     <div class="dialog-box" style="padding: 10px 12px; gap: 8px; height: min(88vh, 920px); display: flex; flex-direction: column;">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
         <div style="display:flex; align-items:center; gap:8px;">
-          <h3 id="remoteDesktopDialogTitle" style="margin:0; font-size:13px;">
+          <h3 id="remoteDesktopDialogTitle" style="margin:0; font-size: var(--t-body);">
             <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             <span>东京 AWS 远程桌面 (tokyo-claude · DISPLAY :1)</span>
           </h3>
@@ -2736,11 +2925,56 @@
         setTimeout(syncNativeTerminalGeometry, 180);
       });
 
-      document.getElementById('btnToggleRightPanel').addEventListener('click', () => {
-        const collapsed = panelRight.classList.toggle('collapsed');
+      // Right panel: open/closed is remembered per view — the conversation view and the home screen start
+      // with it closed (it opens by itself when a file is previewed), the terminal view with it open.
+      let rightPanelPrefs = { terminal: true, chat: false, home: false };
+      try { Object.assign(rightPanelPrefs, JSON.parse(localStorage.getItem('takt_right_panel') || '{}')); } catch {}
+      let rightPanelView = '';
+      function currentRightView() {
+        const t = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
+        if (!t) return 'home';
+        return t.viewMode === 'chat' ? 'chat' : 'terminal';
+      }
+      function setRightPanelOpen(open) {
+        const collapsed = !open;
+        if (panelRight.classList.contains('collapsed') === collapsed) return;
+        panelRight.classList.toggle('collapsed', collapsed);
         resizerRight.classList.toggle('hidden', collapsed);
         setTimeout(syncNativeTerminalGeometry, 180);
+      }
+      function applyRightPanelForView() {
+        const view = currentRightView();
+        if (view === rightPanelView) return;
+        rightPanelView = view;
+        setRightPanelOpen(Boolean(rightPanelPrefs[view]));
+      }
+      const rightSplitEl = document.getElementById('rightSplit');
+      function setRightTab(tab) {
+        rightSplitEl.dataset.tab = tab === 'preview' ? 'preview' : 'files';
+        document.querySelectorAll('#rpTabs [data-rp-tab]').forEach((b) => b.classList.toggle('active', b.dataset.rpTab === rightSplitEl.dataset.tab));
+      }
+      function showPreviewPanel() {
+        setRightTab('preview');
+        setRightPanelOpen(true);
+      }
+      rightSplitEl.dataset.layout = localStorage.getItem('takt_right_layout') === 'split' ? 'split' : 'tabs';
+      document.getElementById('rpTabs').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-rp-tab]');
+        if (b) setRightTab(b.dataset.rpTab);
       });
+      document.getElementById('btnRightLayout').addEventListener('click', () => {
+        rightSplitEl.dataset.layout = rightSplitEl.dataset.layout === 'split' ? 'tabs' : 'split';
+        localStorage.setItem('takt_right_layout', rightSplitEl.dataset.layout);
+      });
+
+      document.getElementById('btnToggleRightPanel').addEventListener('click', () => {
+        const open = panelRight.classList.contains('collapsed');
+        setRightPanelOpen(open);
+        rightPanelView = currentRightView();
+        rightPanelPrefs[rightPanelView] = open;
+        try { localStorage.setItem('takt_right_panel', JSON.stringify(rightPanelPrefs)); } catch {}
+      });
+      applyRightPanelForView();
 
       document.getElementById('toggleFileBrowserSection').addEventListener('click', (e) => {
         const trigger = e.currentTarget;
@@ -2849,42 +3083,102 @@
         return `<span class="node-srv${online ? ' online' : ''}" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1.75" y="1.75" width="12.5" height="5.25" rx="1.4"/><rect x="1.75" y="9" width="12.5" height="5.25" rx="1.4"/><path d="M4.6 4.4h.01M4.6 11.6h.01" stroke-width="1.9"/></svg><i class="node-srv-dot"></i></span>`;
       }
 
+      // The machine + tag filters live in one dropdown ("scope"); the button shows what is selected
       function renderNodeFilterBar() {
-        const bar = document.getElementById('nodeFilterBar');
-        if (!bar) return;
-        bar.innerHTML = '';
-        // A single machine has nothing to filter — keep the sidebar quiet.
-        if (nodesData.length <= 1) {
-          selectedNodeFilter = 'all';
-          return;
+        if (nodesData.length <= 1) selectedNodeFilter = 'all';
+        const el = document.getElementById('sbScopeLabel');
+        const btn = document.getElementById('btnScope');
+        if (!el || !btn) return;
+        const parts = [];
+        if (selectedNodeFilter !== 'all') {
+          const n = getNodeInfo(selectedNodeFilter);
+          parts.push(`${nodeServerIcon(n.online)}<span>${escapeHtml(n.badge || n.name || n.id)}</span>`);
+        } else {
+          parts.push(`<span>${nodesData.length > 1 ? '全部机器' : '全部项目'}</span>`);
         }
-        const countByNode = {};
-        for (const f of foldersData) countByNode[f.nodeId] = (countByNode[f.nodeId] || 0) + (f.sessions || []).length;
-
-        const mk = (id, label, extraHtml = '', leadHtml = '') => {
-          const pill = document.createElement('button');
-          pill.type = 'button';
-          pill.className = `node-pill${selectedNodeFilter === id ? ' active' : ''}`;
-          pill.innerHTML = `${leadHtml}<span>${escapeHtml(label)}</span>${extraHtml}`;
-          bar.appendChild(pill);
-          return pill;
-        };
-
-        mk('all', '全部机器').addEventListener('click', () => setNodeFilter('all'));
-        for (const n of nodesData) {
-          const pill = mk(
-            n.id,
-            n.badge || n.name || n.id,
-            `<span class="node-pill-count">${countByNode[n.id] || 0}</span>`,
-            nodeServerIcon(n.online),
-          );
-          pill.title = `${n.name}${n.sshHost ? ` · ${n.sshHost}:${n.remoteWorkDir}` : ' · 未绑定 SSH'}\n${n.online ? '在线' : '离线'} · 右键编辑节点`;
-          pill.addEventListener('click', () => setNodeFilter(selectedNodeFilter === n.id ? 'all' : n.id));
-          pill.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            openNodeManagerModal(n.id);
-          });
+        if (selectedTagFilter !== 'all') {
+          const tag = getTagById(selectedTagFilter);
+          parts.push(tag
+            ? `<i class="tag-dot" style="background:${tagColor(tag)}"></i><span>${escapeHtml(tag.name)}</span>`
+            : '<span>未分类</span>');
         }
+        el.innerHTML = parts.join('<span class="sb-scope-sep">·</span>');
+        const filtered = selectedNodeFilter !== 'all' || selectedTagFilter !== 'all';
+        btn.classList.toggle('filtered', filtered);
+        btn.title = filtered ? '筛选中 · 点击修改或清除' : '按机器 / 标签筛选';
+      }
+
+      let scopeTagCounts = { all: 0, none: 0 };
+      function openScopeMenu(anchor) {
+        anchor.classList.add('open');
+        openTagMenu(anchor, (menu) => {
+          const check = (on) => (on ? `<span class="tag-check">${SVG_ICONS.check}</span>` : '');
+          const title = (txt) => {
+            const t = document.createElement('div');
+            t.className = 'tag-menu-title';
+            t.textContent = txt;
+            menu.appendChild(t);
+          };
+          if (nodesData.length > 1) {
+            const countByNode = {};
+            let total = 0;
+            for (const f of foldersData) {
+              const n = (f.sessions || []).length;
+              countByNode[f.nodeId] = (countByNode[f.nodeId] || 0) + n;
+              total += n;
+            }
+            title('机器');
+            menu.appendChild(menuItem(
+              `<span>全部机器</span><span class="tag-menu-count">${total}</span>${check(selectedNodeFilter === 'all')}`,
+              () => { closeTagMenu(); setNodeFilter('all'); },
+            ));
+            for (const n of nodesData) {
+              const it = menuItem(
+                `${nodeServerIcon(n.online)}<span>${escapeHtml(n.badge || n.id)}</span><span class="tag-menu-sub">${escapeHtml(n.name || '')}${n.online ? '' : ' · 离线'}</span><span class="tag-menu-count">${countByNode[n.id] || 0}</span>${check(selectedNodeFilter === n.id)}`,
+                () => { closeTagMenu(); setNodeFilter(n.id); },
+              );
+              it.title = `${n.name}${n.sshHost ? ` · ${n.sshHost}:${n.remoteWorkDir}` : ' · 未绑定 SSH'}\n右键编辑节点`;
+              it.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                closeTagMenu();
+                openNodeManagerModal(n.id);
+              });
+              menu.appendChild(it);
+            }
+            menu.appendChild(menuSep());
+          }
+          title('标签');
+          const setTag = (id) => {
+            selectedTagFilter = id;
+            localStorage.setItem('takt_tag_filter', id);
+            closeTagMenu();
+            renderProjectTree();
+          };
+          menu.appendChild(menuItem(`<span>全部</span>${check(selectedTagFilter === 'all')}`, () => setTag('all')));
+          for (const tag of tagsData) {
+            const it = menuItem(
+              `<span class="tag-dot" style="background:${tagColor(tag)}"></span><span>${escapeHtml(tag.name)}</span><span class="tag-menu-count">${scopeTagCounts[tag.id] || 0}</span>${check(selectedTagFilter === tag.id)}`,
+              () => setTag(tag.id),
+            );
+            it.title = '右键编辑 / 删除';
+            it.addEventListener('contextmenu', (e) => {
+              e.preventDefault();
+              openEditTagMenu(anchor, tag);
+            });
+            menu.appendChild(it);
+          }
+          if (tagsData.length) {
+            menu.appendChild(menuItem(`<span>未分类</span><span class="tag-menu-count">${scopeTagCounts.none || 0}</span>${check(selectedTagFilter === 'none')}`, () => setTag('none')));
+          }
+          menu.appendChild(menuItem(`${SVG_ICONS.plus}<span>新建标签…</span>`, () => openNewTagMenu(anchor)));
+          if (selectedNodeFilter !== 'all' || selectedTagFilter !== 'all') {
+            menu.appendChild(menuSep());
+            menu.appendChild(menuItem(`${SVG_ICONS.close}<span>清除筛选</span>`, () => {
+              closeTagMenu();
+              document.getElementById('btnClearFilters').click();
+            }));
+          }
+        });
       }
 
       async function loadProjectTree(forceSync = false) {
@@ -2987,6 +3281,7 @@
       document.body.appendChild(tagMenu);
       function openTagMenu(anchorEl, buildFn) {
         tagMenu.innerHTML = '';
+        tagMenu._anchor = anchorEl;
         buildFn(tagMenu);
         tagMenu.hidden = false;
         const r = anchorEl.getBoundingClientRect();
@@ -3015,11 +3310,14 @@
       function closeTagMenu() {
         tagMenu.hidden = true;
         tagMenu.innerHTML = '';
+        tagMenu._anchor = null;
+        const scopeBtn = document.getElementById('btnScope');
+        if (scopeBtn) scopeBtn.classList.remove('open');
         syncNativeTerminalGeometry();
       }
       // Light-dismiss: outside click, Esc, scroll or resize closes the menu
       document.addEventListener('mousedown', (e) => {
-        if (!tagMenu.hidden && !tagMenu.contains(e.target)) closeTagMenu();
+        if (!tagMenu.hidden && !tagMenu.contains(e.target) && !(tagMenu._anchor && tagMenu._anchor.contains(e.target))) closeTagMenu();
       }, true);
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && !tagMenu.hidden) closeTagMenu();
@@ -3148,48 +3446,13 @@
       }
 
       function renderTagBar(scopedFolders) {
-        const bar = document.getElementById('tagBar');
-        if (!bar) return;
-        bar.innerHTML = '';
         const counts = { all: scopedFolders.length, none: 0 };
         for (const f of scopedFolders) {
           const tid = projectTags[getFolderKey(f)];
           if (tid && getTagById(tid)) counts[tid] = (counts[tid] || 0) + 1;
           else counts.none += 1;
         }
-        const mkChip = (id, label, colorHex, extraClass = '') => {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = `tag-chip${selectedTagFilter === id ? ' active' : ''} ${extraClass}`;
-          if (colorHex) b.style.setProperty('--tag-c', colorHex);
-          b.innerHTML = `${colorHex ? '<span class="tag-dot"></span>' : ''}<span>${escapeHtml(label)}</span><span class="tag-count">${counts[id] || 0}</span>`;
-          b.addEventListener('click', () => {
-            selectedTagFilter = selectedTagFilter === id && id !== 'all' ? 'all' : id;
-            localStorage.setItem('takt_tag_filter', selectedTagFilter);
-            renderProjectTree();
-          });
-          bar.appendChild(b);
-          return b;
-        };
-        for (const tag of tagsData) {
-          const chip = mkChip(tag.id, tag.name, tagColor(tag));
-          chip.title = '右键编辑 / 删除';
-          chip.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            openEditTagMenu(chip, tag);
-          });
-          chip.addEventListener('dblclick', (e) => {
-            e.preventDefault();
-            openEditTagMenu(chip, tag);
-          });
-        }
-        if (tagsData.length) mkChip('none', '未分类', '');
-        const add = document.createElement('button');
-        add.type = 'button';
-        add.className = 'tag-chip add';
-        add.innerHTML = `${SVG_ICONS.plus}<span>标签</span>`;
-        add.addEventListener('click', () => openNewTagMenu(add));
-        bar.appendChild(add);
+        scopeTagCounts = counts;
       }
 
       function cleanSessionTitle(title, id = '') {
@@ -3198,12 +3461,183 @@
         return t;
       }
 
+      // ---- Sidebar views: "最近" (all sessions by time, default) and "项目" (machine → project tree) ----
+      let sidebarView = localStorage.getItem('takt_sidebar_view') === 'projects' ? 'projects' : 'recent';
+      let sidebarQuery = '';
+      let recentShowAll = false;
+      const RECENT_LIMIT = 60;
+
+      function sessionMatches(sess, folder, q) {
+        if (!q) return true;
+        const hay = `${cleanSessionTitle(sess.title, sess.id)}\n${sess.lastPrompt || ''}\n${String(folder.name || '')}`.toLowerCase();
+        return q.split(/\s+/).every((w) => hay.includes(w));
+      }
+
+      function highlightHtml(text, q) {
+        const raw = String(text || '');
+        if (!q) return escapeHtml(raw);
+        const words = q.split(/\s+/).filter(Boolean);
+        const low = raw.toLowerCase();
+        const marks = new Array(raw.length).fill(false);
+        for (const w of words) {
+          let i = low.indexOf(w);
+          while (i !== -1 && w) {
+            for (let k = i; k < i + w.length; k++) marks[k] = true;
+            i = low.indexOf(w, i + w.length);
+          }
+        }
+        let out = '';
+        let open = false;
+        for (let i = 0; i < raw.length; i++) {
+          if (marks[i] && !open) { out += '<mark class="sb-hit">'; open = true; }
+          if (!marks[i] && open) { out += '</mark>'; open = false; }
+          out += escapeHtml(raw[i]);
+        }
+        return open ? `${out}</mark>` : out;
+      }
+
+      function folderDisplayName(folder) {
+        return String(folder.name || '').replace(/\s*\(主工作区\)\s*/, '');
+      }
+
+      function openSessionFromSidebar(sess, folder) {
+        openOrSwitchTerminalTab({
+          tabId: sess.id,
+          sessionId: sess.id,
+          title: sess.title,
+          cwd: sess.cwd || folder.path,
+          nodeId: sess.nodeId || folder.nodeId,
+          nodeBadge: sess.nodeBadge || folder.nodeBadge,
+          sshHost: sess.sshHost || folder.sshHost,
+          localWorkAlias: sess.localWorkAlias || folder.localWorkAlias,
+          resume: true,
+          mode: 'claude',
+        });
+      }
+
+      function makeSessionItem(sess, folder, { flat = false } = {}) {
+        const isOpen = tabs.has(sess.id);
+        const isCurrent = activeTabId === sess.id;
+        const item = document.createElement('div');
+        item.className = `session-item${flat ? ' flat' : ''}${isCurrent ? ' active' : ''}`;
+        item.dataset.sessionId = sess.id;
+        const displayTitle = cleanSessionTitle(sess.title, sess.id);
+        const projName = folderDisplayName(folder);
+        const multiNode = nodesData.length > 1;
+        item.title = `${displayTitle}\n${projName}${multiNode ? ` · ${folder.nodeBadge || ''}` : ''} · ${formatRelativeTime(sess.updatedAt)} · 双击重命名`;
+        const meta = flat
+          ? `<span class="session-where">${escapeHtml(projName)}${multiNode ? `<span class="sw-badge">${escapeHtml(folder.nodeBadge || '')}</span>` : ''}</span>`
+          : `<span class="session-meta">${formatRelativeTime(sess.updatedAt)}</span>`;
+        item.innerHTML = `
+          <div class="session-info">
+            ${isOpen ? '<span class="session-live-dot"></span>' : ''}
+            <span class="session-title">${highlightHtml(displayTitle, sidebarQuery)}</span>
+          </div>
+          ${meta}
+          <div class="session-actions">
+            <button class="session-act-btn session-rename-btn" title="重命名">${SVG_ICONS.edit}</button>
+            <button class="session-act-btn danger session-del-btn" title="删除">${SVG_ICONS.trash}</button>
+          </div>
+        `;
+        item.addEventListener('click', () => openSessionFromSidebar(sess, folder));
+        item.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          openRenameSessionModal(sess.id, sess.title, sess.nodeId || folder.nodeId);
+        });
+        item.querySelector('.session-rename-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          openRenameSessionModal(sess.id, sess.title, sess.nodeId || folder.nodeId);
+        });
+        item.querySelector('.session-del-btn').addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm(`确定删除会话 "${displayTitle}" 吗？`)) return;
+          if (tabs.has(sess.id)) await closeTerminalTab(sess.id);
+          await fetch(`/api/sessions?id=${encodeURIComponent(sess.id)}&nodeId=${encodeURIComponent(sess.nodeId || folder.nodeId || '')}`, { method: 'DELETE' });
+          loadProjectTree();
+        });
+        return item;
+      }
+
+      function dayBucket(ms) {
+        if (!ms) return '更早';
+        const d = new Date(ms);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const diffDays = Math.floor((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+        if (diffDays <= 0) return '今天';
+        if (diffDays === 1) return '昨天';
+        if (diffDays < 7) return '过去 7 天';
+        if (diffDays < 30) return '过去 30 天';
+        return '更早';
+      }
+
+      function renderRecentList(container, folders) {
+        const rows = [];
+        for (const f of folders) {
+          for (const sess of (f.sessions || [])) {
+            if (sessionMatches(sess, f, sidebarQuery)) rows.push({ sess, folder: f });
+          }
+        }
+        // open tabs whose session is not indexed yet (just created) still show up
+        rows.sort((x, y) => (y.sess.updatedAt || 0) - (x.sess.updatedAt || 0));
+        const limit = recentShowAll || sidebarQuery ? rows.length : RECENT_LIMIT;
+        let lastBucket = '';
+        rows.slice(0, limit).forEach(({ sess, folder }) => {
+          const bucket = dayBucket(sess.updatedAt);
+          if (bucket !== lastBucket) {
+            lastBucket = bucket;
+            const h = document.createElement('div');
+            h.className = 'sb-group';
+            h.textContent = bucket;
+            container.appendChild(h);
+          }
+          container.appendChild(makeSessionItem(sess, folder, { flat: true }));
+        });
+        if (rows.length > limit || (recentShowAll && rows.length > RECENT_LIMIT && !sidebarQuery)) {
+          const more = document.createElement('button');
+          more.type = 'button';
+          more.className = 'see-more-link';
+          more.textContent = recentShowAll ? '收起' : `显示更早的 ${rows.length - limit} 个对话`;
+          more.addEventListener('click', () => {
+            recentShowAll = !recentShowAll;
+            renderProjectTree();
+          });
+          container.appendChild(more);
+        }
+        return rows.length;
+      }
+
+      function newConversationTarget() {
+        const t = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
+        if (t && t.cwd) {
+          const node = getNodeInfo(t.nodeId);
+          return { path: t.cwd, name: tabProjectName(t), nodeId: node.id, badge: node.badge || '' };
+        }
+        const node = getNodeInfo(selectedNodeFilter !== 'all' ? selectedNodeFilter : currentFilesNodeId);
+        return { path: node.remoteWorkDir || '/root/work', name: node.localWorkAlias || 'work', nodeId: node.id, badge: node.badge || '' };
+      }
+
+      function renderSidebarChrome() {
+        document.querySelectorAll('#sbViewSeg [data-sb-view]').forEach((b) => {
+          const on = b.dataset.sbView === sidebarView;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', String(on));
+        });
+        const tgt = newConversationTarget();
+        const where = document.getElementById('sbNewWhere');
+        if (where) where.textContent = `${tgt.name}${nodesData.length > 1 && tgt.badge ? ` · ${tgt.badge}` : ''}`;
+        const btnNew = document.getElementById('btnSidebarNew');
+        if (btnNew) btnNew.title = `在 ${tgt.name}（${tgt.badge || ''} ${tgt.path}）新建对话`;
+      }
+
       function renderProjectTree() {
         const container = document.getElementById('projectList');
         const prevScroll = container.scrollTop;
         container.innerHTML = '';
         let totalSessions = 0;
         renderNodeFilterBar();
+        renderSidebarChrome();
+        const q = sidebarQuery;
 
         const nodeScopedFolders = foldersData.filter((f) => {
           if (selectedNodeFilter !== 'all' && f.nodeId !== selectedNodeFilter) return false;
@@ -3220,7 +3654,7 @@
 
         let hiddenEmptyFolders = nodeScopedFolders.filter((f) => !displayedFolders.includes(f));
 
-        // Tag chips count over the node-scoped visible set (tagged projects always count as visible)
+        // Tag counts over the node-scoped visible set (tagged projects always count as visible)
         const tagScopeFolders = nodeScopedFolders.filter((f) => displayedFolders.includes(f) || projectTags[getFolderKey(f)]);
         renderTagBar(tagScopeFolders);
         if (selectedTagFilter !== 'all') {
@@ -3239,24 +3673,32 @@
           const activeNode = getNodeInfo(selectedNodeFilter);
           if (activeNode && !activeNode.sshHost) {
             const cfgBanner = document.createElement('div');
-            cfgBanner.className = 'project-group';
-            cfgBanner.style.padding = '10px';
-            cfgBanner.style.display = 'flex';
-            cfgBanner.style.flexDirection = 'column';
-            cfgBanner.style.gap = '6px';
+            cfgBanner.className = 'sb-empty';
             cfgBanner.innerHTML = `
-              <div style="font-size:11.5px; font-weight:600; color:var(--text-primary); display:flex; align-items:center; justify-content:space-between;">
-                <span>${escapeHtml(activeNode.name)} (${escapeHtml(activeNode.localWorkAlias)})</span>
-                <span class="machine-badge secondary">${escapeHtml(activeNode.badge)} · 待接入 SSH</span>
-              </div>
-              <div style="font-size:11px; color:var(--text-secondary); line-height:1.45;">
-                本地同步目录 <code>${escapeHtml(activeNode.localWorkDir)}</code> 已就绪。点击下方按钮填入第二台 Linux 的 SSH Host 即可自动打通 Mac MCP 逆向隧道与 Syncthing。
-              </div>
-              <button class="btn btn-primary" id="btnBannerBindSsh" style="align-self:flex-start; margin-top:2px;">配置此节点 SSH 与同步</button>
+              <div style="font-weight:600; color:var(--text-primary); margin-bottom:4px;">${escapeHtml(activeNode.name)} 还没有接入 SSH</div>
+              <div>本地同步目录 <code>${escapeHtml(activeNode.localWorkDir)}</code> 已就绪。填入 SSH Host 后会自动打通 MCP 逆向隧道与 Syncthing。</div>
+              <button class="btn btn-primary" id="btnBannerBindSsh" style="margin-top:8px;">配置这台机器</button>
             `;
             cfgBanner.querySelector('#btnBannerBindSsh').addEventListener('click', () => openNodeManagerModal(activeNode.id));
             container.appendChild(cfgBanner);
           }
+        }
+
+        if (sidebarView === 'recent') {
+          totalSessions = renderRecentList(container, displayedFolders);
+          if (!totalSessions) {
+            const empty = document.createElement('div');
+            empty.className = 'sb-empty';
+            empty.textContent = q ? `没有找到「${q}」相关的对话`
+              : (selectedTagFilter !== 'all' || selectedNodeFilter !== 'all' ? '没有符合筛选条件的对话' : '还没有对话。点上面的「新建对话」开始。');
+            container.appendChild(empty);
+          }
+          document.getElementById('sessionTotalBadge').textContent = `${totalSessions} 个对话`;
+          const clearBtnR = document.getElementById('btnClearFilters');
+          if (clearBtnR) clearBtnR.hidden = selectedNodeFilter === 'all' && selectedTagFilter === 'all';
+          updateStartDefaultLabel();
+          container.scrollTop = prevScroll;
+          return;
         }
 
         // Group by machine when showing all nodes, so the machine badge is shown once instead of on every row
@@ -3271,11 +3713,20 @@
           return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
         });
         let lastSectionNodeId = null;
+        let shownFolders = 0;
 
         for (const folder of displayedFolders) {
           const folderKey = getFolderKey(folder);
-          const sessCount = (folder.sessions || []).length;
-          const isCollapsed = collapsedProjects.has(folderKey);
+          const rawName = String(folder.name || '');
+          const displayName = folderDisplayName(folder);
+          const nameHit = q && displayName.toLowerCase().includes(q);
+          const folderSessions = q && !nameHit
+            ? (folder.sessions || []).filter((sess) => sessionMatches(sess, folder, q))
+            : (folder.sessions || []);
+          if (q && !nameHit && folderSessions.length === 0) continue;
+          shownFolders += 1;
+          const sessCount = folderSessions.length;
+          const isCollapsed = !q && collapsedProjects.has(folderKey);
           const badgeText = `${folder.nodeBadge || 'KR-1'} · ${folder.localWorkAlias || 'work'}`;
           const mappingTitle = `${folder.nodeName || folder.nodeId} (${folder.sshHost || '未配SSH'}:${folder.path} <-> Mac ${folder.localPath || folder.localWorkDir})`;
 
@@ -3283,9 +3734,9 @@
           if (showSections && folder.nodeId !== lastSectionNodeId) {
             lastSectionNodeId = folder.nodeId;
             const nodeInfo = getNodeInfo(folder.nodeId) || {};
-            const secCollapsed = collapsedNodeSections.has(folder.nodeId);
+            const secCollapsed = !q && collapsedNodeSections.has(folder.nodeId);
             const sec = document.createElement('div');
-            sec.className = `node-section${secCollapsed ? ' collapsed' : ''}`;
+            sec.className = `node-section${secCollapsed ? ' collapsed' : ''}${nodeInfo.online ? '' : ' offline'}`;
             sec.setAttribute('role', 'button');
             sec.setAttribute('aria-expanded', String(!secCollapsed));
             sec.title = `${nodeInfo.name || folder.nodeId}${nodeInfo.sshHost ? ` · ${nodeInfo.sshHost}` : ''}
@@ -3294,7 +3745,7 @@
               ${SVG_ICONS.chevronDown}
               ${nodeServerIcon(nodeInfo.online)}
               <span class="node-section-name">${escapeHtml(folder.nodeBadge || nodeInfo.badge || folder.nodeId)}</span>
-              <span>${escapeHtml(folder.localWorkAlias || nodeInfo.localWorkAlias || '')}</span>
+              <span>${escapeHtml(nodeInfo.name || folder.localWorkAlias || '')}</span>
               <span class="node-section-meta">${nodeInfo.online ? '' : '离线 · '}${sectionCounts[folder.nodeId] || 0}</span>
             `;
             sec.addEventListener('click', () => {
@@ -3305,15 +3756,13 @@
             });
             container.appendChild(sec);
           }
-          if (showSections && collapsedNodeSections.has(folder.nodeId)) {
+          if (showSections && !q && collapsedNodeSections.has(folder.nodeId)) {
             totalSessions += sessCount;
             continue;
           }
 
           totalSessions += sessCount;
-          const rawName = String(folder.name || '');
           const isRootFolder = /\(主工作区\)/.test(rawName);
-          const displayName = rawName.replace(/\s*\(主工作区\)\s*/, '');
 
           const group = document.createElement('div');
           group.className = `project-group${isCollapsed ? ' collapsed' : ''}`;
@@ -3329,7 +3778,7 @@
           const projTag = getTagById(projectTags[folderKey]);
           nameWrap.innerHTML = `
             ${SVG_ICONS.chevronDown}
-            <span class="project-name">${escapeHtml(displayName)}</span>
+            <span class="project-name">${highlightHtml(displayName, q)}</span>
             ${isRootFolder ? '<span class="project-name-sub">根目录</span>' : ''}
             ${projTag ? `<span class="tag-badge" style="--tag-c:${tagColor(projTag)}">${escapeHtml(projTag.name)}</span>` : ''}
           `;
@@ -3387,78 +3836,22 @@
           const sessionList = document.createElement('div');
           sessionList.className = 'session-items';
 
-          if (!folder.sessions || folder.sessions.length === 0) {
+          if (!folderSessions.length) {
             const empty = document.createElement('div');
             empty.className = 'empty-sessions';
             empty.textContent = '暂无对话';
             sessionList.appendChild(empty);
           } else {
-            const isListExpanded = expandedSessionLists.has(folderKey);
+            const isListExpanded = q || expandedSessionLists.has(folderKey);
             const visibleSessions = isListExpanded
-              ? folder.sessions
-              : folder.sessions.filter((sess, idx) => idx < SESSION_PREVIEW_LIMIT || tabs.has(sess.id) || activeTabId === sess.id);
-            for (const sess of visibleSessions) {
-              const isOpen = tabs.has(sess.id);
-              const isCurrent = activeTabId === sess.id;
-
-              const item = document.createElement('div');
-              item.className = `session-item${isCurrent ? ' active' : ''}`;
-              const displayTitle = cleanSessionTitle(sess.title, sess.id);
-              item.title = `${displayTitle}\n${sess.turns || 1} turns · ${formatRelativeTime(sess.updatedAt)} · 双击重命名`;
-              item.innerHTML = `
-                <div class="session-info">
-                  ${isOpen ? '<span class="session-live-dot"></span>' : ''}
-                  <span class="session-title">${escapeHtml(displayTitle)}</span>
-                </div>
-                <span class="session-meta">${formatRelativeTime(sess.updatedAt)}</span>
-                <div class="session-actions">
-                  <button class="session-act-btn session-rename-btn" title="重命名">${SVG_ICONS.edit}</button>
-                  <button class="session-act-btn danger session-del-btn" title="删除">${SVG_ICONS.trash}</button>
-                </div>
-              `;
-
-              item.addEventListener('click', () => {
-                openOrSwitchTerminalTab({
-                  tabId: sess.id,
-                  sessionId: sess.id,
-                  title: sess.title,
-                  cwd: sess.cwd || folder.path,
-                  nodeId: sess.nodeId || folder.nodeId,
-                  nodeBadge: sess.nodeBadge || folder.nodeBadge,
-                  sshHost: sess.sshHost || folder.sshHost,
-                  localWorkAlias: sess.localWorkAlias || folder.localWorkAlias,
-                  resume: true,
-                  mode: 'claude',
-                });
-              });
-
-              item.addEventListener('dblclick', (e) => {
-                e.stopPropagation();
-                openRenameSessionModal(sess.id, sess.title, sess.nodeId || folder.nodeId);
-              });
-
-              item.querySelector('.session-rename-btn').addEventListener('click', (e) => {
-                e.stopPropagation();
-                openRenameSessionModal(sess.id, sess.title, sess.nodeId || folder.nodeId);
-              });
-
-              item.querySelector('.session-del-btn').addEventListener('click', async (e) => {
-                e.stopPropagation();
-                if (!confirm(`确定删除会话 "${sess.title}" 吗？`)) return;
-                if (tabs.has(sess.id)) {
-                  await closeTerminalTab(sess.id);
-                }
-                await fetch(`/api/sessions?id=${encodeURIComponent(sess.id)}&nodeId=${encodeURIComponent(sess.nodeId || folder.nodeId || '')}`, { method: 'DELETE' });
-                loadProjectTree();
-              });
-
-              sessionList.appendChild(item);
-            }
-            if (folder.sessions.length > SESSION_PREVIEW_LIMIT) {
+              ? folderSessions
+              : folderSessions.filter((sess, idx) => idx < SESSION_PREVIEW_LIMIT || tabs.has(sess.id) || activeTabId === sess.id);
+            for (const sess of visibleSessions) sessionList.appendChild(makeSessionItem(sess, folder));
+            if (!q && folderSessions.length > SESSION_PREVIEW_LIMIT) {
               const more = document.createElement('button');
               more.type = 'button';
               more.className = 'see-more-link';
-              more.textContent = isListExpanded ? '收起' : `查看全部 (${folder.sessions.length})`;
+              more.textContent = isListExpanded ? '收起' : `查看全部 (${folderSessions.length})`;
               more.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (isListExpanded) expandedSessionLists.delete(folderKey);
@@ -3473,7 +3866,7 @@
           container.appendChild(group);
         }
 
-        if (hiddenEmptyFolders.length > 0 || showEmptyFolders) {
+        if (!q && (hiddenEmptyFolders.length > 0 || showEmptyFolders)) {
           const toggleEmptyBtn = document.createElement('button');
           toggleEmptyBtn.type = 'button';
           toggleEmptyBtn.className = 'toggle-empty-link';
@@ -3490,21 +3883,170 @@
         document.getElementById('sessionTotalBadge').textContent = `${displayedFolders.length} 个项目 · ${totalSessions} 个对话`;
         const clearBtn = document.getElementById('btnClearFilters');
         if (clearBtn) clearBtn.hidden = selectedNodeFilter === 'all' && selectedTagFilter === 'all';
-        const startNode = getNodeInfo(selectedNodeFilter !== 'all' ? selectedNodeFilter : currentFilesNodeId);
-        document.getElementById('btnStartDefaultSessionLabel').textContent =
-          `在 ${startNode.badge || startNode.name || '默认机器'} 打开 ${startNode.remoteWorkDir || '/root/work'}`;
+        updateStartDefaultLabel();
 
-        if (displayedFolders.length === 0) {
+        if (shownFolders === 0) {
           const empty = document.createElement('div');
-          empty.className = 'empty-sessions';
-          empty.style.padding = '14px 8px';
-          empty.textContent = selectedTagFilter !== 'all' || selectedNodeFilter !== 'all'
-            ? '没有符合筛选条件的项目'
-            : '还没有项目。点左上角的「新建项目」，或在项目上点 + 打开终端。';
+          empty.className = 'sb-empty';
+          empty.textContent = q ? `没有找到「${q}」相关的项目或对话`
+            : (selectedTagFilter !== 'all' || selectedNodeFilter !== 'all'
+              ? '没有符合筛选条件的项目'
+              : '还没有项目。点右上角 ⋯ →「新建项目文件夹」，或用「新建对话」打开终端。');
           container.prepend(empty);
         }
         container.scrollTop = prevScroll;
       }
+
+      function renderHome() {
+        const home = document.getElementById('emptyTermPlaceholder');
+        if (!home || home.style.display === 'none') return;
+        const h = new Date().getHours();
+        document.getElementById('homeTitle').textContent = h < 5 ? '夜深了，还在忙什么？' : h < 11 ? '早上好，今天做点什么？'
+          : h < 14 ? '中午好，接着做什么？' : h < 18 ? '下午好，准备做什么？' : '晚上好，准备做什么？';
+        const tgt = newConversationTarget();
+        document.getElementById('homeNewWhere').textContent = `· ${tgt.name}${nodesData.length > 1 && tgt.badge ? ` · ${tgt.badge}` : ''}`;
+        const rows = [];
+        for (const f of foldersData) for (const sess of (f.sessions || [])) rows.push({ sess, folder: f });
+        rows.sort((x, y) => (y.sess.updatedAt || 0) - (x.sess.updatedAt || 0));
+        const recentEl = document.getElementById('homeRecent');
+        recentEl.innerHTML = '';
+        if (!rows.length) recentEl.innerHTML = '<div class="home-empty">还没有对话</div>';
+        rows.slice(0, 6).forEach(({ sess, folder }) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'home-row';
+          b.innerHTML = `<span class="home-row-t">${escapeHtml(cleanSessionTitle(sess.title, sess.id))}</span><span class="home-row-m">${escapeHtml(folderDisplayName(folder))} · ${escapeHtml(formatRelativeTime(sess.updatedAt))}</span>`;
+          b.addEventListener('click', () => openSessionFromSidebar(sess, folder));
+          recentEl.appendChild(b);
+        });
+        const nodesEl = document.getElementById('homeNodes');
+        nodesEl.innerHTML = '';
+        for (const n of nodesData) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'home-row';
+          const cnt = foldersData.filter((f) => f.nodeId === n.id).reduce((a, f) => a + (f.sessions || []).length, 0);
+          b.innerHTML = `${nodeServerIcon(n.online)}<span class="home-row-t">${escapeHtml(n.badge || n.id)} <span style="color:var(--text-muted)">${escapeHtml(n.name || '')}</span></span><span class="home-row-m">${n.online ? `${cnt} 个对话` : (n.sshHost ? '离线' : '未接入')}</span>`;
+          b.title = `${n.sshHost || '未绑定 SSH'}:${n.remoteWorkDir || ''}`;
+          b.addEventListener('click', () => {
+            if (!n.sshHost) { openNodeManagerModal(n.id); return; }
+            setNodeFilter(n.id);
+          });
+          nodesEl.appendChild(b);
+        }
+      }
+
+      document.getElementById('btnHomeNew').addEventListener('click', () => {
+        const tgt = newConversationTarget();
+        startNewConversationInProject(tgt.path, tgt.name, tgt.nodeId);
+      });
+
+      function updateStartDefaultLabel() {
+        renderHome();
+        const startNode = getNodeInfo(selectedNodeFilter !== 'all' ? selectedNodeFilter : currentFilesNodeId);
+        const lbl = document.getElementById('btnStartDefaultSessionLabel');
+        if (lbl) lbl.textContent = `打开 ${startNode.badge || startNode.name || ''} 工作区终端`;
+      }
+
+      // ---- Sidebar chrome: view switch, search, new conversation, scope + ⋯ menus ----
+      function setSidebarView(v) {
+        sidebarView = v === 'projects' ? 'projects' : 'recent';
+        localStorage.setItem('takt_sidebar_view', sidebarView);
+        renderProjectTree();
+      }
+      document.getElementById('sbViewSeg').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-sb-view]');
+        if (b) setSidebarView(b.dataset.sbView);
+      });
+
+      const sbSearch = document.getElementById('sbSearch');
+      const sbSearchInput = document.getElementById('sbSearchInput');
+      function openSidebarSearch() {
+        if (panelLeft.classList.contains('collapsed')) document.getElementById('btnToggleLeftPanel').click();
+        sbSearch.hidden = false;
+        sbSearchInput.focus();
+        sbSearchInput.select();
+      }
+      function closeSidebarSearch() {
+        sbSearch.hidden = true;
+        sbSearchInput.value = '';
+        if (sidebarQuery) {
+          sidebarQuery = '';
+          renderProjectTree();
+        }
+      }
+      document.getElementById('btnSidebarSearch').addEventListener('click', () => {
+        if (sbSearch.hidden) openSidebarSearch();
+        else closeSidebarSearch();
+      });
+      sbSearchInput.addEventListener('input', () => {
+        sidebarQuery = sbSearchInput.value.trim().toLowerCase();
+        renderProjectTree();
+      });
+      sbSearchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSidebarSearch();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const first = document.querySelector('#projectList .session-item');
+          if (first) first.click();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          openSidebarSearch();
+        }
+      });
+
+      document.getElementById('btnSidebarNew').addEventListener('click', () => {
+        const tgt = newConversationTarget();
+        startNewConversationInProject(tgt.path, tgt.name, tgt.nodeId);
+      });
+
+      document.getElementById('btnScope').addEventListener('click', (e) => {
+        if (!tagMenu.hidden && tagMenu._anchor === e.currentTarget) {
+          closeTagMenu();
+          return;
+        }
+        openScopeMenu(e.currentTarget);
+      });
+
+      document.getElementById('btnSidebarMenu').addEventListener('click', (e) => {
+        const anchor = e.currentTarget;
+        if (!tagMenu.hidden && tagMenu._anchor === anchor) {
+          closeTagMenu();
+          return;
+        }
+        openTagMenu(anchor, (menu) => {
+          menu.appendChild(menuItem(`${SVG_ICONS.plus}<span>新建项目文件夹…</span>`, () => {
+            closeTagMenu();
+            document.getElementById('btnNewProject').click();
+          }));
+          menu.appendChild(menuItem('<span>管理机器…</span>', () => {
+            closeTagMenu();
+            document.getElementById('btnOpenNodeManager').click();
+          }));
+          menu.appendChild(menuSep());
+          if (sidebarView === 'projects') {
+            menu.appendChild(menuItem('<span>折叠 / 展开全部项目</span>', () => {
+              closeTagMenu();
+              document.getElementById('btnToggleAllProjects').click();
+            }));
+          }
+          menu.appendChild(menuItem(`<span>${showEmptyFolders ? '隐藏空项目' : '显示空项目'}</span>`, () => {
+            closeTagMenu();
+            showEmptyFolders = !showEmptyFolders;
+            if (showEmptyFolders && sidebarView !== 'projects') setSidebarView('projects');
+            else renderProjectTree();
+          }));
+          menu.appendChild(menuItem('<span>刷新列表</span>', () => {
+            closeTagMenu();
+            document.getElementById('btnRefreshTree').click();
+          }));
+        });
+      });
 
       document.getElementById('btnClearFilters').addEventListener('click', () => {
         selectedNodeFilter = 'all';
@@ -3937,6 +4479,8 @@
         if (view !== 'chat') {
           document.getElementById('btnDocktermStartClaude').hidden = true;
           document.getElementById('ctxStatus').hidden = true;
+        } else if (window.TaktChat && window.TaktChat.isExpandAll) {
+          document.getElementById('btnChatExpandAll').classList.toggle('is-on', window.TaktChat.isExpandAll());
         }
       }
 
@@ -4210,6 +4754,7 @@
 
         buildTreeDom(currentFileTree, container, 0);
         document.getElementById('fileCountLabel').textContent = `${count} 项`;
+        document.getElementById('rpFileCount').textContent = count ? String(count) : '';
 
         if (count === 0) {
           container.innerHTML = '<div class="preview-empty">当前目录为空 (可从 Finder 拖拽文件至此上传)</div>';
@@ -4411,6 +4956,7 @@
 
       function renderUnsupportedPreviewCard({ name, path: filePath, ext, size, reason, cwd = currentFilesCwd, nodeId = currentFilesNodeId }) {
         previewPane.classList.remove('collapsed');
+        showPreviewPanel();
         const titleEl = document.getElementById('previewTitle');
         const actionsEl = document.getElementById('previewActions');
         const bodyEl = document.getElementById('previewBody');
@@ -4422,9 +4968,9 @@
         bodyEl.innerHTML = `
           <div class="preview-empty" style="gap:10px; max-width:320px; margin:0 auto;">
             ${fileIconSvg(ext || '', false, false)}
-            <div style="font-weight:600; color:var(--text-primary); font-size:12.5px; word-break:break-all;">${escapeHtml(name || localDisplayPath)}</div>
-            <div style="font-size:11px; color:var(--text-secondary); line-height:1.5;">${escapeHtml(reason || '此文件不支持直接预览')}</div>
-            <div style="font-size:10.5px; font-family:var(--font-mono); color:var(--text-muted);">
+            <div style="font-weight:600; color:var(--text-primary); font-size: var(--t-ui); word-break:break-all;">${escapeHtml(name || localDisplayPath)}</div>
+            <div style="font-size: var(--t-meta); color:var(--text-secondary); line-height:1.5;">${escapeHtml(reason || '此文件不支持直接预览')}</div>
+            <div style="font-size: var(--t-meta); font-family:var(--font-mono); color:var(--text-muted);">
               ${size != null ? `大小: ${formatBytes(size)} · ` : ''}Mac 本地路径: ${escapeHtml(localDisplayPath)}
             </div>
             <div style="display:flex; gap:8px; margin-top:4px; flex-wrap:wrap; justify-content:center;">
@@ -4547,6 +5093,7 @@
       let previewAbortCtrl = null;
       async function previewFileInRightPane(filePath, cwd = currentFilesCwd, alsoShowInlineIfImage = false, nodeId = currentFilesNodeId) {
         previewPane.classList.remove('collapsed');
+        showPreviewPanel();
         const titleEl = document.getElementById('previewTitle');
         const actionsEl = document.getElementById('previewActions');
         const bodyEl = document.getElementById('previewBody');
@@ -4626,7 +5173,7 @@
             bodyEl.innerHTML = `
               <div class="preview-image-wrap">
                 <img src="${data.rawUrl}" alt="${escapeHtml(data.name)}" />
-                <div style="font-size:10.5px;color:var(--text-muted);font-family:var(--font-mono)">${escapeHtml(localDisplayPath)}</div>
+                <div style="font-size: var(--t-meta);color:var(--text-muted);font-family:var(--font-mono)">${escapeHtml(localDisplayPath)}</div>
               </div>
             `;
             return;
@@ -4663,12 +5210,13 @@
 
       function previewUrlInRightPane(url) {
         previewPane.classList.remove('collapsed');
+        showPreviewPanel();
         const titleEl = document.getElementById('previewTitle');
         const actionsEl = document.getElementById('previewActions');
         const bodyEl = document.getElementById('previewBody');
 
         titleEl.textContent = url;
-        actionsEl.innerHTML = `<a class="btn btn-primary" style="height:20px;font-size:10.5px;" href="${escapeHtml(url)}" target="_blank" rel="noopener">${SVG_ICONS.externalLink}<span>浏览器打开</span></a>`;
+        actionsEl.innerHTML = `<a class="btn btn-primary" style="height:20px;font-size: var(--t-meta);" href="${escapeHtml(url)}" target="_blank" rel="noopener">${SVG_ICONS.externalLink}<span>浏览器打开</span></a>`;
 
         if (/\.(png|jpg|jpeg|gif|webp|svg)(\?.*)?$/i.test(url)) {
           bodyEl.innerHTML = `<div class="preview-image-wrap"><img src="${escapeHtml(url)}" alt="Image link" /></div>`;
@@ -4707,16 +5255,20 @@
           textSsh.textContent = st.ssh.online
             ? `SSH ${totalN > 1 ? `${onlineN}/${totalN} 在线` : '在线'}${st.ssh.pingMs ? ` · ${st.ssh.pingMs}ms` : ''}`
             : 'SSH 断开 · 重连中';
+          lastNodesStatus = st.nodesStatus || {};
           const nodeLines = Object.values(st.nodesStatus || {}).map((n) =>
             `${n.online ? '●' : '○'} ${n.sshHost || n.id || ''}${n.online ? `  ${n.pingMs || '--'}ms` : '  离线'}${n.mcpOk === false ? '  MCP 断开' : ''}`);
           document.getElementById('pillSsh').title = nodeLines.length
             ? `SSH 节点\n${nodeLines.join('\n')}${st.ssh.egressIp ? `\n出网 IP ${st.ssh.egressIp}` : ''}`
             : 'SSH 连接';
 
+          // Tailscale only matters when SSH can't get through: then it is shown as a hint, otherwise it stays out of the way
           dotTs.className = `status-dot ${st.tailscale.ok ? 'ok' : 'warn'}`;
           const tsIp = st.tailscale.remoteIp || st.tailscale.localIp;
           textTs.textContent = st.tailscale.ok ? 'Tailscale' : 'Tailscale 未连接';
           document.getElementById('pillTailscale').title = st.tailscale.ok ? `Tailscale 在线${tsIp ? ` · ${tsIp}` : ''}` : 'Tailscale 未连接';
+          document.getElementById('pillTailscale').hidden = st.ssh.online || st.tailscale.ok;
+          document.getElementById('pillSsh').title += `\nTailscale ${st.tailscale.ok ? `在线${tsIp ? ` · ${tsIp}` : ''}` : '未连接'}`;
 
           const failedMcpHosts = Array.isArray(st.mcp.failedHosts) ? st.mcp.failedHosts : [];
           dotMcp.className = `status-dot ${st.mcp.ok ? 'ok' : 'err'}`;
@@ -4738,6 +5290,10 @@
             ? `Syncthing 待同步 ${needFiles} 个文件`
             : st.syncthing.ok ? 'Syncthing 已同步' : 'Syncthing 未连接';
 
+          // "修复连接" only shows up when something is actually broken
+          const broken = !st.ssh.online || onlineN < totalN || !st.mcp.ok || failedMcpHosts.length > 0;
+          document.getElementById('btnHealLinks').hidden = !broken;
+
           // Automatically trigger self-heal if MCP tunnel or SSH is down
           if ((!st.mcp.ok || !st.ssh.online) && Date.now() - lastAutoHealAt > 8000) {
             lastAutoHealAt = Date.now();
@@ -4756,6 +5312,8 @@
           if (textMcp) textMcp.textContent = 'MCP 离线';
           if (dotSync) dotSync.className = 'status-dot warn';
           if (textSync) textSync.textContent = 'Syncthing';
+          const healBtn = document.getElementById('btnHealLinks');
+          if (healBtn) healBtn.hidden = false;
           if (window.webkit?.messageHandlers?.taktNative) {
             try {
               window.webkit.messageHandlers.taktNative.postMessage({ action: 'ensureServices' });
@@ -4987,33 +5545,46 @@
           : '新增 Linux 节点与本地 Work 目录';
       }
 
+      let lastNodesStatus = {};
+      function setNodeEditorOpen(open) {
+        document.getElementById('nodeEditor').hidden = !open;
+        document.getElementById('btnSaveNodeConfig').hidden = !open;
+        const del = document.getElementById('btnDeleteNode');
+        del.hidden = !open || !nodesData.some((n) => n.id === editingNodeId) || nodesData.length <= 1;
+      }
+
       function renderNodeManagerModalContent() {
         const listEl = document.getElementById('nodeManagerList');
         listEl.innerHTML = '';
+        const editorOpen = !document.getElementById('nodeEditor').hidden;
+        const statusList = Object.values(lastNodesStatus || {});
 
         for (const n of nodesData) {
           const alias = n.localWorkAlias || 'work';
           const card = document.createElement('div');
-          const isEditing = n.id === editingNodeId;
-          const isOnline = n.enabled !== false && Boolean(n.sshHost);
-          card.className = `node-card ${isEditing ? 'active' : ''}`;
+          const isEditing = editorOpen && n.id === editingNodeId;
+          const live = statusList.find((x) => x && (x.id === n.id || (x.sshHost && x.sshHost === n.sshHost))) || {};
+          const online = n.sshHost && n.enabled !== false && (live.online !== undefined ? live.online : n.online);
+          let stateCls = '';
+          let stateTxt = '';
+          if (!n.sshHost) stateTxt = '未接入 SSH';
+          else if (n.enabled === false) stateTxt = '已停用';
+          else if (online) { stateCls = 'ok'; stateTxt = `在线${live.pingMs ? ` · ${live.pingMs}ms` : ''}`; }
+          else { stateCls = 'err'; stateTxt = '离线'; }
+          const sessCount = foldersData.filter((f) => f.nodeId === n.id).reduce((acc, f) => acc + (f.sessions || []).length, 0);
+          card.className = `node-card${isEditing ? ' active' : ''}`;
+          card.title = '点击编辑';
           card.innerHTML = `
+            ${nodeServerIcon(online)}
             <div class="node-card-info">
-              <div class="node-card-title">
-                <span class="status-dot ${isOnline ? 'ok' : 'warn'}"></span>
-                <span class="machine-badge">${escapeHtml(n.badge)} · ${escapeHtml(alias)}</span>
-                <span>${escapeHtml(n.name)}</span>
-              </div>
-              <div class="node-card-meta">
-                SSH: ${escapeHtml(n.sshHost || '未绑定 (仅 Mac 本地目录已就绪)')} · 本地: ~/.takt-ai/${escapeHtml(alias)} · Syncthing: ${escapeHtml(n.syncthingFolderId)}
-              </div>
+              <div class="node-card-title"><b>${escapeHtml(n.badge || n.id)}</b><span>${escapeHtml(n.name || '')}</span></div>
+              <div class="node-card-meta">${escapeHtml(n.sshHost || '未绑定 SSH')}:${escapeHtml(n.remoteWorkDir || '/root/work')} ↔ ~/.takt-ai/${escapeHtml(alias)}${live.mcpOk === false ? ' · MCP 断开' : ''}</div>
             </div>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <button type="button" class="btn btn-edit-node" style="height:22px; font-size:11px;">编辑 / 绑定</button>
-            </div>
+            <div class="node-card-state ${stateCls}">${escapeHtml(stateTxt)}<div style="color:var(--text-muted)">${sessCount} 个对话</div></div>
           `;
           card.addEventListener('click', () => {
             fillNodeEditorForm(n);
+            setNodeEditorOpen(true);
             renderNodeManagerModalContent();
           });
           listEl.appendChild(card);
@@ -5023,7 +5594,7 @@
         chipsEl.innerHTML = '';
         if (sshCandidatesData.length > 0) {
           const hint = document.createElement('span');
-          hint.style.cssText = 'font-size:10px; color:var(--text-muted); display:inline-flex; align-items:center;';
+          hint.style.cssText = 'font-size: var(--t-micro); color:var(--text-muted); display:inline-flex; align-items:center;';
           hint.textContent = '检测到 ~/.ssh/config 主机 (点击填入):';
           chipsEl.appendChild(hint);
 
@@ -5050,7 +5621,11 @@
           const res = await fetch('/api/nodes');
           const data = await res.json();
           if (data.ok) {
-            nodesData = data.nodes || nodesData;
+            // /api/nodes has the config only; keep the online state the sidebar already knows
+            const prevById = new Map(nodesData.map((n) => [n.id, n]));
+            nodesData = (data.nodes || nodesData).map((n) => (
+              n.online === undefined && prevById.has(n.id) ? { ...n, online: prevById.get(n.id).online } : n
+            ));
             sshCandidatesData = data.sshCandidates || [];
           }
         } catch {}
@@ -5063,13 +5638,34 @@
         if (targetNode) {
           fillNodeEditorForm(targetNode);
         }
+        // the list first; the form only opens for a specific machine (right-click in the filter, 编辑, 新增)
+        setNodeEditorOpen(Boolean(preferredNodeId && nodesData.some((n) => n.id === preferredNodeId)));
         renderNodeManagerModalContent();
         nodeManagerDialog.showModal();
         syncNativeTerminalGeometry();
       }
 
       document.getElementById('btnOpenNodeManager').addEventListener('click', () => {
-        openNodeManagerModal('linux-work2');
+        openNodeManagerModal();
+      });
+
+      document.getElementById('btnDeleteNode').addEventListener('click', async () => {
+        const n = nodesData.find((x) => x.id === editingNodeId);
+        if (!n) return;
+        if (!confirm(`删除机器「${n.badge} · ${n.name}」？\n\n只会从工作台移除（侧栏里它的项目和对话也会消失），不会动远端和本地的文件。`)) return;
+        try {
+          const res = await fetch(`/api/nodes?id=${encodeURIComponent(n.id)}`, { method: 'DELETE' });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || '删除失败');
+          nodesData = data.nodes || nodesData.filter((x) => x.id !== n.id);
+          if (selectedNodeFilter === n.id) selectedNodeFilter = 'all';
+          setNodeEditorOpen(false);
+          renderNodeManagerModalContent();
+          await loadProjectTree();
+          showToast(`已删除 ${n.badge}`);
+        } catch (err) {
+          showToast(err.message);
+        }
       });
 
       document.getElementById('btnResetNewNodeForm').addEventListener('click', () => {
@@ -5084,6 +5680,7 @@
           syncthingFolderId: `takt-work${nextIdx}`,
           enabled: true,
         });
+        setNodeEditorOpen(true);
         renderNodeManagerModalContent();
       });
 
@@ -5260,6 +5857,7 @@
       }
 
       async function dockRemoteDesktopToPreview() {
+        showPreviewPanel();
         if (remoteDesktopDialog.open) {
           remoteDesktopDialog.close();
         }
@@ -5280,12 +5878,12 @@
           <div style="position:absolute; inset:0; display:flex; flex-direction:column; width:100%; height:100%; background:#050608;">
             <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:#0d1017; border-bottom:1px solid var(--border); gap:6px; flex-wrap:wrap;">
               <div style="display:flex; align-items:center; gap:6px;">
-                <button class="btn" id="btnDockRdTakeover" style="height:22px; font-size:11px; padding:0 8px;">${rdControlMode === 'user' ? '交还 Agent' : '接管鼠键'}</button>
-                <button class="btn" id="btnDockRdBrowser" style="height:22px; font-size:11px; padding:0 8px;">启动 Chrome</button>
+                <button class="btn" id="btnDockRdTakeover" style="height:22px; font-size: var(--t-meta); padding:0 8px;">${rdControlMode === 'user' ? '交还 Agent' : '接管鼠键'}</button>
+                <button class="btn" id="btnDockRdBrowser" style="height:22px; font-size: var(--t-meta); padding:0 8px;">启动 Chrome</button>
               </div>
               <div style="display:flex; align-items:center; gap:6px;">
-                <button class="btn" id="btnDockRdFullscreen" style="height:22px; font-size:11px; padding:0 8px;">弹窗全屏</button>
-                <button class="btn" id="btnDockRdNativeVnc" style="height:22px; font-size:11px; padding:0 8px;">macOS 屏幕共享</button>
+                <button class="btn" id="btnDockRdFullscreen" style="height:22px; font-size: var(--t-meta); padding:0 8px;">弹窗全屏</button>
+                <button class="btn" id="btnDockRdNativeVnc" style="height:22px; font-size: var(--t-meta); padding:0 8px;">macOS 屏幕共享</button>
               </div>
             </div>
             <iframe src="${rdCurrentUrl}" style="flex:1; width:100%; height:100%; border:none; background:#050608;" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
@@ -5439,6 +6037,7 @@
       function syncDocktermViewUI() {
         const t = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
         const inChat = Boolean(t && t.viewMode === 'chat');
+        applyRightPanelForView();
         dtStage.hidden = !inChat;
         btnViewTerminal.classList.toggle('active', !inChat);
         btnViewChat.classList.toggle('active', inChat);
@@ -5626,7 +6225,19 @@
           },
           onSwitchToTerminal: (tid) => toggleDocktermChatMode(tid, 'terminal'),
           onSessionActivity: () => setTimeout(() => loadProjectTree(), 1500),
+          // empty conversation: offer the other conversations of the same project
+          getProjectSessions: (tabObj) => {
+            if (!tabObj) return [];
+            const f = foldersData.find((x) => x.nodeId === tabObj.nodeId && x.path === tabObj.cwd);
+            return f ? (f.sessions || []).filter((x) => x.id !== tabObj.tabId).slice(0, 4)
+              .map((x) => ({ ...x, title: cleanSessionTitle(x.title, x.id), when: formatRelativeTime(x.updatedAt), folder: f })) : [];
+          },
+          onOpenSession: (sess) => openSessionFromSidebar(sess, sess.folder),
           showToast,
+        });
+        document.getElementById('btnChatExpandAll').addEventListener('click', (e) => {
+          const on = window.TaktChat.toggleExpandAll();
+          e.currentTarget.classList.toggle('is-on', Boolean(on));
         });
       }
 

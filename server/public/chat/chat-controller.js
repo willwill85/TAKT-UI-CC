@@ -106,6 +106,7 @@
         metaByNode.set(key, meta);
         tv.offlineMeta = meta;
         if (activeView() === tv && compView) compView.render(tv);
+        if (activeView() === tv && convView) convView.render(tv);
       } catch {}
     }
 
@@ -305,6 +306,9 @@
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'interrupt' });
           },
+          getProjectSessions: (tabObj) => (callbacks.getProjectSessions ? callbacks.getProjectSessions(tabObj) : []),
+          onOpenSession: (sess) => { if (callbacks.onOpenSession) callbacks.onOpenSession(sess); },
+          onExpandChange: (on) => { if (callbacks.onExpandChange) callbacks.onExpandChange(on); },
         },
       });
 
@@ -347,14 +351,6 @@
             if (callbacks.onSwitchToTerminal && activeTabId) {
               callbacks.onSwitchToTerminal(activeTabId);
             }
-          },
-          onToggleExpandAll: () => {
-            const tv = activeView();
-            if (!tv) return;
-            tv.globalExpand = !tv.globalExpand;
-            tv.openKeys.clear();
-            tv.closedKeys.clear();
-            scheduleRender(true);
           },
           onUploadFile: async (file) => {
             const tv = activeView();
@@ -432,6 +428,22 @@
       if (convView) convView.toggleFind();
     }
 
+    // "展开 / 折叠全部步骤" lives in the context bar above the conversation
+    function toggleExpandAll() {
+      const tv = activeView();
+      if (!tv) return false;
+      tv.globalExpand = !tv.globalExpand;
+      tv.openKeys.clear();
+      tv.closedKeys.clear();
+      scheduleRender(true);
+      return tv.globalExpand;
+    }
+
+    function isExpandAll() {
+      const tv = activeView();
+      return Boolean(tv && tv.globalExpand);
+    }
+
     function hasActiveFocus() {
       return Boolean(compView && compView.isFocused());
     }
@@ -445,6 +457,8 @@
       insertText,
       uploadFiles,
       toggleFind,
+      toggleExpandAll,
+      isExpandAll,
       hasActiveFocus,
     };
   }

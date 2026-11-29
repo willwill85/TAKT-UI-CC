@@ -341,6 +341,103 @@ def follow_clear(current, pool):
             break
     return best
 
+# Claude Code's prompt suggestion ("Tab to accept") only exists on screen: the input row "❯ " right
+# under the box's top border, holding nothing but dim text (the first cell may be the inverse cursor).
+# Its own placeholders are drawn the same way and are skipped.
+SGR_RE = re.compile(r"\x1b\[([0-9;:]*)m")
+OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+ESC_RE = re.compile(r"\x1b[^a-zA-Z]*[a-zA-Z]?")
+SUGG_SKIP_RE = re.compile(r'^(?:Try ".*"|Press (?:up|Enter) .*|Message @.*|Your next message.*|Type your message .*|Type something.*)$')
+
+def styled_cells(line):
+    line = OSC_RE.sub("", line)
+    cells, dim, inv, pos = [], False, False, 0
+    for m in list(SGR_RE.finditer(line)) + [None]:
+        end = m.start() if m else len(line)
+        for ch in ESC_RE.sub("", line[pos:end]):
+            cells.append((ch, dim, inv))
+        if not m:
+            break
+        codes = re.split(r"[;:]", m.group(1)) if m.group(1) else ["0"]
+        i = 0
+        while i < len(codes):
+            c = codes[i] or "0"
+            if c == "0":
+                dim = inv = False
+            elif c == "2":
+                dim = True
+            elif c == "22":
+                dim = False
+            elif c == "7":
+                inv = True
+            elif c == "27":
+                inv = False
+            elif c in ("38", "48", "58") and i + 1 < len(codes):
+                i += 2 if codes[i + 1] == "5" else (4 if codes[i + 1] == "2" else 0)
+            i += 1
+        pos = m.end()
+    return cells
+
+def dim_text(cells, allow_cursor):
+    text = []
+    for ch, dim, inv in cells:
+        if ch.isspace() or ch == " ":
+            text.append(" ")
+            continue
+        if not dim and not (allow_cursor and inv and not "".join(text).strip()):
+            return None
+        text.append(ch)
+    return "".join(text).strip()
+
+def is_border(plain):
+    t = plain.strip()
+    return len(t) >= 8 and set(t) <= set("─━╭╮╰╯│")
+
+def prompt_suggestion(raw):
+    lines = raw.rstrip("\n").split("\n")
+    plain = [ESC_RE.sub("", OSC_RE.sub("", l)) for l in lines]
+    row = -1
+    for i in range(len(lines) - 1, max(0, len(lines) - 40), -1):
+        if plain[i].lstrip("│ ").startswith("❯") and is_border(plain[i - 1]):
+            row = i
+            break
+    if row < 0:
+        return ""
+    cells = styled_cells(lines[row])
+    lead = 0
+    while lead < len(cells) and cells[lead][0] in "│ ❯ ":
+        lead += 1
+    first = dim_text(cells[lead:], True)
+    if not first:
+        return ""
+    parts = [first]
+    for j in range(row + 1, min(len(lines), row + 6)):
+        if is_border(plain[j]):
+            break
+        more = dim_text([c for c in styled_cells(lines[j]) if c[0] != "│"], False)
+        if more is None:
+            return ""
+        if more:
+            parts.append(more)
+    text = parts[0]
+    for q in parts[1:]:
+        text += (" " if re.match(r"[\x21-\x7e]", text[-1]) and re.match(r"[\x21-\x7e]", q[0]) else "") + q
+    if SUGG_SKIP_RE.match(text) or len(text) > 400:
+        return ""
+    return text
+
+def screen_suggestion(tmux_sess, pane_text, claude_running):
+    # only while Claude waits for input: no spinner / "esc to interrupt" / permission dialog
+    if not tmux_sess or not claude_running or not pane_text:
+        return ""
+    low = pane_text.lower()
+    if "esc to interrupt" in low or "esc to cancel" in low:
+        return ""
+    try:
+        return prompt_suggestion(run_q(["tmux", "capture-pane", "-p", "-e", "-t", "=" + tmux_sess + ":"], timeout=1.5))
+    except Exception:
+        return ""
+
 def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
     pane_pid = 0
     pane_cwd = ""
@@ -599,6 +696,8 @@ if mode == "watch":
                 }
                 if pane_changed:
                     evt["paneText"] = pane_text
+                    # (pane_busy also matches a finished "✻ … done" line left on screen; screen_suggestion checks idle itself)
+                    evt["suggestion"] = screen_suggestion(tmux_sess, pane_text, st.get("claudeRunning"))
                 out(evt)
                 last_pane_hash = pane_hash
                 last_meta_sig = meta_sig
@@ -630,6 +729,7 @@ res = {
     "resolvedSessionId": os.path.splitext(os.path.basename(chosen))[0] if chosen else "",
     "launchModel": st["launchModel"],
     "launchEffort": st["launchEffort"],
+    "suggestion": screen_suggestion(tmux_sess, st["paneText"], st["claudeRunning"]),
     "reset": True,
     "chunkStart": 0,
     "chunkEnd": 0,

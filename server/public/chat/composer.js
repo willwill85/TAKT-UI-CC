@@ -46,26 +46,19 @@
                 </button>
 
                 <div class="cc-pick cc-model-pick">
-                  <button type="button" class="cc-pick-btn cc-model-btn" aria-haspopup="true" aria-expanded="false">
+                  <button type="button" class="cc-pick-btn cc-model-btn" aria-haspopup="true" aria-expanded="false" title="模型与思考强度">
                     <span class="cc-model-label">模型</span>
+                    <span class="cc-effort-label"></span>
                     <svg class="cc-pick-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
                   </button>
                   <div class="cc-popover cc-model-menu scroller" hidden></div>
                 </div>
-
-                <div class="cc-pick cc-effort-pick">
-                  <button type="button" class="cc-pick-btn cc-effort-btn" aria-haspopup="true" aria-expanded="false">
-                    <span class="cc-effort-label">effort</span>
-                    <svg class="cc-pick-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="cc-popover cc-effort-menu scroller" hidden></div>
-                </div>
               </div>
 
               <div class="cc-foot-right">
-                <div class="cc-usage-rings" hidden></div>
+                <button type="button" class="cc-suggest-btn" tabindex="-1" title="Claude Code 猜你接下来要说的话，按 Tab 填入输入框" hidden><kbd>Tab</kbd>填入</button>
                 <div class="cc-pick cc-ctx-pick">
-                  <button type="button" class="cc-ctx-btn" title="上下文占用（根据对话记录估算）" hidden>
+                  <button type="button" class="cc-ctx-btn" title="上下文与用量" hidden>
                     <svg class="cc-ctx-svg" viewBox="0 0 24 24">
                       <circle class="cc-ctx-track" cx="12" cy="12" r="9" />
                       <circle class="cc-ctx-arc" cx="12" cy="12" r="9" />
@@ -74,10 +67,6 @@
                   </button>
                   <div class="cc-popover cc-ctx-menu" hidden></div>
                 </div>
-
-                <button type="button" class="cc-icon-toggle cc-expand-all-btn" title="切换展开 / 折叠过程步骤">
-                  <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
-                </button>
 
                 <button type="button" class="cc-stop-btn" title="中断 Claude (Esc)" aria-label="中断 Claude" hidden>
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>
@@ -102,15 +91,12 @@
     const modelBtn = mountEl.querySelector('.cc-model-btn');
     const modelLabel = mountEl.querySelector('.cc-model-label');
     const modelMenu = mountEl.querySelector('.cc-model-menu');
-    const effortBtn = mountEl.querySelector('.cc-effort-btn');
     const effortLabel = mountEl.querySelector('.cc-effort-label');
-    const effortMenu = mountEl.querySelector('.cc-effort-menu');
-    const usageRingsEl = mountEl.querySelector('.cc-usage-rings');
+    const suggestBtn = mountEl.querySelector('.cc-suggest-btn');
     const ctxBtn = mountEl.querySelector('.cc-ctx-btn');
     const ctxArc = mountEl.querySelector('.cc-ctx-arc');
     const ctxPct = mountEl.querySelector('.cc-ctx-pct');
     const ctxMenu = mountEl.querySelector('.cc-ctx-menu');
-    const expandAllBtn = mountEl.querySelector('.cc-expand-all-btn');
     const stopBtn = mountEl.querySelector('.cc-stop-btn');
     const sendBtn = mountEl.querySelector('.cc-send-btn');
 
@@ -120,14 +106,49 @@
     let slashIdx = 0;
     let lastRenderSig = '';
 
+    const DEFAULT_PLACEHOLDER = textarea.placeholder;
+
     function closePopovers() {
       openPopover = '';
       modelMenu.hidden = true;
-      effortMenu.hidden = true;
       ctxMenu.hidden = true;
       modelBtn.setAttribute('aria-expanded', 'false');
-      effortBtn.setAttribute('aria-expanded', 'false');
     }
+
+    // Claude Code's prompt suggestion for this tab (read from its screen): shown as the placeholder while the
+    // box is empty, Tab or the badge fills it in. Never offered while Claude works or right after sending.
+    function currentSuggestion() {
+      if (!currentTab) return '';
+      const st = currentTab.state || {};
+      const sug = String(st.suggestion || '').trim();
+      if (!sug || st.status !== 'idle' || !st.claudeRunning) return '';
+      // right after sending, the suggestion of the turn that just ended may still arrive once — only that one is held back
+      if (sug === currentTab.suggestionAtSend && Date.now() < (currentTab.suggestionHoldUntil || 0)) return '';
+      if (Array.isArray(st.pendingUsers) && st.pendingUsers.some((p) => !p.failed)) return '';
+      return sug;
+    }
+
+    function updateSuggestion() {
+      const sug = !textarea.value ? currentSuggestion() : '';
+      composerBox.classList.toggle('has-suggestion', Boolean(sug));
+      suggestBtn.hidden = !sug;
+      textarea.placeholder = sug || DEFAULT_PLACEHOLDER;
+    }
+
+    function acceptSuggestion() {
+      const sug = textarea.value ? '' : currentSuggestion();
+      if (!sug) return false;
+      textarea.value = sug;
+      if (currentTab) currentTab.draft = sug;
+      autoGrow();
+      updateSendState();
+      textarea.focus();
+      textarea.setSelectionRange(sug.length, sug.length);
+      return true;
+    }
+
+    suggestBtn.addEventListener('mousedown', (e) => e.preventDefault());
+    suggestBtn.addEventListener('click', () => acceptSuggestion());
 
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.cc-pick')) closePopovers();
@@ -150,6 +171,7 @@
       stopBtn.hidden = !isBusy;
       sendBtn.hidden = isBusy && !hasText && !hasAtt;
       sendBtn.disabled = uploading || (!hasText && !hasAtt);
+      updateSuggestion();
     }
 
     function renderAttachments() {
@@ -255,6 +277,11 @@
       }
       const readyAtts = currentTab.attachments.filter((a) => !a.uploading && !a.error && a.remotePath);
       if (!text && !readyAtts.length) return;
+      const st0 = currentTab.state || {};
+      if (st0.claudeRunning === false && st0.tmuxAlive && !st0.stale) {
+        // without Claude the text would be run by the shell
+        if (!confirm('这个标签页的终端里没有运行 Claude，消息会直接输入到 shell。\n\n仍然发送吗？（建议先点「启动 Claude」）')) return;
+      }
 
       if (text) {
         currentTab.promptHistory.push(text);
@@ -263,6 +290,11 @@
       }
 
       const openTerminalAfter = TUI_PICKER_SLASH_RE.test(text);
+      // the suggestion on screen belongs to the turn that just ended; a state update in flight may still carry it
+      currentTab.suggestionAtSend = String((currentTab.state && currentTab.state.suggestion) || '').trim();
+      currentTab.suggestionHoldUntil = Date.now() + 8000;
+      const heldTab = currentTab;
+      setTimeout(() => { if (currentTab === heldTab) updateSuggestion(); }, 8050);
       textarea.value = '';
       currentTab.draft = '';
       currentTab.attachments = [];
@@ -278,7 +310,6 @@
 
     sendBtn.addEventListener('click', submit);
     stopBtn.addEventListener('click', () => actions.onInterrupt());
-    expandAllBtn.addEventListener('click', () => actions.onToggleExpandAll());
     permBtn.addEventListener('click', () => actions.onCyclePermissionMode());
 
     textarea.addEventListener('input', () => {
@@ -291,6 +322,11 @@
     textarea.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const st = (currentTab && currentTab.state) || {};
+
+      if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && slashMenu.hidden && acceptSuggestion()) {
+        e.preventDefault();
+        return;
+      }
 
       if (!slashMenu.hidden && slashMatches.length) {
         if (e.key === 'ArrowDown') {
@@ -424,79 +460,124 @@
       return { model, effort };
     }
 
-    function renderModelMenu() {
+    const EFFORT_LABELS = {
+      low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大', auto: '自动',
+    };
+
+    function modelEntries() {
       const off = (currentTab && currentTab.offlineMeta) || {};
-      const { model: curModel } = resolvedModelAndEffort();
       const baseModels = Array.isArray(off.models) && off.models.length
         ? off.models
         : [
-          { id: 'default', name: 'Default (CLI 默认)' },
-          { id: 'opus', name: 'Opus' },
-          { id: 'sonnet', name: 'Sonnet' },
-          { id: 'haiku', name: 'Haiku' },
+          { id: 'default', name: 'Default (CLI 默认)', line: '' },
+          { id: 'opus', name: 'Opus', line: 'opus' },
+          { id: 'sonnet', name: 'Sonnet', line: 'sonnet' },
+          { id: 'haiku', name: 'Haiku', line: 'haiku', efforts: ['low', 'medium', 'high'] },
         ];
       const extra = Array.isArray(off.extraModels) ? off.extraModels : [];
       const seen = new Set(baseModels.map((m) => m.id));
-      const all = [...baseModels, ...extra.filter((m) => m.id && !seen.has(m.id))];
-
-      modelMenu.innerHTML = all.map((m) => `
-        <button type="button" class="cc-menu-item${m.id === curModel || curModel.includes(m.id) ? ' is-current' : ''}" data-pick-model="${Md.escapeHtml(m.id)}">
-          <div class="cc-menu-item-top">
-            <span>${Md.escapeHtml(m.name || m.id)}</span>
-            <span class="cc-menu-tag">${Md.escapeHtml(m.id)}</span>
-          </div>
-          ${m.description ? `<div class="cc-menu-desc">${Md.escapeHtml(m.description)}</div>` : ''}
-        </button>
-      `).join('');
+      return [...baseModels, ...extra.filter((m) => m.id && !seen.has(m.id))];
     }
 
-    function renderEffortMenu() {
-      const { effort: curEff } = resolvedModelAndEffort();
-      const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'];
-      const labels = {
-        low: 'Low · 快速响应',
-        medium: 'Medium · 均衡思考',
-        high: 'High · 深度推理',
-        xhigh: 'XHigh · 极深推理',
-        max: 'Max · 最大思考上限',
-        auto: 'Auto · 自动适应',
+    function isCurrentModel(m, curModel) {
+      const cur = String(curModel || '').toLowerCase();
+      if (m.id === 'default') return !cur || cur === 'default';
+      if (cur === String(m.id).toLowerCase()) return true;
+      const line = String(m.line || '').toLowerCase();
+      return Boolean(line) && cur.includes(line) && !/\[1m\]/.test(cur) === !/\[1m\]/.test(String(m.id));
+    }
+
+    function renderModelMenu() {
+      const { model: curModel, effort: curEff } = resolvedModelAndEffort();
+      const all = modelEntries();
+      const cur = all.find((m) => isCurrentModel(m, curModel));
+      const levels = (cur && Array.isArray(cur.efforts) && cur.efforts.length ? cur.efforts : ['low', 'medium', 'high', 'xhigh', 'max']).concat('auto');
+      const check = '<svg class="cc-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+      modelMenu.innerHTML = `
+        <div class="cc-menu-sec">模型</div>
+        ${all.map((m) => {
+          const on = cur === m;
+          return `
+          <button type="button" class="cc-menu-item${on ? ' is-current' : ''}" data-pick-model="${Md.escapeHtml(m.id)}">
+            <div class="cc-menu-item-top">
+              <span>${Md.escapeHtml(m.name || m.id)}</span>
+              ${on ? check : `<span class="cc-menu-tag">${Md.escapeHtml(m.id)}</span>`}
+            </div>
+            ${m.description ? `<div class="cc-menu-desc">${Md.escapeHtml(m.description)}</div>` : ''}
+          </button>`;
+        }).join('')}
+        <div class="cc-menu-sep"></div>
+        <div class="cc-menu-sec">思考强度</div>
+        <div class="cc-effort-seg" role="radiogroup" aria-label="思考强度">
+          ${levels.map((lv) => `<button type="button" class="cc-effort-opt${lv === curEff ? ' is-current' : ''}" data-pick-effort="${Md.escapeHtml(lv)}" role="radio" aria-checked="${lv === curEff}" title="${Md.escapeHtml(lv)}">${Md.escapeHtml(EFFORT_LABELS[lv] || lv)}</button>`).join('')}
+        </div>
+      `;
+    }
+
+    function formatResetIn(resetsAt) {
+      if (!resetsAt) return '';
+      const t = typeof resetsAt === 'number' ? (resetsAt < 1e12 ? resetsAt * 1000 : resetsAt) : Date.parse(resetsAt);
+      if (!Number.isFinite(t)) return '';
+      const mins = Math.max(0, Math.round((t - Date.now()) / 60000));
+      if (mins < 60) return `${mins} 分钟后重置`;
+      const h = Math.floor(mins / 60);
+      if (h < 24) return `${h} 小时 ${mins % 60} 分后重置`;
+      return `${Math.round(h / 24)} 天后重置`;
+    }
+
+    function usageRowsHtml(usage) {
+      if (!usage) return '';
+      const row = (label, item) => {
+        if (!item || typeof item.pct !== 'number') return '';
+        const pct = Math.max(0, Math.min(100, Math.round(item.pct)));
+        const tone = pct >= 90 ? ' is-crit' : pct >= 75 ? ' is-warn' : '';
+        return `
+          <div class="cc-quota${tone}">
+            <div class="cc-quota-top"><span>${label}</span><span><b>${pct}%</b>${item.resetsAt ? ` · ${Md.escapeHtml(formatResetIn(item.resetsAt))}` : ''}</span></div>
+            <div class="cc-meter"><i style="width:${pct}%"></i></div>
+          </div>`;
       };
-      effortMenu.innerHTML = levels.map((lv) => `
-        <button type="button" class="cc-menu-item${lv === curEff ? ' is-current' : ''}" data-pick-effort="${Md.escapeHtml(lv)}">
-          <div class="cc-menu-item-top">
-            <span>${Md.escapeHtml(labels[lv] || lv)}</span>
-            <span class="cc-menu-tag">${lv === curEff ? '当前' : ''}</span>
-          </div>
-        </button>
-      `).join('');
+      const rows = [row('5 小时', usage.fiveHour), row('本周', usage.week), row('本周 · Opus', usage.weekOpus)].filter(Boolean).join('');
+      if (!rows) return '';
+      const ago = usage.fetchedAt ? Math.max(0, Math.round((Date.now() - usage.fetchedAt) / 60000)) : -1;
+      return `
+        <div class="cc-menu-sep"></div>
+        <div class="cc-ctx-head"><span>用量</span><span class="cc-ctx-nums">${ago >= 0 ? `Claude Code 缓存 · ${ago < 1 ? '刚刚' : `${ago} 分钟前`}` : ''}</span></div>
+        ${rows}`;
     }
 
     function renderCtxMenu() {
       const st = (currentTab && currentTab.state) || {};
       const ctx = st.contextUsage;
-      if (!ctx) {
-        ctxMenu.innerHTML = '<div class="cc-menu-empty">暂无对话记录的上下文估算</div>';
-        return;
+      const usage = currentTab && currentTab.offlineMeta && currentTab.offlineMeta.usage;
+      let html = '';
+      if (ctx) {
+        const total = Number(ctx.totalTokens || 0);
+        const max = Number(ctx.rawMaxTokens || 200000);
+        const pct = Math.min(100, Math.round(Number(ctx.percentage || (max ? (total / max) * 100 : 0))));
+        const cats = Array.isArray(ctx.categories) ? ctx.categories : [];
+        const tone = pct >= 90 ? ' is-crit' : pct >= 75 ? ' is-warn' : '';
+        html += `
+          <div class="cc-ctx-head">
+            <span>上下文 ${pct}%</span>
+            <span class="cc-ctx-nums">${Act.formatTokens(total)} / ${Act.formatTokens(max)}</span>
+          </div>
+          <div class="cc-quota${tone}"><div class="cc-meter"><i style="width:${pct}%"></i></div></div>
+          <div class="cc-ctx-cats">
+            ${cats.map((c) => `
+              <div class="cc-ctx-cat-row">
+                <span>${Md.escapeHtml(c.name)}</span>
+                <span>${Act.formatTokens(c.tokens)}</span>
+              </div>
+            `).join('')}
+          </div>
+          <button type="button" class="cc-btn cc-btn--sm cc-ctx-compact-btn" data-ctx-compact>压缩上下文 (/compact)</button>
+        `;
+      } else {
+        html += '<div class="cc-menu-empty">还没有可估算的上下文</div>';
       }
-      const total = Number(ctx.totalTokens || 0);
-      const max = Number(ctx.rawMaxTokens || 200000);
-      const pct = Math.min(100, Math.round(Number(ctx.percentage || (max ? (total / max) * 100 : 0))));
-      const cats = Array.isArray(ctx.categories) ? ctx.categories : [];
-      ctxMenu.innerHTML = `
-        <div class="cc-ctx-head">
-          <span>上下文估算 ${pct}%</span>
-          <span class="cc-ctx-nums">${Act.formatTokens(total)} / ${Act.formatTokens(max)}</span>
-        </div>
-        <div class="cc-ctx-cats">
-          ${cats.map((c) => `
-            <div class="cc-ctx-cat-row">
-              <span>${Md.escapeHtml(c.name)}</span>
-              <span>${Act.formatTokens(c.tokens)}</span>
-            </div>
-          `).join('')}
-        </div>
-        <button type="button" class="cc-btn cc-btn--sm cc-ctx-compact-btn" data-ctx-compact>压缩上下文 (/compact)</button>
-      `;
+      html += usageRowsHtml(usage);
+      ctxMenu.innerHTML = html;
     }
 
     modelBtn.addEventListener('click', (e) => {
@@ -508,18 +589,6 @@
         renderModelMenu();
         modelMenu.hidden = false;
         modelBtn.setAttribute('aria-expanded', 'true');
-      }
-    });
-
-    effortBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const willOpen = openPopover !== 'effort';
-      closePopovers();
-      if (willOpen) {
-        openPopover = 'effort';
-        renderEffortMenu();
-        effortMenu.hidden = false;
-        effortBtn.setAttribute('aria-expanded', 'true');
       }
     });
 
@@ -536,16 +605,16 @@
 
     modelMenu.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-pick-model]');
-      if (!btn) return;
-      closePopovers();
-      actions.onSetModel(btn.dataset.pickModel);
-    });
-
-    effortMenu.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-pick-effort]');
-      if (!btn) return;
-      closePopovers();
-      actions.onSetEffort(btn.dataset.pickEffort);
+      if (btn) {
+        closePopovers();
+        actions.onSetModel(btn.dataset.pickModel);
+        return;
+      }
+      const eff = e.target.closest('[data-pick-effort]');
+      if (eff) {
+        closePopovers();
+        actions.onSetEffort(eff.dataset.pickEffort);
+      }
     });
 
     ctxMenu.addEventListener('click', (e) => {
@@ -554,22 +623,6 @@
         actions.onSend({ text: '/compact', attachments: [] });
       }
     });
-
-    function renderUsageRings(usage) {
-      if (!usage || (!usage.fiveHour && !usage.week)) {
-        usageRingsEl.hidden = true;
-        usageRingsEl.innerHTML = '';
-        return;
-      }
-      const mkRing = (label, item) => {
-        if (!item || typeof item.pct !== 'number') return '';
-        const pct = Math.max(0, Math.min(100, Math.round(item.pct)));
-        const tone = pct >= 90 ? 'is-crit' : pct >= 70 ? 'is-warn' : '';
-        return `<span class="cc-usage-pill ${tone}" title="本地缓存用量 · ${label} ${pct}%">${label} <strong>${pct}%</strong></span>`;
-      };
-      usageRingsEl.innerHTML = [mkRing('5h', usage.fiveHour), mkRing('7d', usage.week)].filter(Boolean).join('');
-      usageRingsEl.hidden = !usageRingsEl.innerHTML;
-    }
 
     function render(tabView) {
       const changedTab = currentTab !== tabView;
@@ -601,8 +654,13 @@
         ctx ? Number(ctx.rawMaxTokens || 0) : 0,
         tabView.offlineMeta ? tabView.offlineMeta.fetchedAt : 0,
         tabView.attachments.length,
+        st.suggestion || '',
+        (st.pendingUsers || []).length,
       ]);
-      if (!changedTab && sig === lastRenderSig) return;
+      if (!changedTab && sig === lastRenderSig) {
+        updateSuggestion();
+        return;
+      }
       lastRenderSig = sig;
 
       const modeId = st.permissionMode || 'default';
@@ -612,26 +670,34 @@
       permBtn.disabled = !st.claudeRunning;
 
       modelLabel.textContent = model && model !== 'default' ? Act.formatModelName(model) : '默认模型';
-      effortLabel.textContent = effort ? `思考: ${effort}` : 'effort';
+      effortLabel.textContent = effort ? EFFORT_LABELS[effort] || effort : '';
+      effortLabel.hidden = !effort;
       const busy = st.status === 'working' || st.status === 'asking';
       modelBtn.disabled = !st.claudeRunning || busy;
-      effortBtn.disabled = !st.claudeRunning || busy;
+      modelBtn.title = busy ? 'Claude 工作时不能切换模型' : `模型与思考强度${effort ? `（当前 ${effort}）` : ''}`;
 
-      expandAllBtn.classList.toggle('is-active', Boolean(tabView.globalExpand));
-      if (ctx && typeof ctx.percentage === 'number') {
-        const pct = Math.min(100, Math.max(0, Math.round(ctx.percentage)));
+      // One meter for context; usage (5h / week) lives in its popover and only tints the meter when it runs low
+      const usage = tabView.offlineMeta && tabView.offlineMeta.usage;
+      const u5 = usage && usage.fiveHour && typeof usage.fiveHour.pct === 'number' ? usage.fiveHour.pct : -1;
+      const uw = usage && usage.week && typeof usage.week.pct === 'number' ? usage.week.pct : -1;
+      const quotaHigh = Math.max(u5, uw);
+      const hasCtx = Boolean(ctx && typeof ctx.percentage === 'number');
+      if (hasCtx || quotaHigh >= 0) {
+        const pct = hasCtx ? Math.min(100, Math.max(0, Math.round(ctx.percentage))) : Math.round(u5 >= 0 ? u5 : uw);
         const circ = 2 * Math.PI * 9;
         ctxArc.style.strokeDasharray = `${circ}`;
         ctxArc.style.strokeDashoffset = `${circ * (1 - pct / 100)}`;
-        ctxBtn.classList.toggle('is-warn', pct >= 75 && pct < 90);
-        ctxBtn.classList.toggle('is-crit', pct >= 90);
-        ctxPct.textContent = `${pct}%`;
+        const crit = pct >= 90 || quotaHigh >= 90;
+        ctxBtn.classList.toggle('is-crit', crit);
+        ctxBtn.classList.toggle('is-warn', !crit && (pct >= 75 || quotaHigh >= 75));
+        ctxPct.textContent = hasCtx ? `${pct}%` : `5h ${pct}%`;
+        ctxBtn.title = `${hasCtx ? `上下文 ${pct}%` : '上下文：暂无'}${u5 >= 0 ? ` · 5 小时用量 ${Math.round(u5)}%` : ''}${uw >= 0 ? ` · 本周 ${Math.round(uw)}%` : ''}`;
         ctxBtn.hidden = false;
       } else {
         ctxBtn.hidden = true;
       }
+      if (openPopover === 'ctx') renderCtxMenu();
 
-      renderUsageRings(tabView.offlineMeta && tabView.offlineMeta.usage);
       updateSendState();
     }
 

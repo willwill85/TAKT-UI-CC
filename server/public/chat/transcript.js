@@ -261,6 +261,11 @@
           break;
         }
         case 'native.notice': {
+          const ntext = String(p.text || '').trim();
+          // "(no content)" is what an empty command output looks like; the same notice twice in a row is noise
+          if (!ntext || /^\(no content\)$/i.test(ntext)) break;
+          const prevItem = items[items.length - 1];
+          if (prevItem && prevItem.kind === 'notice' && prevItem.text.trim() === ntext) break;
           items.push({
             kind: 'notice',
             id: ev.id || `notice-${i}`,

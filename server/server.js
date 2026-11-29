@@ -527,6 +527,9 @@ def iter_jsonl_sample_lines(filepath, file_size):
             for line in tail[1:]:
                 yield line
 
+CONTINUED_PREFIX = "This session is being continued from a previous conversation"
+TITLE_PROMPT_PREFIX = "Name this chat from the user"
+skipped = []
 claude_glob = os.path.expanduser("~/.claude/projects/*/*.jsonl")
 for p in glob.glob(claude_glob):
     try:
@@ -541,6 +544,7 @@ for p in glob.glob(claude_glob):
         first_user = ""
         last_user = ""
         user_turns = 0
+        headless = False
         for line in iter_jsonl_sample_lines(p, st.st_size):
             if not line.strip():
                 continue
@@ -548,6 +552,9 @@ for p in glob.glob(claude_glob):
                 obj = json.loads(line)
             except Exception:
                 continue
+            ep = obj.get("entrypoint")
+            if isinstance(ep, str) and ep.startswith("sdk"):
+                headless = True
             if obj.get("cwd") and isinstance(obj.get("cwd"), str):
                 c = obj["cwd"].rstrip("/") or work_root
                 if c.startswith(work_root):
@@ -570,12 +577,18 @@ for p in glob.glob(claude_glob):
                         if isinstance(part, dict) and part.get("type") == "text":
                             txt += str(part.get("text") or "")
                     txt = txt.strip()
+                if obj.get("isCompactSummary") or obj.get("isMeta") or txt.startswith(CONTINUED_PREFIX):
+                    continue
                 if txt and not txt.startswith("<local-command") and not txt.startswith("<command-name>") and not txt.startswith("<relay"):
                     user_turns += 1
                     clean_txt = " ".join(txt.split())
                     if not first_user:
                         first_user = clean_txt[:80]
                     last_user = clean_txt[:80]
+        # Headless runs (claude -p / SDK: title generators, scripted checks) are not conversations to resume
+        if headless or first_user.startswith(TITLE_PROMPT_PREFIX):
+            skipped.append(sid)
+            continue
         display_title = title or first_user or ai_title or f"会话 {sid[:8]}"
         cwd = normalize_to_top_project(cwd)
         if cwd not in folders:
@@ -601,7 +614,7 @@ res = list(folders.values())
 for f in res:
     f["sessions"].sort(key=lambda x: x["updatedAt"], reverse=True)
 res.sort(key=lambda x: (0 if x["path"] == work_root else 1, x["name"].lower()))
-print(json.dumps({"ok": True, "resolvedWorkRoot": work_root, "folders": res}))
+print(json.dumps({"ok": True, "resolvedWorkRoot": work_root, "folders": res, "skipped": skipped}))
 `.trim();
 }
 
@@ -711,6 +724,7 @@ const stmtUpsertProject = workbenchDb.prepare(`
     updated_at = excluded.updated_at
 `);
 
+const stmtDeleteScannedSession = workbenchDb.prepare('DELETE FROM sessions WHERE node_id = ? AND id = ? AND custom_title = \'\'');
 const stmtUpsertSessionFromScan = workbenchDb.prepare(`
   INSERT INTO sessions (id, node_id, project_path, title, custom_title, last_prompt, turns, size_bytes, updated_at, deleted)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
@@ -892,6 +906,10 @@ async function syncSingleNodeToSqlite(node, customTitles) {
                   Number(s.updatedAt || now)
                 );
               }
+            }
+            // Sessions that turned out to be headless runs (title generators, scripted checks) leave the sidebar
+            for (const sid of (Array.isArray(parsed.skipped) ? parsed.skipped : [])) {
+              stmtDeleteScannedSession.run(node.id, String(sid));
             }
             stmtUpsertNodeStatus.run(node.id, 1, now);
             workbenchDb.exec('COMMIT');

@@ -114,6 +114,7 @@ function createChatHub({
       launchModel: s.launchModel || '',
       launchEffort: s.launchEffort || '',
       contextUsage: s.contextUsage || null,
+      suggestion: s.status === 'idle' && s.claudeRunning && !s.stale ? (s.suggestion || '') : '',
       pendingUsers: s.pendingUsers,
       stale: s.stale,
       error: s.lastError || '',
@@ -241,8 +242,11 @@ function createChatHub({
     const paneText = r.paneChanged === false
       ? (s.lastPaneText || '')
       : (typeof r.paneText === 'string' ? r.paneText : (s.lastPaneText || ''));
+    const prevSuggestion = s.suggestion || '';
     if (r.paneChanged !== false && typeof r.paneText === 'string') {
       s.lastPaneText = r.paneText;
+      // Claude Code's prompt suggestion (Tab fills it in) is read from the same screen
+      s.suggestion = typeof r.suggestion === 'string' ? r.suggestion.slice(0, 400) : '';
     }
 
     const sc = classifyClaudeScreen(paneText);
@@ -259,6 +263,7 @@ function createChatHub({
       effort: s.effort,
       contextUsage: s.contextUsage,
       jsonlPath: s.jsonlPath,
+      suggestion: prevSuggestion,
     });
 
     s.status = sc.status;
@@ -346,6 +351,7 @@ function createChatHub({
         effort: s.effort,
         contextUsage: s.contextUsage,
         jsonlPath: s.jsonlPath,
+        suggestion: s.suggestion || '',
       });
       if (pendingChanged || stateSigBefore !== stateSigAfter) {
         broadcast(s, { type: 'state', state: buildPublicState(s) });
@@ -666,6 +672,7 @@ function createChatHub({
       const atts = (Array.isArray(msg.attachments) ? msg.attachments : []).filter((a) => a && a.remotePath);
       if (!rawText && !atts.length) return;
 
+      s.suggestion = ''; // belongs to the turn that just ended
       const attLines = atts.map((a) => `[附件] ${a.remotePath}`);
       const fullText = [rawText, ...attLines].filter(Boolean).join('\n');
 

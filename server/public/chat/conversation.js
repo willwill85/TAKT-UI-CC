@@ -30,10 +30,7 @@
             <button type="button" class="cc-older-btn" hidden>加载更早的对话</button>
             <button type="button" class="cc-older-btn cc-window-btn" hidden></button>
             <div class="cc-begin" hidden>— 对话开始 —</div>
-            <div class="cc-empty" hidden>
-              <div class="cc-empty-title">准备就绪</div>
-              <div class="cc-empty-sub">在下方输入指令即可直接发给同一标签页中的 Claude，与「终端」视图实时共享上下文；也可输入 <code>/</code> 查看命令或拖入文件。</div>
-            </div>
+            <div class="cc-empty" hidden></div>
             <div class="cc-turns"></div>
             <div class="cc-pending-users" hidden></div>
             <div class="cc-live-stream cc-md" hidden><div class="cc-live-committed"></div><div class="cc-live-tail"></div></div>
@@ -53,6 +50,8 @@
         <div class="cc-todo-dock" hidden></div>
 
         <button type="button" class="cc-jump" hidden>↓ 回到最新</button>
+
+        <nav class="cc-outline" hidden aria-label="提问大纲"><div class="cc-outline-ticks"></div><div class="cc-outline-panel scroller"></div></nav>
 
         <div class="cc-plan-modal" hidden>
           <div class="cc-plan-modal-card">
@@ -88,6 +87,11 @@
     const jumpBtn = mountEl.querySelector('.cc-jump');
     const planModal = mountEl.querySelector('.cc-plan-modal');
     const planModalBody = mountEl.querySelector('.cc-plan-modal-body');
+    const outlineEl = mountEl.querySelector('.cc-outline');
+    const outlineTicks = mountEl.querySelector('.cc-outline-ticks');
+    const outlinePanel = mountEl.querySelector('.cc-outline-panel');
+    let lastEmptySig = '';
+    let lastOutlineSig = null;
 
     let currentTab = null;
     let lastConversation = null;
@@ -697,7 +701,14 @@
       }
 
       if (seg.kind === 'notice') {
-        return `<div class="cc-notice cc-notice--${Md.escapeHtml(seg.noticeKind || 'info')}">${Md.escapeHtml(seg.text)}</div>`;
+        const kindCls = `cc-notice cc-notice--${Md.escapeHtml(seg.noticeKind || 'info')}`;
+        const text = String(seg.text || '').trim();
+        const firstLine = text.split('\n')[0];
+        if (text.length <= 110 && !text.includes('\n')) {
+          return `<div class="${kindCls}"><span class="cc-notice-txt">${Md.escapeHtml(text)}</span></div>`;
+        }
+        // Long CLI notices (mode explanations, task output) stay one line until opened
+        return `<details class="${kindCls} cc-notice--long"><summary><span class="cc-notice-txt">${Md.escapeHtml(firstLine)}</span></summary><div class="cc-notice-full">${Md.escapeHtml(text)}</div></details>`;
       }
 
       if (seg.kind === 'question') return renderQuestionCardHtml(seg.tool);
@@ -717,7 +728,7 @@
           }
         }
         const toolSum = allTools.length ? Act.summarize(allTools, Boolean(seg.hasPendingTool && turn.active)) : '';
-        const durPart = turn.durationMs ? `用时 ${Act.duration(turn.durationMs)}` : (turn.active ? '进行中' : '');
+        const durPart = turn.durationMs ? `用时 ${turnDuration(turn.durationMs)}` : (turn.active ? '进行中' : '');
         const procLabel = toolSum
           ? (durPart ? `${toolSum} · ${durPart}` : toolSum)
           : `${durPart || '执行过程'}${seg.notes ? ` · ${seg.notes} 条思考与说明` : ''}`;
@@ -744,6 +755,12 @@
       return '';
     }
 
+    // A turn that waited on a background task or sat at a prompt overnight reports its wall time (e.g. 73h):
+    // past a few hours that number says nothing about the work, so it is shown as "> 6h"
+    function turnDuration(ms) {
+      return Number(ms) > 6 * 3600 * 1000 ? '超过 6 小时' : Act.duration(ms);
+    }
+
     function renderTurnFooterHtml(turn) {
       const hasClosing = Boolean(turn.closing && turn.closing.text);
       const s = turn.stats;
@@ -752,7 +769,7 @@
       let statsInlineHtml = '';
       let statsPopoverHtml = '';
       if (s) {
-        const durStr = s.durationMs ? Act.duration(s.durationMs) : '';
+        const durStr = s.durationMs ? turnDuration(s.durationMs) : '';
         const outTok = Number(s.outputTokens || 0);
         const inTok = Number(s.inputTokens || 0);
         const cacheRead = Number(s.cacheReadTokens || 0);
@@ -1254,6 +1271,154 @@
       }
     }
 
+    function greeting() {
+      const h = new Date().getHours();
+      if (h < 5) return '夜深了，还在忙什么？';
+      if (h < 11) return '早上好，今天做点什么？';
+      if (h < 14) return '中午好，接着做什么？';
+      if (h < 18) return '下午好，准备做什么？';
+      return '晚上好，准备做什么？';
+    }
+
+    // Empty conversation: a centered greeting with where this tab lives, the start button when Claude is not
+    // running, the project's other conversations and the usage left — the composer sits right under it.
+    function renderEmptyHero(tabView, show) {
+      const chatRoot = mountEl.closest('.cc-chat');
+      if (chatRoot) chatRoot.classList.toggle('is-empty', show);
+      if (!show) {
+        if (lastEmptySig) {
+          lastEmptySig = '';
+          emptyEl.innerHTML = '';
+        }
+        return;
+      }
+      const st = tabView.state || {};
+      const t = tabView.tabObj || {};
+      const sessions = (actions.getProjectSessions && actions.getProjectSessions(t)) || [];
+      const usage = tabView.offlineMeta && tabView.offlineMeta.usage;
+      const where = `${t.nodeBadge || ''} · ${(t.cwd || '').split('/').filter(Boolean).pop() || t.cwd || ''}`;
+      const sig = JSON.stringify([t.tabId, Boolean(st.claudeRunning), sessions.map((x) => [x.id, x.title, x.when]), usage ? [usage.fiveHour, usage.week] : 0, new Date().getHours()]);
+      if (sig === lastEmptySig) return;
+      lastEmptySig = sig;
+      const quota = (label, item) => {
+        if (!item || typeof item.pct !== 'number') return '';
+        const pct = Math.max(0, Math.min(100, Math.round(item.pct)));
+        const tone = pct >= 90 ? ' is-crit' : pct >= 75 ? ' is-warn' : '';
+        return `<div class="cc-quota${tone}"><div class="cc-quota-top"><span>${label}</span><span><b>${pct}%</b></span></div><div class="cc-meter"><i style="width:${pct}%"></i></div></div>`;
+      };
+      const quotaHtml = usage ? [quota('5 小时用量', usage.fiveHour), quota('本周用量', usage.week)].join('') : '';
+      emptyEl.innerHTML = `
+        <div class="cc-hero">
+          <div class="cc-hero-title">${Md.escapeHtml(greeting())}</div>
+          <div class="cc-hero-sub" title="${Md.escapeHtml(t.cwd || '')}">${Md.escapeHtml(where)}${st.claudeRunning ? ' · Claude 已就绪' : ''}</div>
+          ${st.claudeRunning ? '' : `
+            <div class="cc-hero-actions">
+              <button type="button" class="cc-btn cc-btn--primary" data-act="launch-claude">启动 Claude</button>
+              <button type="button" class="cc-btn" data-act="switch-term">切到终端</button>
+            </div>`}
+        </div>
+        ${sessions.length || quotaHtml ? `
+        <div class="cc-hero-cards">
+          ${sessions.length ? `
+            <div class="cc-hero-card">
+              <div class="cc-hero-card-h">这个项目的其他对话</div>
+              ${sessions.map((x, i) => `<button type="button" class="cc-hero-row" data-open-session="${i}"><span>${Md.escapeHtml(x.title)}</span><span class="cc-hero-when">${Md.escapeHtml(x.when || '')}</span></button>`).join('')}
+            </div>` : ''}
+          ${quotaHtml ? `<div class="cc-hero-card cc-hero-card--quota"><div class="cc-hero-card-h">用量</div>${quotaHtml}</div>` : ''}
+        </div>` : ''}
+      `;
+      emptyEl._sessions = sessions;
+    }
+
+    emptyEl.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-open-session]');
+      if (row && emptyEl._sessions) {
+        const sess = emptyEl._sessions[Number(row.dataset.openSession)];
+        if (sess && actions.onOpenSession) actions.onOpenSession(sess);
+        return;
+      }
+      const act = e.target.closest('[data-act]');
+      if (act && act.dataset.act === 'launch-claude') actions.onLaunchClaude();
+      else if (act && act.dataset.act === 'switch-term') actions.onSwitchTerminal();
+    });
+
+    // Prompt outline: one tick per question on the right edge; hover lists them, click jumps there.
+    // Alt+↑ / Alt+↓ move between questions.
+    function renderOutline(turns) {
+      const users = turns.filter((t) => t.user && String(t.user.text || '').trim());
+      const sig = users.map((t) => t.id).join(',');
+      if (sig === lastOutlineSig) return;
+      lastOutlineSig = sig;
+      outlineEl.hidden = users.length < 3;
+      if (outlineEl.hidden) return;
+      outlineTicks.innerHTML = users.map((t) => `<i data-goto-turn="${Md.escapeHtml(t.id)}"></i>`).join('');
+      outlinePanel.innerHTML = `<div class="cc-outline-h">本段对话的 ${users.length} 个提问 · Alt ↑↓ 跳转</div>${users.map((t, i) => {
+        const line = String(t.user.text).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || '（附件）';
+        return `<button type="button" class="cc-outline-item" data-goto-turn="${Md.escapeHtml(t.id)}"><span class="cc-outline-n">${i + 1}</span><span>${Md.escapeHtml(line)}</span></button>`;
+      }).join('')}`;
+      syncOutlineActive();
+    }
+
+    function turnEls() {
+      return Array.from(turnsEl.querySelectorAll(':scope > .cc-turn')).filter((el) => el.querySelector(':scope > .cc-user'));
+    }
+
+    function currentTurnIndex(els) {
+      const top = scrollEl.getBoundingClientRect().top + 72;
+      let idx = 0;
+      els.forEach((el, i) => { if (el.getBoundingClientRect().top <= top) idx = i; });
+      return idx;
+    }
+
+    function syncOutlineActive() {
+      if (outlineEl.hidden) return;
+      const els = turnEls();
+      const idx = currentTurnIndex(els);
+      const id = els[idx] && els[idx].dataset.turnId;
+      outlineEl.querySelectorAll('[data-goto-turn]').forEach((n) => n.classList.toggle('is-active', n.dataset.gotoTurn === id));
+    }
+
+    function gotoTurn(id) {
+      const el = turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(id)}"]`);
+      if (!el) return;
+      pinnedToBottom = false;
+      scrollEl.scrollTop += el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - 12;
+      syncOutlineActive();
+    }
+
+    function stepTurn(delta) {
+      const els = turnEls();
+      if (!els.length) return;
+      const cur = currentTurnIndex(els);
+      const atTop = els[cur] && Math.abs(els[cur].getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - 12) < 6;
+      const next = delta < 0 ? (atTop ? cur - 1 : cur) : cur + 1;
+      if (next < 0) return;
+      if (next >= els.length) {
+        scrollToBottom(true);
+        return;
+      }
+      gotoTurn(els[next].dataset.turnId);
+    }
+
+    outlineEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-goto-turn]');
+      if (b) gotoTurn(b.dataset.gotoTurn);
+    });
+    let outlineRaf = 0;
+    scrollEl.addEventListener('scroll', () => {
+      if (outlineRaf) return;
+      outlineRaf = requestAnimationFrame(() => {
+        outlineRaf = 0;
+        syncOutlineActive();
+      });
+    }, { passive: true });
+    document.addEventListener('keydown', (e) => {
+      if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      if (!currentTab || mountEl.offsetParent === null) return;
+      e.preventDefault();
+      stepTurn(e.key === 'ArrowUp' ? -1 : 1);
+    });
+
     function render(tabView, { full = false } = {}) {
       if (!tabView) return;
       const prevTab = currentTab;
@@ -1272,6 +1437,8 @@
         lastAskSig = '';
         lastAskCoreSig = '';
         openStatsTurnId = '';
+        lastEmptySig = '';
+        lastOutlineSig = null;
       }
 
       const evVer = Number(tabView.eventsVersion || 0);
@@ -1305,7 +1472,8 @@
 
       if (prevTab !== tabView || full || turnsUiSig !== lastTurnsUiSig) {
         lastTurnsUiSig = turnsUiSig;
-        launchBanner.hidden = Boolean(st.claudeRunning);
+        // an empty conversation shows the start button in its hero instead of the banner
+        launchBanner.hidden = Boolean(st.claudeRunning) || conv.turns.length === 0;
         if (hiddenTurns > 0) {
           windowBtn.hidden = false;
           windowBtn.textContent = `显示更早的 ${hiddenTurns} 轮对话（每次展开 ${Math.min(24, hiddenTurns)} 轮）`;
@@ -1320,6 +1488,7 @@
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
 
         renderTurns(visibleTurns, isWorking);
+        renderOutline(visibleTurns);
         if (revealRaf && lastTurn && lastTurn.id === revealTurnId) {
           applyCurrentRevealSlice(lastTurn);
         }
@@ -1333,6 +1502,8 @@
       }
 
       renderPendingUsers(st.pendingUsers);
+      if (conv.turns.length === 0) renderOutline([]);
+      renderEmptyHero(tabView, conv.turns.length === 0 && !(st.pendingUsers && st.pendingUsers.length) && !isWorking && !isAsking);
 
       const curTextSeq = Number(tabView.liveTextEventSeq || 0);
       const prevTextSeq = Number(tabView._revealedTextSeq || 0);
