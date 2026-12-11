@@ -60,7 +60,7 @@ TAKT-UI-CC 在你的 Mac 上有三个运行单元，每台服务器上只有很�
 - **原生**（桌面 App）：SwiftTerm 的 `LocalProcessTerminalView` 直接运行 `native-ssh-session.sh`，网页只负责告知绘制区域（`taktNative` 消息通道）。
 - **Web PTY**：浏览器 xterm.js 经 `WS /ws/term` 连接，服务端用 `node-pty` 启动同一脚本，每个标签保留 256 KB 回滚并支持多客户端。
 
-`native-ssh-session.sh <tab> <cwd> <host>` 以 `ControlMaster=no`、`ClearAllForwardings=yes` 运行 `ssh -tt`（终端从不共用或干扰隧道），然后在服务器的项目目录里创建/接入 tmux 会话 `takt_<tab>`。ssh 退出码 255（网络断开）自动重连；连续 4 次瞬间失败则停下等你按回车，而不是死循环。
+`native-ssh-session.sh <tab> <cwd> <host>` 以 `ControlMaster=no`、`ClearAllForwardings=yes` 运行 `ssh -tt`（终端从不共用或干扰隧道），然后在服务器的项目目录里创建/接入 tmux 会话 `takt_<tab>`。ssh 退出码 255（网络断开）自动重连；连续 4 次瞬间失败则停下等你按回车，而不是死循环。每次 ssh 退出，启动脚本都会关掉 tmux 留下的终端模式（鼠标上报、焦点事件、括号粘贴），并丢弃断线期间的输入，掉线后不再满屏 `ESC[<…M` 乱码；约 30 秒内发现断线（`ServerAliveInterval=10`、`ServerAliveCountMax=3`）。服务器的 `sshd_config` 里设 `ClientAliveInterval 30`，sshd 也会清理掉线的会话和挂在 tmux 上的旧客户端。
 
 ## 4. 文件区
 
