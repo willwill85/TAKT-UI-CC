@@ -92,7 +92,7 @@ Two interchangeable engines (switch in the top bar):
 - **Native** (desktop app): `LocalProcessTerminalView` (SwiftTerm) runs `native-ssh-session.sh` directly; the web page only reports the rectangle to draw into (`taktNative` message handler).
 - **Web PTY**: the browser's xterm.js talks to `WS /ws/term`; the server spawns the same script under `node-pty`, keeps a 256 KB scrollback per tab and multiplexes several clients.
 
-`native-ssh-session.sh <tab> <cwd> <host>` runs `ssh -tt` with `ControlMaster=no` and `ClearAllForwardings=yes` (terminals never share or disturb the tunnel), then on the server creates/attaches tmux session `takt_<tab>` in the project folder. SSH exit 255 (network drop) reconnects automatically; four consecutive instant failures stop and wait for Enter instead of looping.
+`native-ssh-session.sh <tab> <cwd> <host>` runs `ssh -tt` with `ControlMaster=no` and `ClearAllForwardings=yes` (terminals never share or disturb the tunnel), then on the server creates/attaches tmux session `takt_<tab>` in the project folder. SSH exit 255 (network drop) reconnects automatically; four consecutive instant failures stop and wait for Enter instead of looping. Whenever ssh exits, the launcher switches off the terminal modes tmux left on (mouse reporting, focus events, bracketed paste) and discards input typed during the outage, so a dropped link no longer fills the tab with `ESC[<…M` garbage; dead links are detected within ~30 s (`ServerAliveInterval=10`, `ServerAliveCountMax=3`). On the server, `ClientAliveInterval 30` in `sshd_config` lets sshd reap the dead session and its stale tmux client too.
 
 ## 4. File area
 

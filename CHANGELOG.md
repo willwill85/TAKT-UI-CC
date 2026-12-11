@@ -2,6 +2,9 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Terminal reconnect**
+- After a network drop the tab no longer fills with mouse-escape garbage (`ESC[<35;…M`): the SSH launcher resets the terminal modes tmux left on and discards input queued during the outage. Dead links are detected in ~30 s instead of 90 s.
+
 **Claude usage per account (UsageBar style)**
 - Each machine's usage is read with Claude Code's own `/usage`: TAKT starts Claude Code in a hidden tmux server on the node (`tmux -L takt-usage`, apart from every terminal tab), types `/usage`, reads "Current session / Current week" off the screen and `/exit`s. No API calls, no credentials; the account (email, plan) comes from Claude Code's ~/.claude.json and its usage cache only adds exact reset times when it matches what /usage showed. Runs every 15 min while TAKT is open (设置 → 用量: 10 / 15 / 30 / 60 min or off), one machine at a time, never twice within a minute; offline machines are skipped.
 - Status bar: one split ring per account (upper half 5-hour, lower half weekly remaining, amber ≤ 25 %, red ≤ 10 %); click for UsageBar-like cards with remaining %, reset countdowns, plan and machines (accounts shared by several machines are merged); machines without numbers (API-key / gateway logins) are listed in one line. The composer's context popover, the empty conversation and the home screen show the same numbers.

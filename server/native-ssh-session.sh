@@ -28,6 +28,26 @@ export COLORTERM="truecolor"
 
 REMOTE_SCRIPT="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; CWD='${TARGET_CWD_Q}'; if ! mkdir -p \"\$CWD\" 2>/dev/null || ! cd \"\$CWD\" 2>/dev/null; then if [ -d \"\$HOME/Documents/work\" ]; then CWD=\"\$HOME/Documents/work\"; else CWD=\"\$HOME/work\"; mkdir -p \"\$CWD\" 2>/dev/null || CWD=\"\$HOME\"; fi; cd \"\$CWD\" 2>/dev/null || cd \"\$HOME\"; fi; if command -v tmux >/dev/null 2>&1; then tmux has-session -t '${TMUX_SESS}' 2>/dev/null || tmux new-session -d -s '${TMUX_SESS}' -c \"\$CWD\" 'bash -l'; tmux set-option -t '${TMUX_SESS}' status off >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' mouse on >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' escape-time 10 >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' history-limit 50000 >/dev/null 2>&1; exec tmux attach-session -t '${TMUX_SESS}'; else exec bash -l; fi"
 
+# tmux runs with `mouse on`, so the local terminal has mouse reporting, focus events and
+# bracketed paste switched on. When the link drops, tmux never gets to switch them off:
+# every mouse move then injects sequences like ESC[<35;80;20M, which show up as garbage
+# while reconnecting and get typed into the remote session once it is back. Reset those
+# modes whenever ssh exits, and drop whatever input piled up during the outage.
+reset_term_modes() {
+  printf '\033[?1000l\033[?1001l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l'
+  printf '\033[?1004l\033[?2004l\033[?1l\033>\033[<u\033[>4;0m'
+  printf '\033[0m\033[r\033[?1049l\033[?25h'
+}
+
+flush_input() {
+  command -v perl >/dev/null 2>&1 && perl -MPOSIX -e 'tcflush(0, TCIFLUSH)' 2>/dev/null
+  return 0
+}
+
+# Don't echo keys typed while (re)connecting; ssh switches the tty to raw mode once the
+# session is up and restores this setting when it exits.
+stty -echo 2>/dev/null || true
+
 QUICK_FAILS=0
 while true; do
   STARTED_AT=$(date +%s)
@@ -35,12 +55,13 @@ while true; do
     -o ControlMaster=no \
     -o ControlPath=none \
     -o ClearAllForwardings=yes \
-    -o ServerAliveInterval=15 \
-    -o ServerAliveCountMax=6 \
+    -o ServerAliveInterval=10 \
+    -o ServerAliveCountMax=3 \
     -o TCPKeepAlive=yes \
     -o ConnectTimeout=8 \
     "$SSH_HOST" "$REMOTE_SCRIPT"
   EXIT_CODE=$?
+  reset_term_modes
 
   # Exit code 255 means the SSH transport failed or dropped. Reconnect automatically after a network blip,
   # but if it keeps failing right away (bad host name, key rejected, server down) stop and wait for the user.
@@ -48,12 +69,14 @@ while true; do
     if [ $(( $(date +%s) - STARTED_AT )) -lt 10 ]; then QUICK_FAILS=$((QUICK_FAILS + 1)); else QUICK_FAILS=0; fi
     if [ "$QUICK_FAILS" -ge 4 ]; then
       printf "\r\n\033[31m[TAKT] 连续 %s 次无法连接 %s。\033[0m\r\n检查：ssh %s 在普通终端能否登录？~/.ssh/config、密钥、网络/VPN。\r\n按回车重试，Ctrl-C 关闭。\r\n" "$QUICK_FAILS" "$SSH_HOST" "$SSH_HOST"
+      flush_input
       read -r _ || break   # stdin closed (no terminal attached): give up instead of looping forever
       QUICK_FAILS=0
       continue
     fi
     printf "\r\n\033[38;5;244m[TAKT] SSH 连接中断 (code 255)，正在自动重连并恢复会话 (%s)...\033[0m\r\n" "$TMUX_SESS"
     sleep 1.2
+    flush_input
     continue
   fi
   break
