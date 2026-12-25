@@ -143,7 +143,25 @@
       }
       case 'thinking.delta': {
         if (p.parentToolUseId) break;
+        if (p.display === 'updates') {
+          // progress notes Claude Code prints as ordinary "●" lines: shown like its other prose
+          closeActiveThinking(st);
+          appendText(st, 'narration', String(p.text || ''), ts, ev.id);
+          break;
+        }
         appendText(st, 'thinking', String(p.text || ''), ts, ev.id);
+        break;
+      }
+      case 'turn.start': {
+        closeActiveThinking(st);
+        pushItem(st, {
+          kind: 'turnstart',
+          id: ev.id || `ts-${i}`,
+          origin: String(p.origin || 'auto'),
+          label: String(p.label || ''),
+          detail: String(p.detail || ''),
+          ts,
+        });
         break;
       }
       case 'text.delta': {
@@ -324,6 +342,18 @@
         if (!ntext || /^\(no content\)$/i.test(ntext)) break;
         const prevItem = items[items.length - 1];
         if (prevItem && prevItem.kind === 'notice' && prevItem.text.trim() === ntext) break;
+        if (p.kind === 'interrupt') {
+          // tools of the interrupted run never get a result
+          for (let k = items.length - 1; k >= 0 && items[k].kind !== 'user' && items[k].kind !== 'turnstart'; k--) {
+            const it = items[k];
+            if (it.kind === 'tool' && it.status === 'running') {
+              it.status = 'error';
+              it.isError = true;
+              it.output = it.output || '已中断';
+              markDirty(st, it._idx);
+            }
+          }
+        }
         pushItem(st, {
           kind: 'notice',
           id: ev.id || `notice-${i}`,
@@ -527,7 +557,7 @@
     let notes = 0;
     for (const part of parts) {
       if (part.kind === 'work') steps += part.tools.length;
-      else if (part.kind === 'text' || part.kind === 'thinking') notes += 1;
+      else if (part.kind === 'thinking') notes += 1;
     }
     return { steps, notes };
   }
@@ -554,6 +584,13 @@
     let current = null;
     for (let i = from; i < items.length; i++) {
       const item = items[i];
+      if (item.kind === 'turnstart') {
+        current = newTurn(`turn-${item.id}`, null, item.ts);
+        current.origin = { origin: item.origin, label: item.label, detail: item.detail };
+        turns.push(current);
+        starts.push(i);
+        continue;
+      }
       if (item.kind === 'user') {
         current = newTurn(`turn-${item.id}`, {
           ...item,
@@ -592,7 +629,7 @@
     let closing = null;
     let bodyEnd = raw.length;
     const trailingNotices = [];
-    while (bodyEnd > 0 && raw[bodyEnd - 1].kind === 'notice') {
+    while (bodyEnd > 0 && (raw[bodyEnd - 1].kind === 'notice' || raw[bodyEnd - 1].kind === 'compact')) {
       trailingNotices.unshift(raw[bodyEnd - 1]);
       bodyEnd -= 1;
     }
@@ -660,6 +697,10 @@
       } else if (it.kind === 'compact' || it.kind === 'notice') {
         flushProc();
         segments.push(it);
+      } else if (it.kind === 'text' || it.kind === 'narration') {
+        // what Claude says between steps stays visible, as in the terminal; only tool runs fold
+        flushProc();
+        segments.push({ kind: 'prose', id: `${turn.id}:prose:${it.id}`, text: it.text, narration: it.kind === 'narration' });
       } else if (it.kind === 'tool') {
         if (!workBuf) {
           workBuf = { kind: 'work', id: `${turn.id}:work:${it.id}`, tools: [] };

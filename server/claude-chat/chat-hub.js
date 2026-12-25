@@ -6,6 +6,7 @@ const {
   startRemoteStreamWatcher,
 } = require('./remote-jsonl');
 const { parseJsonlRecordsToEvents } = require('./terminal-transcript');
+const { selectSnapshot, acceptIncrement, selectOlder } = require('./branch');
 const {
   classifyClaudeScreen,
   normalizeForStreamCompare,
@@ -26,6 +27,11 @@ const POLL_IDLE_MS = 20000;
 const PENDING_SNAPSHOT_SKEW_MS = 5 * 60 * 1000;
 const MAX_WATCHERS_PER_HOST = 3;
 const PENDING_IDLE_TTL_MS = 8000;
+
+// "!ls" typed in the chat is recorded as "! ls"
+function normPrompt(t) {
+  return String(t || '').trim().replace(/^!\s*/, '! ');
+}
 
 function createChatHub({
   getNodeById,
@@ -117,6 +123,8 @@ function createChatHub({
       tail: s.tail,
       activity: s.activity || '',
       liveStreamText: s.liveStreamText || '',
+      forkAhead: Boolean(s.forkAhead),
+      procName: (s.proc && s.proc.name) || '',
       permissionMode: s.screenMode || s.jsonlMode || '',
       model: s.model || '',
       effort: s.effort || '',
@@ -181,9 +189,10 @@ function createChatHub({
     const normCand = normalizeForStreamCompare(cand);
     if (!normCand) return '';
     let checked = 0;
-    for (let i = s.events.length - 1; i >= 0 && checked < 4; i--) {
+    for (let i = s.events.length - 1; i >= 0 && checked < 6; i--) {
       const ev = s.events[i];
-      if (!ev || ev.type !== 'text.delta' || !ev.payload || !ev.payload.text) continue;
+      // the screen shows text and progress notes ("● …"); either may already be in the transcript
+      if (!ev || (ev.type !== 'text.delta' && ev.type !== 'thinking.delta') || !ev.payload || !ev.payload.text) continue;
       checked += 1;
       const normPrev = normalizeForStreamCompare(ev.payload.text);
       if (!normPrev) continue;
@@ -213,7 +222,7 @@ function createChatHub({
         const u = emittedUsers[i];
         if (
           !used.has(i)
-          && (!p.normText || u.text.trim() === p.normText || (p.normAttName && u.text.includes(p.normAttName)))
+          && (!p.normText || normPrompt(u.text) === normPrompt(p.normText) || (p.normAttName && u.text.includes(p.normAttName)))
           && (!fromSnapshot || !u.ts || u.ts >= p.createdAt - PENDING_SNAPSHOT_SKEW_MS)
         ) {
           hitIdx = i;
@@ -256,6 +265,7 @@ function createChatHub({
 
     const prevStatus = s.status;
     s.stale = false;
+    if (r.proc !== undefined) s.proc = r.proc || null;
     s.lastError = '';
     s.loadedAt = Date.now();
     s.claudeRunning = Boolean(r.claudeRunning);
@@ -292,6 +302,9 @@ function createChatHub({
     });
 
     s.status = sc.status;
+    // Claude Code's own status file says it is working although the screen shows no spinner (it can be
+    // pushed off the bottom by the background-task panel)
+    if (s.status === 'idle' && s.proc && s.proc.status === 'busy' && s.claudeRunning) s.status = 'working';
     s.ask = sc.ask;
     s.tail = sc.tail;
     s.activity = sc.activity || '';
@@ -306,9 +319,13 @@ function createChatHub({
       s.jsonlPath = r.jsonlPath || '';
       s.startOffset = Number(r.chunkStart || 0);
       s.endOffset = Number(r.chunkEnd || 0);
-      s.hasOlder = Boolean(r.hasOlder);
       s.histSeq = 1;
-      const parsed = parseJsonlRecordsToEvents(r.records || [], {
+      const sel = selectSnapshot(r.records || [], r.proc || null);
+      s.branch = sel.state;
+      s.forkAhead = Number(r.aheadBytes || 0) > 0;
+      // the branch reached its first record: nothing older in this file belongs to it
+      s.hasOlder = Boolean(r.hasOlder) && !(sel.state.leaf && !sel.state.head);
+      const parsed = parseJsonlRecordsToEvents(sel.records, {
         startSeq: s.histSeq,
         idPrefix: 'hist',
       });
@@ -327,8 +344,12 @@ function createChatHub({
     } else {
       s.endOffset = Math.max(s.endOffset, Number(r.chunkEnd || s.endOffset));
       // Most watcher ticks only carry a new screen: nothing to parse then
-      const parsed = Array.isArray(r.records) && r.records.length
-        ? parseJsonlRecordsToEvents(r.records, {
+      const acc = Array.isArray(r.records) && r.records.length
+        ? (s.branch ? acceptIncrement(s.branch, r.records) : { records: r.records, rewind: false })
+        : { records: [], rewind: false };
+      if (acc.rewind) s.needsResync = true;
+      const parsed = acc.records.length
+        ? parseJsonlRecordsToEvents(acc.records, {
           startSeq: s.histSeq,
           idPrefix: 'hist',
           existingToolNames: s.histToolNames,
@@ -386,6 +407,20 @@ function createChatHub({
     if (s.status !== prevStatus || wasReset) {
       reconcileWatchers(s.sshHost);
     }
+    if (s.needsResync) {
+      s.needsResync = false;
+      resync(s);
+    }
+  }
+
+  // The user rewound the conversation: read it again so the abandoned turns go away
+  function resync(s) {
+    stopWatcher(s);
+    s.jsonlPath = '';
+    s.endOffset = 0;
+    pollSession(s, { incremental: false, force: true })
+      .catch(() => {})
+      .finally(() => { if (s.clients.size > 0) reconcileWatchers(s.sshHost); });
   }
 
   function wantsWatcher(s) {
@@ -413,6 +448,7 @@ function createChatHub({
       cwd: s.cwd,
       knownPath: s.jsonlPath || '',
       knownEnd: s.endOffset || 0,
+      knownRun: (s.branch && s.branch.runId) || '',
       claimedPaths,
       tmuxSess,
       sshOpts,
@@ -511,6 +547,7 @@ function createChatHub({
         cwd: s.cwd,
         knownPath: incremental ? s.jsonlPath : '',
         knownEnd: incremental ? s.endOffset : 0,
+        knownRun: (incremental && s.branch && s.branch.runId) || '',
         claimedPaths,
         tmuxSess,
         runCmd,
@@ -561,6 +598,10 @@ function createChatHub({
         histToolNames: new Map(),
         histSeenMsgIds: new Set(),
         histCarry: null,
+        branch: null,
+        proc: null,
+        forkAhead: false,
+        needsResync: false,
         status: 'idle',
         ask: null,
         tail: '',
@@ -644,14 +685,17 @@ function createChatHub({
             if (!added.length) throw new Error((r && r.error) || '加载更早记录失败');
             break;
           }
-          const parsed = parseJsonlRecordsToEvents(r.records || [], {
+          const older = s.branch ? selectOlder(s.branch, r.records || []) : { records: r.records || [], done: false };
+          const parsed = parseJsonlRecordsToEvents(older.records, {
             startSeq: 1,
             idPrefix: `older-${r.chunkStart}`,
             existingToolNames: new Map(s.histToolNames), // names of tools whose result sits in a newer page
           });
           s.startOffset = Math.min(s.startOffset, Number(r.chunkStart || 0));
-          s.hasOlder = Boolean(r.hasOlder && s.startOffset > 0);
+          // the branch shown starts here (older lines in the file belong to other conversations)
+          s.hasOlder = Boolean(r.hasOlder && s.startOffset > 0 && !older.done);
           if (parsed.events.length) added.unshift(...parsed.events);
+          if (older.done) break;
         }
         if (added.length) {
           s.events = added.concat(s.events);
