@@ -115,12 +115,14 @@ function createTmuxAliasStore(dir, { maxAgeDays = 30 } = {}) {
  *   @@ERR <why>
  * "elsewhere": a Claude with this conversation runs outside takt_* sessions (reported, never touched).
  */
-function buildGuardScript({ convId = '', self, cwd = '', launchCmd = '', waitSec = 0 } = {}) {
+function buildGuardScript({ convId = '', self, cwd = '', launchCmd = '', launchChoice = '', waitSec = 0 } = {}) {
   const q = P.shSingleQuote;
   const wait = Math.max(0, Math.min(15, Math.trunc(Number(waitSec) || 0)));
   return [
     `ID=${q(convId)}; SELF=${q(self)}; CWD=${q(cwd || '')}; CMD=${q(launchCmd || '')}; WAIT=${wait}`,
     `AWK=${q(P.DUP_AWK)}`,
+    // launchChoice: shell lines from tmux-bridge launchChoiceShell() that set $CMD to the one command to run
+    ...(launchChoice && launchCmd ? [launchChoice] : []),
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"',
     'command -v tmux >/dev/null 2>&1 || { echo "@@ERR no-tmux"; exit 0; }',
     `FOUND=$({ tmux list-panes -a -F 'P #{pane_pid} #{session_name}' 2>/dev/null; ps -eo pid=,ppid=,args= 2>/dev/null; } | awk -v id="$ID" -v self="$SELF" "$AWK")`,
@@ -144,7 +146,7 @@ function buildGuardScript({ convId = '', self, cwd = '', launchCmd = '', waitSec
     'if [ -z "$CMD" ]; then echo "@@FREE $ELSEWHERE"; exit 0; fi',
     'if [ -n "$CWD" ]; then mkdir -p "$CWD" 2>/dev/null; fi',
     `tmux has-session -t "=$SELF" 2>/dev/null || tmux new-session -d -s "$SELF" -c "${'$'}{CWD:-$HOME}" 'bash -l' 2>/dev/null`,
-    `if tmux send-keys -t "=$SELF:" -l -- "$CMD" 2>/dev/null && tmux send-keys -t "=$SELF:" Enter 2>/dev/null; then echo "@@LAUNCHED $SELF $ELSEWHERE"; else echo "@@ERR send-keys"; fi`,
+    `if tmux send-keys -t "=$SELF:" -l -- "$CMD" 2>/dev/null && tmux send-keys -t "=$SELF:" Enter 2>/dev/null; then printf '@@CMD %s\\n' "$CMD"; echo "@@LAUNCHED $SELF $ELSEWHERE"; else echo "@@ERR send-keys"; fi`,
   ].join('\n');
 }
 
@@ -161,10 +163,10 @@ function parseGuardOutput(text) {
   return { state, session: m[2], elsewhere: m[3] === 'elsewhere' };
 }
 
-async function runGuard({ runCmd, sshOpts = [], sshHost, convId, self, cwd, launchCmd, waitSec = 0, timeoutMs = 15000 }) {
+async function runGuard({ runCmd, sshOpts = [], sshHost, convId, self, cwd, launchCmd, launchChoice = '', waitSec = 0, timeoutMs = 15000 }) {
   if (!sshHost) return { state: 'error', error: 'no-ssh-host' };
   if (!TMUX_NAME_RE.test(String(self || ''))) return { state: 'error', error: 'bad-tmux-name' };
-  const script = buildGuardScript({ convId, self, cwd, launchCmd, waitSec });
+  const script = buildGuardScript({ convId, self, cwd, launchCmd, launchChoice, waitSec });
   let r;
   try {
     r = await runCmd('ssh', [...optsFor(sshOpts, sshHost), sshHost, `sh -c ${P.shSingleQuote(script)}`], timeoutMs + (Number(waitSec) || 0) * 1000);
@@ -172,6 +174,8 @@ async function runGuard({ runCmd, sshOpts = [], sshHost, convId, self, cwd, laun
     return { state: 'error', error: String((err && err.message) || err) };
   }
   const parsed = parseGuardOutput(r && r.stdout);
+  const ranLine = String((r && r.stdout) || '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('@@CMD '));
+  if (ranLine && parsed.state === 'launched') parsed.cmd = ranLine.slice(6);
   if (parsed.state === 'error' && parsed.error === 'no-result') {
     parsed.error = String((r && r.stderr) || '').trim().split('\n').pop() || `SSH 失败 (${r && r.exitCode})`;
   }

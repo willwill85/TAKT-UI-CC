@@ -578,12 +578,31 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
   return { ok: r.exitCode === 0 && !info.stuck, via: 'tmux', stuck: Boolean(info.stuck), waited: info.waited || 0 };
 }
 
+// Always ONE command. The old "claude -r X || claude --session-id X" showed up as two commands in the terminal, and
+// quitting Claude with Ctrl-C (non-zero exit) immediately started a second Claude through the ||.
 function buildClaudeLaunchCmd({ sessionId, resolvedSessionId, jsonlPath, resume = true }) {
   if (resolvedSessionId && jsonlPath) return `claude -r ${resolvedSessionId}`;
   const sid = String(sessionId || '').trim();
   if (!UUID_RE.test(sid)) return 'claude';
-  if (!resume) return `claude --session-id ${sid}`;
-  return `claude -r ${sid} || claude --session-id ${sid}`;
+  return resume ? `claude -r ${sid}` : `claude --session-id ${sid}`;
+}
+
+/** The conversation id whose transcript may or may not exist yet (a resumed tab that never sent a message), else '' */
+function uncertainResumeId({ sessionId, resolvedSessionId, jsonlPath, resume = true } = {}) {
+  if (resolvedSessionId && jsonlPath) return '';
+  const sid = String(sessionId || '').trim();
+  return resume && UUID_RE.test(sid) ? sid : '';
+}
+
+/**
+ * POSIX shell lines that set $CMD to one command: for an uncertain id, "claude -r <id>" when the transcript exists on
+ * the node, else "claude --session-id <id>" (find, not a glob: zsh aborts on an unmatched glob).
+ */
+function launchChoiceShell(opts = {}) {
+  const sid = uncertainResumeId(opts);
+  if (!sid) return `CMD=${shSingleQuote(buildClaudeLaunchCmd(opts))}`;
+  return `if find "$HOME/.claude/projects" -maxdepth 2 -name ${shSingleQuote(sid + '.jsonl')} 2>/dev/null | grep -q .; ` +
+    `then CMD=${shSingleQuote('claude -r ' + sid)}; else CMD=${shSingleQuote('claude --session-id ' + sid)}; fi`;
 }
 
 async function launchClaudeInTmux({
@@ -600,9 +619,16 @@ async function launchClaudeInTmux({
   sshOpts = [],
 }) {
   if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
-  const cmd = buildClaudeLaunchCmd({ sessionId, resolvedSessionId, jsonlPath, resume });
+  const launchOpts = { sessionId, resolvedSessionId, jsonlPath, resume };
+  let cmd = buildClaudeLaunchCmd(launchOpts);
   const localTab = activePtyTabs && tabId ? activePtyTabs.get(tabId) : null;
   if (localTab && !localTab.exited) {
+    // typed into the tab's own terminal: ask the node first whether the conversation has a transcript yet
+    if (uncertainResumeId(launchOpts)) {
+      const chk = await runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, `${launchChoiceShell(launchOpts)}; printf '%s\\n' "$CMD"`], 5000);
+      const picked = String((chk && chk.stdout) || '').trim().split('\n').pop();
+      if (chk && chk.exitCode === 0 && /^claude (-r|--session-id) [0-9a-f-]{36}$/i.test(picked)) cmd = picked;
+    }
     localTab.ptyProc.write(`${cmd}\r`);
     return { ok: true, cmd, via: 'pty' };
   }
@@ -610,8 +636,10 @@ async function launchClaudeInTmux({
   // Ensure tmux session exists before launching claude (e.g. if user opened Chat before Terminal)
   const qc = shSingleQuote(cwd || '/root/work');
   const qs = shSingleQuote(tmuxSess);
-  const ensureCmd = `mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- ${shSingleQuote(cmd)}; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter`;
+  const ensureCmd = `${launchChoiceShell(launchOpts)}; mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- "$CMD" && tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter && printf '%s\\n' "$CMD"`;
   const r = await runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, ensureCmd], 6000);
+  const ran = String(r.stdout || '').trim().split('\n').pop();
+  if (/^claude\b/.test(ran)) cmd = ran;
   return { ok: r.exitCode === 0, cmd, via: 'tmux', error: r.exitCode === 0 ? '' : (r.stderr || '').trim() };
 }
 
@@ -626,4 +654,6 @@ module.exports = {
   launchClaudeInTmux,
   buildClaudeLaunchCmd,
   shSingleQuote,
+  uncertainResumeId,
+  launchChoiceShell,
 };

@@ -16,7 +16,7 @@
 const path = require('node:path');
 const { createSessionReaper, IDLE_OPTIONS, decideClosures, TAKT_SESSION_RE } = require('./session-reaper');
 const { createTmuxAliasStore, runGuard } = require('./conversation-guard');
-const { buildClaudeLaunchCmd } = require('./claude-chat/tmux-bridge');
+const { buildClaudeLaunchCmd, launchChoiceShell, uncertainResumeId } = require('./claude-chat/tmux-bridge');
 const P = require('./remote-procs');
 
 const UI_TAB_TTL_MS = 3 * 60 * 1000;
@@ -228,9 +228,12 @@ function createSessionLife({
     if (!convId) return { handled: false, ok: false, error: '没有对话 id' };
     const self = tmuxOf(tabId);
     let launchCmd = '';
+    let launchChoice = '';
     let dormant = null;
     if (mode === 'launch') {
-      launchCmd = buildClaudeLaunchCmd({ sessionId, resolvedSessionId, jsonlPath, resume });
+      const launchOpts = { sessionId, resolvedSessionId, jsonlPath, resume };
+      launchCmd = buildClaudeLaunchCmd(launchOpts);
+      if (uncertainResumeId(launchOpts)) launchChoice = launchChoiceShell(launchOpts);
     } else {
       dormant = reaper.dormantRecord(node.id, convId);
       if (dormant) launchCmd = dormant.cwd ? `cd ${P.shSingleQuote(dormant.cwd)} 2>/dev/null; claude -r ${convId}` : `claude -r ${convId}`;
@@ -243,6 +246,7 @@ function createSessionLife({
       self,
       cwd: (dormant && dormant.cwd) || cwd || '',
       launchCmd,
+      launchChoice,
       waitSec: mode === 'open' ? 8 : 0,
     });
     const elsewhereNote = r.elsewhere ? '（注意：TAKT 之外也有一个 Claude 在运行这个对话）' : '';
@@ -255,6 +259,7 @@ function createSessionLife({
       case 'free':
         return { handled: true, ok: true, state: 'free', conversationId: convId, elsewhere: r.elsewhere, message: elsewhereNote };
       case 'launched':
+        if (r.cmd) launchCmd = r.cmd; // the command the node actually ran
         reaper.markReopened(node.id, convId);
         return {
           handled: true,

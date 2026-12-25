@@ -116,9 +116,9 @@ test('parseGuardOutput', () => {
 });
 
 test('buildGuardScript passes every value as a quoted shell word', () => {
-  const s = G.buildGuardScript({ convId: X, self: 'takt_B', cwd: "/root/it's here", launchCmd: `claude -r ${X} || claude --session-id ${X}` });
+  const s = G.buildGuardScript({ convId: X, self: 'takt_B', cwd: "/root/it's here", launchCmd: `claude -r ${X}; echo x` });
   assert.match(s, /CWD='\/root\/it'\\''s here'/);
-  assert.match(s, new RegExp(`CMD='claude -r ${X} \\|\\| claude --session-id ${X}'`));
+  assert.match(s, new RegExp(`CMD='claude -r ${X}; echo x'`));
   assert.match(s, /WAIT=0/);
   execFileSync('sh', ['-n', '-c', s]);
 });

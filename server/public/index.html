@@ -5181,15 +5181,16 @@
       }
 
       // Context bar under the tabs: location + status + the actions that make sense for the view
-      function claudeLaunchCommand(t, { forShell = false } = {}) {
+      // Always one command (no "a || b": that showed two commands and re-launched Claude after Ctrl-C).
+      // The server-side launch checks the node and picks -r or --session-id; this is only the fallback/label.
+      function claudeLaunchCommand(t) {
         const sid = String(t.sessionId || '');
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid);
         const known = t.chat && t.chat.resolvedSessionId && t.chat.jsonlPath ? t.chat.resolvedSessionId : '';
         if (known) return `claude -r ${known}`;
         if (!isUuid) return 'claude';
         // New tab: pin Claude's session id to the tab id so the sidebar and the conversation view match 1:1.
-        if (!t.resume) return `claude --session-id ${sid}`;
-        return forShell ? `claude -r ${sid} || claude --session-id ${sid}` : `claude -r ${sid}`;
+        return t.resume ? `claude -r ${sid}` : `claude --session-id ${sid}`;
       }
 
       function renderContextBar() {
@@ -7373,7 +7374,7 @@
       // launches in the same remote command; falls back to typing the command when the check can't run
       async function lifeLaunchClaude(t) {
         if (!t) return;
-        const typeIt = () => sendTextToActiveTerminal(`${claudeLaunchCommand(t, { forShell: true })}\r`);
+        const typeIt = () => sendTextToActiveTerminal(`${claudeLaunchCommand(t)}\r`);
         if (t.mode === 'shell' || !t.nodeId) { typeIt(); return; }
         let data = null;
         try {
