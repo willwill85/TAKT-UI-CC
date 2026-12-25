@@ -127,6 +127,7 @@
           id: p.uuid || p.clientId || ev.id || `u-${i}`,
           clientId: p.clientId || '',
           text: String(p.text || ''),
+          command: Boolean(p.command),
           attachments: Array.isArray(p.attachments) ? p.attachments : [],
           images: Array.isArray(p.images) ? p.images : [],
           ts,
@@ -262,6 +263,7 @@
           tool.isError = Boolean(p.isError);
           tool.status = tool.isError ? 'error' : 'done';
           tool.images = Array.isArray(p.images) ? p.images : [];
+          tool.fullOff = Number.isInteger(p.fullOff) ? p.fullOff : null;
           tool.finishedAt = ts || tool.finishedAt;
           touchTool(st, tool);
         }
@@ -620,8 +622,103 @@
     return { turns, starts };
   }
 
+  // ---- 简洁 (Claude Desktop-like) reading of a turn ----
+  // The final answer (text after the turn's last tool call) stays in full; everything before it — tool calls,
+  // narration, thinking — is one list of steps; notices nobody needs to read (system wake-ups, recaps, task
+  // notifications, informational lines) are left out, errors and interrupts become one-line marks.
+  const BRIEF_HIDDEN_NOTICES = new Set(['task', 'recap', 'info', 'fork']);
+  const SLASH_RE = /^\/[\w:.-]+(?:\s|$)/;
+
+  function briefTurn(turn, raw) {
+    let lastTool = -1;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      if (raw[i].kind === 'tool') { lastTool = i; break; }
+    }
+    const steps = [];
+    const cards = [];
+    const marks = [];
+    const answer = [];
+    const commandOut = [];
+    let tools = 0;
+    let failed = 0;
+    let running = null;
+    raw.forEach((it, i) => {
+      switch (it.kind) {
+        case 'tool':
+          if (isInteractiveCardTool(it)) {
+            cards.push({ kind: it.toolName === 'AskUserQuestion' ? 'question' : 'plan', id: `${turn.id}:${it.id}`, tool: it });
+          } else {
+            steps.push({ kind: 'tool', id: it.id, tool: it });
+            tools += 1;
+            if (it.isError) failed += 1;
+            if (it.status === 'running' || (it.approval && it.approval.status === 'pending')) running = it;
+          }
+          break;
+        case 'text':
+          if (i > lastTool) answer.push(it);
+          else steps.push({ kind: 'note', id: it.id, text: it.text });
+          break;
+        case 'narration':
+          steps.push({ kind: 'note', id: it.id, text: it.text, narration: true });
+          break;
+        case 'thinking':
+          steps.push({ kind: 'thinking', id: it.id, text: it.text, active: Boolean(it.active) });
+          break;
+        case 'compact':
+          marks.push(it);
+          break;
+        case 'notice': {
+          const k = it.noticeKind || 'info';
+          if (k === 'command' || k === 'command-error') commandOut.push(it);
+          else if (!BRIEF_HIDDEN_NOTICES.has(k)) marks.push(it); // interrupts, errors
+          break;
+        }
+        default:
+          break;
+      }
+    });
+    // a finished turn whose last words came before some housekeeping (a todo update, a commit): those words
+    // are still the answer
+    if (!answer.length && !running && turn.stats) {
+      let at = -1;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].kind === 'note' && !steps[i].narration && !steps[i].output) { at = i; break; }
+      }
+      if (at >= 0 && steps.length - at - 1 <= 4) {
+        const [note] = steps.splice(at, 1);
+        answer.push({ id: note.id, text: note.text });
+      }
+    }
+    for (const er of turn.errors || []) marks.push({ kind: 'notice', id: er.id, noticeKind: 'error', text: er.message || '执行失败', ts: er.ts });
+    const u = turn.user;
+    const isCommand = Boolean(u && (u.command || (SLASH_RE.test(u.text || '') && !/\n/.test(u.text || '')))
+      && tools === 0 && answer.length === 0);
+    let command = null;
+    if (isCommand) {
+      const out = commandOut.map((n) => String(n.text || '').trim()).filter(Boolean).join('\n');
+      command = { text: u.text, output: out, isError: commandOut.some((n) => n.noticeKind === 'command-error') };
+    } else {
+      // what a command printed outside a command turn ("! cmd" output without its input)
+      for (const n of commandOut) {
+        if (n.noticeKind === 'command-error') marks.push(n);
+        else steps.push({ kind: 'note', id: n.id, text: n.text, output: true });
+      }
+    }
+    return {
+      steps,
+      tools,
+      failed,
+      running,
+      cards,
+      marks,
+      command,
+      answer: answer.length ? { id: answer[0].id, text: answer.map((a) => a.text).join('\n\n') } : null,
+    };
+  }
+
   function segmentTurn(turn) {
     const raw = turn.rawItems;
+    turn.brief = briefTurn(turn, raw);
     for (const it of raw) {
       if (it.kind === 'tool') it._turnId = turn.id;
     }

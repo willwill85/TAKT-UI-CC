@@ -264,6 +264,19 @@
           return;
         }
 
+        if (msg.type === 'tool.full') {
+          if (tv.fullPending) tv.fullPending.delete(msg.toolUseId);
+          if (msg.ok) {
+            if (!tv.fullOutputs) tv.fullOutputs = new Map();
+            tv.fullOutputs.set(msg.toolUseId, String(msg.output || ''));
+          } else if (callbacks.showToast) {
+            callbacks.showToast(msg.error || '加载完整输出失败');
+          }
+          tv.fullOutputsVer = (tv.fullOutputsVer || 0) + 1;
+          if (activeView() === tv) scheduleRender(false);
+          return;
+        }
+
         if (msg.type === 'toast' && msg.message && callbacks.showToast) {
           callbacks.showToast(msg.message);
         }
@@ -360,6 +373,10 @@
           onLoadOlder: () => {
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'load_older' });
+          },
+          onLoadFullOutput: ({ toolUseId, off }) => {
+            const tv = activeView();
+            if (tv && !sendWs(tv, { type: 'tool_full', toolUseId, off }) && tv.fullPending) tv.fullPending.delete(toolUseId);
           },
           onInterrupt: () => {
             const tv = activeView();
@@ -526,6 +543,24 @@
       scheduleRender(false);
     }
 
+    // 简洁 (default: the answer, the work folded into one row) or 详细 (every step and note): one setting for all tabs
+    const VIEW_KEY = 'takt.chat.view';
+    function getViewMode() {
+      try {
+        return localStorage.getItem(VIEW_KEY) === 'full' ? 'full' : 'brief';
+      } catch {
+        return 'brief';
+      }
+    }
+
+    function setViewMode(mode) {
+      try {
+        localStorage.setItem(VIEW_KEY, mode === 'full' ? 'full' : 'brief');
+      } catch {}
+      scheduleRender(true);
+      return getViewMode();
+    }
+
     function isExpandAll() {
       const tv = activeView();
       return Boolean(tv && tv.globalExpand);
@@ -546,6 +581,8 @@
       toggleFind,
       toggleExpandAll,
       isExpandAll,
+      getViewMode,
+      setViewMode,
       rerender,
       hasActiveFocus,
     };
