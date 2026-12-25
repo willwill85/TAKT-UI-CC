@@ -38,7 +38,9 @@ const MODES = ['auto', 'direct', 'tailscale'];
 const ROUTE_LABELS = { direct: '直连', tailscale: 'Tailscale' };
 
 const DEFAULTS = {
-  probeIntervalMs: 30000,
+  probeIntervalMs: 60000,
+  // after a failed probe, look again sooner so a dying route is left quickly
+  fastProbeMs: 15000,
   probeTimeoutMs: 4000,
   startDelayMs: 1500,
   maxSamples: 20,
@@ -402,6 +404,16 @@ function muxControlPath({ socketDir, nodeId = '', route = '', target = '' } = {}
 function controlPathOption(cp) {
   const v = String(cp).replace(/%/g, '%%');
   return 'ControlPath=' + (/\s/.test(v) ? '"' + v + '"' : v);
+}
+
+/** argv with the shared-master options replaced by a standalone connection */
+function withoutMux(argv) {
+  const out = ['-o', 'ControlMaster=no', '-o', 'ControlPath=none'];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '-o' && /^(ControlMaster|ControlPath|ControlPersist)=/i.test(String(argv[i + 1] || ''))) { i++; continue; }
+    out.push(argv[i]);
+  }
+  return out;
 }
 
 function muxArgs(cp) {
@@ -795,6 +807,17 @@ function createRouteSelector(opts = {}) {
     if (bucket.list.length > o.maxSamples) bucket.list.splice(0, bucket.list.length - o.maxSamples);
   }
 
+  /** true when the latest probe of any candidate of any node failed */
+  function anyRecentFailure() {
+    for (const st of states.values()) {
+      for (const b of Object.values(st.samples || {})) {
+        const last = b && b.list && b.list[b.list.length - 1];
+        if (last && !last.ok) return true;
+      }
+    }
+    return false;
+  }
+
   function statsOf(st) {
     const out = {};
     const cands = (st && st.ctx && st.ctx.candidates) || {};
@@ -1010,9 +1033,13 @@ function createRouteSelector(opts = {}) {
     const cp = ownControlPath(argv);
     if (cp && muxResets.has(cp)) await muxResets.get(cp);
     const t0 = now();
-    const r = await rawRun('ssh', argv, timeoutMs);
+    let r = await rawRun('ssh', argv, timeoutMs);
     if (cp) {
       try { noteMuxResult(argv, r, now() - t0 >= Number(timeoutMs || 0) - 50); } catch {}
+      // the shared master refused a new session (sshd MaxSessions): run this call on its own connection
+      if (r && r.exitCode === 255 && /administratively prohibited|open failed/i.test(String(r.stderr || ''))) {
+        r = await rawRun('ssh', withoutMux(argv), timeoutMs);
+      }
     }
     return r;
   }
@@ -1159,15 +1186,23 @@ function createRouteSelector(opts = {}) {
   function start() {
     if (timer) return api;
     activeSelector = api;
+    // self-scheduling loop: normal pace, faster right after a failed probe
+    const schedule = (delay) => {
+      timer = setTimeout(async () => {
+        await refresh();
+        if (timer !== null) schedule(anyRecentFailure() ? o.fastProbeMs : o.probeIntervalMs);
+      }, delay);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    };
     startTimer = setTimeout(() => { refresh(); }, o.startDelayMs);
-    timer = setInterval(() => { refresh(); }, o.probeIntervalMs);
-    for (const t of [startTimer, timer]) if (t && typeof t.unref === 'function') t.unref();
+    if (startTimer && typeof startTimer.unref === 'function') startTimer.unref();
+    schedule(o.probeIntervalMs);
     return api;
   }
 
   function stop() {
     clearTimeout(startTimer);
-    clearInterval(timer);
+    clearTimeout(timer);
     startTimer = null;
     timer = null;
     if (activeSelector === api) activeSelector = null;
