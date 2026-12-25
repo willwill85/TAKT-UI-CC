@@ -10,6 +10,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     var window: NSWindow!
     var rootView: FlippedContainerView!
     var webView: WKWebView!
+    var rectGeneration = 0
     var nativeTerminalContainer: NSView!
     var nativeTabs: [String: LocalProcessTerminalView] = [:]
     var activeTabId: String?
@@ -93,6 +94,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         startBackgroundServicesAsync()
     }
 
+    /// The view as a PNG data URL (nil when it is too small). cacheDisplay draws what the views draw
+    /// themselves (the terminal text) but not the colours their layers paint, so those go underneath first.
+    func snapshotDataURL(_ view: NSView) -> String? {
+        guard view.bounds.width > 20, view.bounds.height > 20,
+              let content = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: content)
+        guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: content.pixelsWide, pixelsHigh: content.pixelsHigh,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        // points, like the view: set before the context is made from it
+        out.size = view.bounds.size
+        guard let ctx = NSGraphicsContext(bitmapImageRep: out) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        if let bg = view.layer?.backgroundColor, let c = NSColor(cgColor: bg) { c.setFill(); view.bounds.fill() }
+        for sub in view.subviews where !sub.isHidden {
+            if let tv = sub as? TerminalView { tv.nativeBackgroundColor.setFill(); sub.frame.fill() }
+        }
+        content.draw(in: view.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = out.representation(using: .png, properties: [:]) else { return nil }
+        return "data:image/png;base64," + data.base64EncodedString()
+    }
+
     // MARK: - WKScriptMessageHandler (JS <-> Native AppKit SwiftTerm Bridge)
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "taktNative",
@@ -109,6 +134,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let h = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 0)
             let visible = (body["visible"] as? Bool) ?? false
 
+            rectGeneration += 1
             if visible && engineMode == "native" && w > 20 && h > 20 {
                 let targetFrame = NSRect(x: x, y: y, width: w, height: h)
                 if nativeTerminalContainer.frame != targetFrame {
@@ -118,6 +144,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                     tv.frame = NSRect(x: 8, y: 6, width: max(20, w - 16), height: max(20, h - 12))
                 }
                 nativeTerminalContainer.isHidden = false
+            } else if (body["freeze"] as? Bool) == true && !nativeTerminalContainer.isHidden,
+                      let shot = snapshotDataURL(nativeTerminalContainer) {
+                // A menu or dialog is about to cover the terminal: the page shows this picture in its place,
+                // then the live view steps aside (unless something newer already moved it)
+                let gen = rectGeneration
+                webView.evaluateJavaScript("window.__taktNativeSnapshot && window.__taktNativeSnapshot('\(shot)')") { [weak self] _, _ in
+                    guard let self = self, self.rectGeneration == gen else { return }
+                    self.nativeTerminalContainer.isHidden = true
+                }
             } else {
                 nativeTerminalContainer.isHidden = true
             }

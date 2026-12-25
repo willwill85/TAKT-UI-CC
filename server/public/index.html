@@ -1598,6 +1598,17 @@
       padding: 8px 10px;
       display: none;
     }
+    /* macOS app: a picture of the native terminal stands in for it while a menu or dialog covers it */
+    .native-term-shot {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 4;
+      pointer-events: none;
+      user-select: none;
+    }
+    .native-term-shot[hidden] { display: none; }
 
     .term-instance-wrap.active {
       display: block;
@@ -3109,6 +3120,7 @@
         </div>
 
         <div class="terminal-stage" id="terminalStage">
+          <img class="native-term-shot" id="nativeTermShot" alt="" hidden>
           <div class="term-drop-overlay" id="termDropOverlay">
             <svg class="icon icon-lg" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <span>松开即可把路径插入当前会话</span>
@@ -3923,24 +3935,43 @@
         return r.right > rect.left && r.left < rect.right && r.bottom > rect.top && r.top < rect.bottom;
       }
 
+      // The macOS app answers a freeze with a picture of the terminal, shown in its place until the cover goes
+      let nativeShotWanted = false;
+      window.__taktNativeSnapshot = (url) => {
+        const img = document.getElementById('nativeTermShot');
+        if (!img || !nativeShotWanted || typeof url !== 'string' || !url.startsWith('data:image/')) return;
+        img.src = url;
+        img.hidden = false;
+      };
+      function clearNativeShot() {
+        const img = document.getElementById('nativeTermShot');
+        if (img && !img.hidden) {
+          img.hidden = true;
+          img.removeAttribute('src');
+        }
+      }
+
       function syncNativeTerminalGeometry() {
         if (!hasNativeHost) return;
         const stage = document.getElementById('terminalStage');
         const rect = stage.getBoundingClientRect();
         const activeTab = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
         const inDocktermChat = Boolean(activeTab && activeTab.viewMode === 'chat');
-        // The native terminal is an AppKit view above the page: HTML can never be drawn over it, so it
-        // steps aside while any dialog (settings included) or a popover menu over the terminal is open.
-        const isVisible = (
+        const onStage = (
           terminalEngine === 'native' &&
           activeTab !== null &&
           !inDocktermChat &&
-          !document.querySelector('dialog[open]') &&
-          !popoverOverStage(rect) &&
-          !isDraggingFile &&
           rect.width > 20 &&
           rect.height > 20
         );
+        // The native terminal is an AppKit view above the page: HTML can never be drawn over it, so it
+        // steps aside while any dialog (settings included) or a popover menu over the terminal is open.
+        // It used to just vanish (the conversation disappeared while the usage or ⌄ menu was open); now the
+        // app first hands the page a picture of it, which stays under the menu (freeze).
+        const covered = Boolean(document.querySelector('dialog[open]')) || popoverOverStage(rect);
+        const isVisible = onStage && !covered && !isDraggingFile;
+        nativeShotWanted = onStage && covered;
+        if (!nativeShotWanted) clearNativeShot();
         postNativeMessage({
           action: 'updateRect',
           x: Math.round(rect.left),
@@ -3948,6 +3979,7 @@
           width: Math.round(rect.width),
           height: Math.round(rect.height),
           visible: isVisible,
+          freeze: nativeShotWanted,
         });
       }
 
