@@ -657,6 +657,9 @@ function createSessionReaper({
     if (!decision || !decision.closures.length) return;
     // right after a TAKT restart the open tabs have not reconnected yet: look, but don't close
     if (Date.now() - startedAt < warmupMs) return;
+    // TAKT_SESSION_REAPER=0: never close on its own (a second TAKT instance on the same nodes cannot see the
+    // first one's tabs). The 会话管理 dialog and manual "close" keep working.
+    if (process.env.TAKT_SESSION_REAPER === '0') return;
     const byName = new Map(st.snapshot.sessions.map((s) => [s.name, s]));
     const items = decision.closures.map((c) => ({ session: byName.get(c.name), reason: c.reason })).filter((x) => x.session);
     st.lastAutoRunAt = Date.now();
