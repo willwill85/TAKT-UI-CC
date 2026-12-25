@@ -27,6 +27,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const cfg = require('../config');
+// Current SSH route of each node (direct / Tailscale), chosen by the workbench server and read from $TAKT_HOME/run/routes.json
+const { sshArgsFor } = require('../server/route-selector');
 
 const MAC_WORK_DIR = cfg.DEFAULT_WORK_DIR;
 const NODES_CONFIG_PATH = cfg.NODES_FILE;
@@ -1636,7 +1638,7 @@ if (process.argv.includes('--stdio')) {
         remoteCmd = 'DISPLAY=:1 nohup /usr/local/bin/chromium https://www.google.com >/dev/null 2>&1 </dev/null & printf "status\\n1440x900\\ntakt-ui\\n" | /usr/local/bin/instabox-desktop';
       }
 
-      const sshOut = await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=4', node.sshHost, remoteCmd], { timeoutMs: 6000 });
+      const sshOut = await runCommand('ssh', ['-S', sock, ...sshArgsFor(node), '-o', 'ConnectTimeout=4', node.sshHost, remoteCmd], { timeoutMs: 6000 });
       const controller = (sshOut.stdout || '').includes('controller human') ? 'user' : 'agent';
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
@@ -1868,6 +1870,8 @@ const systemStatusState = {
 let prevSyncthingSample = null;
 let watchdogRunning = false;
 const lastNodeHealAt = new Map();
+// node id -> JSON of the route args its MCP tunnel was built with (a route switch rebuilds the tunnel once)
+const nodeTunnelRoute = new Map();
 
 function getSyncthingApiKey() {
   try {
@@ -2104,7 +2108,7 @@ function nodeTunnelSock(node) {
 async function probeNode(node, timeoutMs = 9500) {
   const sock = nodeTunnelSock(node);
   const t0 = Date.now();
-  const res = await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none', node.sshHost, REMOTE_PROBE_CMD], { timeoutMs });
+  const res = await runCommand('ssh', ['-S', sock, ...sshArgsFor(node), '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none', node.sshHost, REMOTE_PROBE_CMD], { timeoutMs });
   const rtt = Date.now() - t0;
   let data = null;
   if (res.exitCode === 0 && res.stdout) {
@@ -2123,10 +2127,12 @@ async function healNodeTunnel(node, refreshRemoteClaudeConfig = false) {
   }
   const job = (async () => {
     const sock = nodeTunnelSock(node);
+    const routeArgs = sshArgsFor(node);
+    nodeTunnelRoute.set(node.id, JSON.stringify(routeArgs));
     // Old versions kept the first node's tunnel on a shared socket name; nothing creates it any more, so a
     // leftover master is closed whenever one is found (it could still hold the remote MCP/EDA ports).
     const legacySock = path.join(SSH_SOCKET_DIR, 'takt-mcp-tunnel.sock');
-    await runCommand('ssh', ['-S', sock, '-O', 'exit', node.sshHost], { timeoutMs: 2000 });
+    await runCommand('ssh', ['-S', sock, '-O', 'exit', ...routeArgs, node.sshHost], { timeoutMs: 2000 });
     if (fs.existsSync(legacySock)) {
       await runCommand('ssh', ['-S', legacySock, '-O', 'exit', node.sshHost], { timeoutMs: 1500 });
       try { fs.unlinkSync(legacySock); } catch {}
@@ -2182,6 +2188,7 @@ if os.path.exists(auth_cache):
 
     await runCommand('ssh', [
       '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none',
+      ...routeArgs,
       node.sshHost,
       `SUDO=""; if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi; $SUDO ss -tlnp '( sport = :${PORT} or sport = :${EDA_PORT} )' 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | xargs -r $SUDO kill -9 2>/dev/null || true; $SUDO fuser -k -9 ${PORT}/tcp ${EDA_PORT}/tcp >/dev/null 2>&1 || true`,
     ], { timeoutMs: 9000 });
@@ -2199,12 +2206,13 @@ if os.path.exists(auth_cache):
       ...(node.syncthingTunnelPort ? ['-L', `127.0.0.1:${node.syncthingTunnelPort}:127.0.0.1:22000`] : []),
       ...(node.desktopWebPort ? ['-L', `127.0.0.1:${node.desktopWebPort}:127.0.0.1:6080`] : []),
       ...(node.desktopVncPort ? ['-L', `127.0.0.1:${node.desktopVncPort}:127.0.0.1:5901`] : []),
+      ...routeArgs,
       node.sshHost,
     ], { timeoutMs: 10000 });
 
     if (remoteRefreshPy) {
       const b64 = Buffer.from(remoteRefreshPy, 'utf8').toString('base64');
-      await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=8', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 8000 });
+      await runCommand('ssh', ['-S', sock, ...routeArgs, '-o', 'ConnectTimeout=8', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 8000 });
     }
   })().finally(() => {
     nodeHealInFlight.delete(node.id);
@@ -2237,9 +2245,14 @@ async function runSystemWatchdogCycle(forceHeal = false) {
       const fails = nodeConsecFails.get(node.id) || 0;
       const hasSock = fs.existsSync(nodeTunnelSock(node));
       const sinceHeal = Date.now() - (lastNodeHealAt.get(node.id) || 0);
+      // the workbench switched this node's SSH route: move the tunnel over once (same throttle as a failure)
+      const routeKey = JSON.stringify(sshArgsFor(node));
+      if (!nodeTunnelRoute.has(node.id)) nodeTunnelRoute.set(node.id, routeKey);
+      const routeChanged = nodeTunnelRoute.get(node.id) !== routeKey;
       const shouldHeal = forceHeal
         || (!hasSock && needHeal && sinceHeal > 15000)
-        || (fails >= 2 && sinceHeal > 30000);
+        || (fails >= 2 && sinceHeal > 30000)
+        || (routeChanged && sinceHeal > 30000);
       if (shouldHeal) {
         systemStatusState.healing = true;
         lastNodeHealAt.set(node.id, Date.now());

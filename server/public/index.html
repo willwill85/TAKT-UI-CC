@@ -2082,6 +2082,31 @@
     .st-preview { border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-app); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     .st-preview p { margin: 0; font-size: var(--t-body); color: var(--text-primary); line-height: 1.55; }
     .st-preview code { font-family: var(--font-mono); font-size: var(--t-ui); background: var(--bg-active); padding: 1px 5px; border-radius: 4px; }
+
+    /* ==== SSH route selection (server/route-selector.js): node dialog section ==== */
+    .route-sec { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border-hairline); padding-top: 8px; }
+    .route-sec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--t-meta); color: var(--text-muted); }
+    .route-sec-head b { font-size: var(--t-ui); font-weight: 600; color: var(--text-primary); }
+    .route-sec-head .route-cur { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+    .route-seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; }
+    .route-seg button { height: 22px; padding: 0 9px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--t-meta); cursor: pointer; }
+    .route-seg button + button { border-left: 1px solid var(--border-hairline); }
+    .route-seg button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+    .route-seg button[aria-pressed="true"] { background: var(--bg-active-strong); color: var(--text-primary); }
+    .route-seg button:disabled { color: var(--text-faint); cursor: default; }
+    .route-table { width: 100%; border-collapse: collapse; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
+    .route-table th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 2px 8px 2px 0; }
+    .route-table td { color: var(--text-secondary); padding: 2px 8px 2px 0; white-space: nowrap; }
+    .route-table td.route-addr { font-family: var(--font-mono); max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+    .route-table tr.cur td { color: var(--text-primary); }
+    .route-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: var(--text-faint); }
+    .route-dot.ok { background: var(--status-online); }
+    .route-dot.warn { background: var(--warning); }
+    .route-dot.err { background: var(--danger); }
+    .route-note { font-size: var(--t-meta); color: var(--text-muted); line-height: 1.45; }
+    .route-note.err { color: var(--danger); }
+    .route-switches { display: flex; flex-direction: column; gap: 1px; font-size: var(--t-micro); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    /* ==== end SSH route selection ==== */
   </style>
 <script>
 /* TAKT appearance module: theme / accent / font / layout settings, persisted in localStorage. */
@@ -2657,6 +2682,9 @@
           </div>
         </div>
 
+        <!-- SSH route selection (server/route-selector.js); filled by window.taktRoutes -->
+        <div class="route-sec" id="nodeRouteSection" hidden></div>
+
         <label style="display:flex; align-items:center; gap:6px; font-size: var(--t-ui); color:var(--text-secondary); cursor:pointer;">
           <input type="checkbox" id="nodeInputEnabled" checked />
           <span>启用此 Linux 节点的 SSH 扫描与 Mac MCP 逆向隧道 (:18765 / :49620)</span>
@@ -2716,6 +2744,172 @@
   </dialog>
 
   <div class="toast-msg" id="toastMsg"></div>
+
+  <!-- ==== SSH route selection (server/route-selector.js): window.taktRoutes ====
+       Route labels for node tooltips ("直连 · 38ms", "Tailscale · 52ms · 中继") from /api/status, and the
+       自动 / 直连 / Tailscale section of the node dialog (GET/POST /api/routes). -->
+  <script>
+    (() => {
+      const MODE_TEXT = { auto: '自动', direct: '直连', tailscale: 'Tailscale' };
+      let compact = {}; // nodeId -> { route, label, p50, relayed, mode }
+      let detail = null; // last GET /api/routes
+      let editorNodeId = '';
+      let pollTimer = null;
+      let busy = false;
+      let note = '';
+
+      const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      const ms = (v) => (v == null ? '--' : v + 'ms');
+      const hhmm = (t) => {
+        const d = new Date(t);
+        return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
+      };
+
+      function update(map) {
+        if (map && typeof map === 'object') compact = map;
+      }
+      function label(nodeId) {
+        const r = compact[nodeId];
+        return (r && r.label) || '';
+      }
+      // "" or sep + label, for appending to an existing tooltip / status text
+      function hint(nodeId, sep) {
+        const l = label(nodeId);
+        return l ? (sep == null ? ' · ' : sep) + l : '';
+      }
+
+      async function load(probe) {
+        const res = await fetch('/api/routes' + (probe ? '?probe=1' : ''), { cache: 'no-store' });
+        const data = await res.json();
+        if (data && data.ok) absorb(data);
+        return data;
+      }
+      function absorb(data) {
+        detail = data;
+        for (const n of data.nodes || []) {
+          if (!n.route) { delete compact[n.nodeId]; continue; }
+          const c = (n.candidates || []).find((x) => x.route === n.route);
+          compact[n.nodeId] = { route: n.route, label: n.label, p50: c ? c.p50 : null, relayed: Boolean(c && c.tailscale && c.tailscale.relayed), mode: n.mode };
+        }
+      }
+
+      function section() {
+        return document.getElementById('nodeRouteSection');
+      }
+
+      function render() {
+        const el = section();
+        if (!el || !editorNodeId) return;
+        const n = detail && (detail.nodes || []).find((x) => x.nodeId === editorNodeId);
+        if (!n) {
+          el.innerHTML = '<div class="route-note">保存节点后可以选择 SSH 线路。</div>';
+          return;
+        }
+        if (!n.enabled) {
+          el.innerHTML = '<div class="route-sec-head"><b>SSH 线路</b></div><div class="route-note">节点启用并绑定 SSH Host 后自动测速、选择线路。</div>';
+          return;
+        }
+        const has = new Set((n.candidates || []).map((c) => c.route));
+        const seg = ['auto', 'direct', 'tailscale'].map((m) => {
+          const disabled = m !== 'auto' && !has.has(m);
+          return '<button type="button" data-route-mode="' + m + '" aria-pressed="' + (n.mode === m) + '"' + (disabled || busy ? ' disabled' : '') +
+            (disabled ? ' title="没有这条线路"' : '') + '>' + MODE_TEXT[m] + '</button>';
+        }).join('');
+        const rows = (n.candidates || []).map((c) => {
+          const lossPct = Math.round((c.loss || 0) * 100);
+          const dot = !c.samples ? '' : c.consecFails >= 2 ? 'err' : (lossPct > 0 || !c.lastOk) ? 'warn' : 'ok';
+          const flags = [];
+          if (c.current) flags.push('当前');
+          if (c.tailscale && c.tailscale.relayed) flags.push('中继 ' + esc(c.tailscale.relay));
+          if (c.tailscale && !c.tailscale.online) flags.push('节点离线');
+          if (!c.lastOk && c.lastError) flags.push(esc(c.lastError));
+          const title = '来源: ' + c.source + (c.lastError ? '\n最近错误: ' + c.lastError + (c.lastErrorAt ? ' (' + hhmm(c.lastErrorAt) + ')' : '') : '') +
+            (c.score != null ? '\n评分 ' + c.score + '（越低越稳）' : '');
+          return '<tr class="' + (c.current ? 'cur' : '') + '" title="' + esc(title) + '">' +
+            '<td><span class="route-dot ' + dot + '"></span>' + esc(c.label) + '</td>' +
+            '<td class="route-addr">' + esc(c.host) + (c.port !== 22 ? ':' + c.port : '') + '</td>' +
+            '<td>' + ms(c.p50) + '</td><td>' + ms(c.p90) + '</td>' +
+            '<td>' + (c.samples ? lossPct + '%' : '--') + '</td><td>' + c.samples + '</td>' +
+            '<td>' + flags.join(' · ') + '</td></tr>';
+        }).join('');
+        const sw = (n.switches || []).slice(0, 4).map((s) =>
+          '<div>' + hhmm(s.at) + '  ' + esc(MODE_TEXT[s.from] || s.from) + ' → ' + esc(MODE_TEXT[s.to] || s.to) + (s.reason ? '（' + esc(s.reason) + '）' : '') + '</div>').join('');
+        const notes = [];
+        if (n.mode === 'auto') notes.push('自动：丢包优先，其次抖动、延迟；另一条线路样本 ≥ 5 且评分低于当前 70% 才切换，当前线路连续 2 次探测失败时立即切换。');
+        if (n.viaProxy && n.mode === 'auto') notes.push('这个主机在 ~/.ssh/config 里经由 ProxyJump/ProxyCommand 连接，自动模式不切换。');
+        if (has.size < 2) notes.push(detail.tailscale && !detail.tailscale.available
+          ? '只有一条线路（本机没有找到 tailscale 命令）。'
+          : '只有一条线路：Tailscale 里没有匹配的设备。可在 nodes.json 用 routes 指定。');
+        notes.push('已打开的终端不中断，下次重连时走新线路。');
+        el.innerHTML =
+          '<div class="route-sec-head"><b>SSH 线路</b><span class="route-cur">' + esc(n.label || '测速中…') + '</span>' +
+          '<span style="flex:1"></span><div class="route-seg">' + seg + '</div>' +
+          '<button type="button" class="btn" data-route-probe style="height:22px; font-size: var(--t-meta);"' + (busy ? ' disabled' : '') + '>测速</button></div>' +
+          (rows ? '<table class="route-table"><thead><tr><th>线路</th><th>地址</th><th>p50</th><th>p90</th><th>丢包</th><th>样本</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>' : '') +
+          (n.error ? '<div class="route-note err">' + esc(n.error) + '</div>' : '') +
+          (note ? '<div class="route-note err">' + esc(note) + '</div>' : '') +
+          (sw ? '<div class="route-switches">' + sw + '</div>' : '') +
+          '<div class="route-note">' + esc(notes.join(' ')) + '</div>';
+      }
+
+      async function act(body) {
+        busy = true;
+        note = '';
+        render();
+        try {
+          const res = await fetch('/api/routes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: editorNodeId, ...body }) });
+          const data = await res.json();
+          if (data && data.ok) absorb(data);
+          else note = (data && data.error) || '操作失败';
+        } catch (err) {
+          note = err.message;
+        } finally {
+          busy = false;
+          render();
+        }
+      }
+
+      function stopPoll() {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      function startPoll() {
+        stopPoll();
+        pollTimer = setInterval(() => {
+          const el = section();
+          const dlg = document.getElementById('nodeManagerDialog');
+          if (!el || el.hidden || !dlg || !dlg.open || !editorNodeId) { stopPoll(); return; }
+          if (!busy) load(false).then(render).catch(() => {});
+        }, 10000);
+      }
+
+      // Called by the node dialog whenever it shows a node ('' = no saved node)
+      function renderEditor(nodeId) {
+        const el = section();
+        if (!el) return;
+        editorNodeId = nodeId || '';
+        note = '';
+        if (!editorNodeId) { el.hidden = true; el.innerHTML = ''; stopPoll(); return; }
+        el.hidden = false;
+        if (!detail) el.innerHTML = '<div class="route-note">正在读取 SSH 线路…</div>';
+        render();
+        load(false).then(render).catch((err) => { note = err.message; render(); });
+        startPoll();
+      }
+
+      document.addEventListener('click', (e) => {
+        const el = section();
+        if (!el || !e.target || !el.contains(e.target)) return;
+        const modeBtn = e.target.closest('[data-route-mode]');
+        if (modeBtn && !modeBtn.disabled) { act({ mode: modeBtn.getAttribute('data-route-mode') }); return; }
+        const probeBtn = e.target.closest('[data-route-probe]');
+        if (probeBtn && !probeBtn.disabled) act({ probe: true });
+      });
+
+      window.taktRoutes = { update, label, hint, renderEditor, refresh: () => load(false) };
+    })();
+  </script>
+  <!-- ==== end SSH route selection ==== -->
 
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
@@ -3195,7 +3389,7 @@
                 `${nodeServerIcon(n.online)}<span>${escapeHtml(n.badge || n.id)}</span><span class="tag-menu-sub">${escapeHtml(n.name || '')}${n.online ? '' : ' · 离线'}</span><span class="tag-menu-count">${countByNode[n.id] || 0}</span>${check(selectedNodeFilter === n.id)}`,
                 () => { closeTagMenu(); setNodeFilter(n.id); },
               );
-              it.title = `${n.name}${n.sshHost ? ` · ${n.sshHost}:${n.remoteWorkDir}` : ' · 未绑定 SSH'}\n右键编辑节点`;
+              it.title = `${n.name}${n.sshHost ? ` · ${n.sshHost}:${n.remoteWorkDir}` : ' · 未绑定 SSH'}${window.taktRoutes ? window.taktRoutes.hint(n.id, '\n线路 ') : ''}\n右键编辑节点`;
               it.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
                 closeTagMenu();
@@ -3797,7 +3991,7 @@
             sec.className = `node-section${secCollapsed ? ' collapsed' : ''}${nodeInfo.online ? '' : ' offline'}`;
             sec.setAttribute('role', 'button');
             sec.setAttribute('aria-expanded', String(!secCollapsed));
-            sec.title = `${nodeInfo.name || folder.nodeId}${nodeInfo.sshHost ? ` · ${nodeInfo.sshHost}` : ''}
+            sec.title = `${nodeInfo.name || folder.nodeId}${nodeInfo.sshHost ? ` · ${nodeInfo.sshHost}` : ''}${window.taktRoutes ? window.taktRoutes.hint(folder.nodeId, '\n线路 ') : ''}
 点击折叠 / 展开这台机器`;
             sec.innerHTML = `
               ${SVG_ICONS.chevronDown}
@@ -5314,8 +5508,9 @@
             ? `SSH ${totalN > 1 ? `${onlineN}/${totalN} 在线` : '在线'}${st.ssh.pingMs ? ` · ${st.ssh.pingMs}ms` : ''}`
             : 'SSH 断开 · 重连中';
           lastNodesStatus = st.nodesStatus || {};
+          if (window.taktRoutes) window.taktRoutes.update(st.routes);
           const nodeLines = Object.values(st.nodesStatus || {}).map((n) =>
-            `${n.online ? '●' : '○'} ${n.sshHost || n.id || ''}${n.online ? `  ${n.pingMs || '--'}ms` : '  离线'}${n.mcpOk === false ? '  MCP 断开' : ''}`);
+            `${n.online ? '●' : '○'} ${n.sshHost || n.id || ''}${n.online ? `  ${n.pingMs || '--'}ms` : '  离线'}${n.mcpOk === false ? '  MCP 断开' : ''}${window.taktRoutes ? window.taktRoutes.hint(n.id, '  线路 ') : ''}`);
           document.getElementById('pillSsh').title = nodeLines.length
             ? `SSH 节点\n${nodeLines.join('\n')}${st.ssh.egressIp ? `\n出网 IP ${st.ssh.egressIp}` : ''}`
             : 'SSH 连接';
@@ -5598,6 +5793,7 @@
         document.getElementById('nodeInputAlias').value = alias;
         document.getElementById('nodeInputRemoteDir').value = node.remoteWorkDir || '/root/work';
         document.getElementById('nodeInputEnabled').checked = node.enabled !== false;
+        if (window.taktRoutes) window.taktRoutes.renderEditor(nodesData.some((x) => x.id === node.id) ? node.id : '');
         document.getElementById('nodeEditSectionTitle').textContent = node.id
           ? `配置节点: ${node.badge} · ${node.name} (${alias})`
           : '新增 Linux 节点与本地 Work 目录';
@@ -5627,7 +5823,7 @@
           let stateTxt = '';
           if (!n.sshHost) stateTxt = '未接入 SSH';
           else if (n.enabled === false) stateTxt = '已停用';
-          else if (online) { stateCls = 'ok'; stateTxt = `在线${live.pingMs ? ` · ${live.pingMs}ms` : ''}`; }
+          else if (online) { stateCls = 'ok'; stateTxt = `在线${(window.taktRoutes && window.taktRoutes.hint(n.id)) || (live.pingMs ? ` · ${live.pingMs}ms` : '')}`; }
           else { stateCls = 'err'; stateTxt = '离线'; }
           const sessCount = foldersData.filter((f) => f.nodeId === n.id).reduce((acc, f) => acc + (f.sessions || []).length, 0);
           card.className = `node-card${isEditing ? ' active' : ''}`;
