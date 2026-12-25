@@ -2008,5 +2008,7 @@ li > .cc-p:last-child { margin-bottom: 0; }
   html:not(.reduce-motion) .cc-slash-menu:not([hidden]) { animation: ccPop 140ms var(--ease-out, ease-out); }
   html:not(.reduce-motion) .cc-run-status.is-asking .cc-breath-dot { animation: none; }
 }
+/* while a card waits for you it sticks to the bottom: the jump-to-latest button moves to the top instead */
+.cc-chat:has(.cc-live-ask) .cc-jump { bottom: auto; top: 12px; }
 /* the reading area is hidden (other tab / terminal view): nothing in it animates */
 .dockterm-panechat.cc-chat[hidden] *, .cc-process:not([open]) .cc-process-body * { animation-play-state: paused !important; }

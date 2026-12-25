@@ -2743,27 +2743,72 @@
       /* nothing animates where it can't be seen */
       .panel-left.collapsed *, .project-group.collapsed .session-items * { animation-play-state: paused !important; }
     }
+    /* ---- Tab strip: ⌄ overflow button, hover card, machine colour ---- */
+    .term-tab .term-tab-node { display: none; } /* the machine is the tab's bottom colour edge */
+    .tabs-overflow { flex-shrink: 0; }
+    .tabs-overflow[hidden] { display: none; }
+    .tabs-overflow .icon { width: 14px; height: 14px; }
+    #tagMenu:has(.tabs-menu-list) { width: 340px; max-height: min(70vh, 560px); overflow-y: auto; }
+    .tabs-menu-node { display: flex; align-items: center; gap: 7px; }
+    .tabs-menu-node::before { content: ""; width: 3px; height: 11px; border-radius: 2px; background: var(--node-color, var(--text-muted)); }
+    .tabs-menu-node .route { margin-left: auto; font-weight: 400; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .tag-menu-item.tabs-menu-item { gap: 9px; }
+    .tabs-menu-item .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tabs-menu-item .k { flex-shrink: 0; font-size: var(--t-micro); color: var(--text-muted); }
+    .tabs-menu-item.is-current { background: var(--bg-active); color: var(--text-primary); }
+
+    .tab-hover-card {
+      position: fixed;
+      z-index: 150;
+      width: 340px;
+      padding: 11px 13px 10px;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-strong);
+      background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+      -webkit-backdrop-filter: blur(16px) saturate(1.4);
+      backdrop-filter: blur(16px) saturate(1.4);
+      box-shadow: var(--shadow-3), var(--inner-hi);
+      font-size: var(--t-meta);
+      color: var(--text-secondary);
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .tab-hover-card[hidden] { display: none; }
+    .thc-title { font-size: var(--t-ui); font-weight: 600; color: var(--text-primary); line-height: 1.4; word-break: break-word; }
+    .thc-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .thc-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .thc-path { font-family: var(--font-mono); }
+    .thc-sw { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; background: var(--node-color, var(--text-muted)); }
+    .thc-row b { color: var(--text-primary); font-weight: 600; }
+    .thc-state[data-state="asking"] b { color: var(--st-wait-ink); }
+    .thc-quote {
+      padding: 6px 8px; border-radius: var(--radius-sm); background: var(--bg-code); color: var(--text-secondary);
+      line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word;
+    }
+    .thc-quote.ask { background: var(--st-wait-tint); color: var(--text-primary); box-shadow: inset 2px 0 var(--st-wait); }
+    .thc-foot { color: var(--text-muted); font-size: var(--t-micro); padding-top: 2px; border-top: 1px solid var(--border-hairline); }
+    @media (prefers-reduced-motion: no-preference) {
+      html:not(.reduce-motion) .tab-hover-card:not([hidden]) { animation: takt-pop-in 130ms var(--ease-out); }
+    }
+
+    /* machine colour in the sidebar section headers, the context-bar badge and the status-bar pills */
+    .node-section .node-section-name::before {
+      content: ""; display: inline-block; width: 3px; height: 10px; margin-right: 6px; border-radius: 2px;
+      vertical-align: -1px; background: var(--node-color, transparent);
+    }
+    .context-left .machine-badge::before { display: block; }
+    .status-chip .st-dot { width: 6px; height: 6px; }
+    .status-chip .st-dot[data-state="asking"] { width: 7px; height: 7px; }
     /* ==== /UI v2 ==== */
 
     /* ==== SESSION STATE — 会话实时状态点 / 需要你 / 等你 N（server/session-state.js）==== */
-    .st-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; box-sizing: border-box; background: transparent; border: 1.5px solid var(--text-faint); }
-    .st-dot[data-state="asking"] { background: var(--warning); border-color: var(--warning); animation: stDotPulse 1.1s infinite ease-in-out; }
-    .st-dot[data-state="working"] { background: var(--accent); border-color: var(--accent); animation: stDotBreathe 2.4s infinite ease-in-out; }
-    .st-dot[data-state="done"] { background: var(--status-online); border-color: var(--status-online); }
-    .st-dot[data-state="idle"] { border-color: var(--text-muted); }
-    .st-dot[data-state="exited"] { height: 2px; border: 0; border-radius: 1px; background: var(--text-faint); }
-    .st-dot[data-state="offline"] { border-color: var(--danger); }
-    .st-dot[data-state="unknown"] { border-style: dotted; }
-    @keyframes stDotPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .5; transform: scale(.8); } }
-    @keyframes stDotBreathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-    html.reduce-motion .st-dot { animation: none; }
-    @media (prefers-reduced-motion: reduce) { .st-dot { animation: none; } }
+    /* .st-dot states, the 等你 pill and the motion live in the "UI v2" block above (one status palette: --st-*) */
     .term-tab-node { width: 3px; height: 12px; border-radius: 2px; flex-shrink: 0; background: var(--node-color, var(--text-faint)); }
     .sidebar-group.need-you { flex-shrink: 0; display: flex; flex-direction: column; gap: 1px; padding: 4px 0 6px; border-bottom: 1px solid var(--border-hairline); }
     .need-you-head { font-size: var(--t-micro); color: var(--text-muted); padding: 2px 10px; }
     .need-you .session-item .session-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    button.status-pill.wait-pill { border: 0; background: transparent; font: inherit; font-size: var(--t-meta); cursor: pointer; color: var(--warning); }
-    .wait-pill kbd { font-family: var(--font-mono); font-size: var(--t-micro); color: var(--text-muted); }
     /* ==== /SESSION STATE ==== */
   </style>
 <script>
@@ -2997,6 +3042,10 @@
           </button>
 
           <div class="tabs-scroll" id="tabBarList"></div>
+          <!-- all tabs, grouped by machine (TAB STRIP block) -->
+          <button class="btn btn-icon btn-ghost tabs-overflow" id="btnTabsOverflow" type="button" title="全部标签页" aria-haspopup="menu" hidden>
+            <svg class="icon" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
 
           <button class="btn btn-icon btn-ghost" id="btnNewQuickSession" title="在当前目录新建终端标签页">
             <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -3031,7 +3080,7 @@
             <span class="machine-badge" id="ctxBadge">—</span>
             <span class="context-path" id="ctxPath">/root/work</span>
             <span class="status-chip" id="ctxStatus" hidden>
-              <span class="term-tab-dot"></span>
+              <span class="st-dot" id="ctxStatusDot" data-state="unknown"></span>
               <span id="ctxStatusText">Shell</span>
             </span>
           </div>
@@ -3471,6 +3520,8 @@
     </div>
   </dialog>
   <!-- ==== end 项目流转 ==== -->
+
+  <div class="tab-hover-card" id="tabHoverCard" role="tooltip" hidden></div>
 
   <!-- ==== COMMAND PALETTE (⌘K): logic in the "COMMAND PALETTE" script block ==== -->
   <dialog id="cmdkDialog" class="cmdk" aria-label="命令面板">
@@ -4818,6 +4869,7 @@
             const secCollapsed = !q && collapsedNodeSections.has(folder.nodeId);
             const sec = document.createElement('div');
             sec.className = `node-section${secCollapsed ? ' collapsed' : ''}${nodeInfo.online ? '' : ' offline'}`;
+            sec.style.setProperty('--node-color', nodeColor(folder.nodeId));
             sec.setAttribute('role', 'button');
             sec.setAttribute('aria-expanded', String(!secCollapsed));
             sec.title = `${nodeInfo.name || folder.nodeId}${nodeInfo.sshHost ? ` · ${nodeInfo.sshHost}` : ''}${window.taktRoutes ? window.taktRoutes.hint(folder.nodeId, '\n线路 ') : ''}
@@ -5893,12 +5945,20 @@
         return { cls: '', label: '' };
       }
 
+      // Patches one tab's dot from the shared state feed (SESSION STATE); called for every tab on each status change.
+      // The tooltip is the hover card (TAB STRIP block); the plain title stays only where HTML can't be drawn
+      // over the native terminal.
       function applyTabStatus(el, t) {
+        const st = tabDotState(t);
+        if (el.dataset.state !== st) el.dataset.state = st;
+        const dot = el.querySelector('.st-dot');
+        if (dot && dot.dataset.state !== st) dot.dataset.state = st;
         const s = tabStatus(t);
-        const dot = el.querySelector('.term-tab-dot');
-        if (dot && dot.className !== `term-tab-dot${s.cls}`) dot.className = `term-tab-dot${s.cls}`;
         const title = `${t.title}${s.label ? ` · ${s.label}` : ''}\n[${t.nodeBadge || ''} · ${t.sshHost}] ${t.cwd}\n双击重命名 · 中键关闭`;
-        if (el.title !== title) el.title = title;
+        el.dataset.tip = title;
+        if (tabCardUsable()) { if (el.hasAttribute('title')) el.removeAttribute('title'); }
+        else if (el.title !== title) el.title = title;
+        if (t.tabId === activeTabId) syncCtxStatusDot(t);
       }
 
       function renderTabBar() {
@@ -5994,7 +6054,8 @@
         const view = t.viewMode === 'chat' ? 'chat' : 'terminal';
         const badge = document.getElementById('ctxBadge');
         badge.textContent = t.nodeBadge || 'KR-1';
-        badge.title = `${t.sshHost}`;
+        badge.title = `${t.sshHost}${window.taktRoutes ? window.taktRoutes.hint(t.nodeId, ' · ') : ''}`;
+        badge.style.setProperty('--node-color', nodeColor(t.nodeId));
         const pathEl = document.getElementById('ctxPath');
         pathEl.textContent = t.cwd;
         pathEl.title = `${t.sshHost}:${t.cwd}`;
@@ -6790,7 +6851,7 @@
         if (sig === statusNodesSig) return;
         statusNodesSig = sig;
         box.innerHTML = rows.map((x) => `<button type="button" class="node-link${x.online ? '' : ' is-down'}" data-node-id="${escapeHtml(x.id)}" title="${escapeHtml(x.tip)}\n点击管理这台机器和线路">` +
-          `<span class="link-dot ${x.shape}"></span><b>${escapeHtml(x.name)}</b>` +
+          `<span class="node-swatch" style="--node-color:${escapeHtml(nodeColor(x.id))}"></span><span class="link-dot ${x.shape}"></span><b>${escapeHtml(x.name)}</b>` +
           (x.online ? `${x.route ? `<span class="route">${escapeHtml(x.route)}</span>` : ''}${x.lat != null ? `<span class="lat">${x.lat}ms</span>` : ''}${x.relayed ? '<span class="relay-tag">中继</span>' : ''}` : '<span>离线</span>') +
           '</button>').join('');
       }
@@ -7612,6 +7673,7 @@
         dtStatusChip.hidden = false;
         dtStatusChip.className = `status-chip ${cls}`;
         dtStatusText.textContent = text;
+        syncCtxStatusDot(t);
       }
 
       function syncDocktermViewUI() {
@@ -8527,10 +8589,7 @@
           try { localStorage.setItem(RECENT_KEY, JSON.stringify(a.slice(0, 24))); } catch {}
         }
         // tab dot from the tab's own status, in the shared .st-dot vocabulary
-        function tabState(t) {
-          const cls = tabStatus(t).cls.trim();
-          return cls === 'working' ? 'working' : cls === 'asking' ? 'asking' : cls === 'off' ? 'exited' : 'idle';
-        }
+        const tabState = (t) => tabDotState(t);
         function nodeName(nodeId) {
           const n = getNodeInfo(nodeId);
           return n.badge || n.name || n.id || '';
@@ -8829,15 +8888,63 @@
       window.taktCommandPalette = cmdk;
       // ==== /COMMAND PALETTE ===========================================================================
 
-      // Tab strip: edge fades while it can scroll; a vertical wheel scrolls it sideways
+      // ==== TAB STRIP — edge fades, ⌄ all-tabs menu, hover card, feed-driven dots =======================
+      // State comes from the SESSION STATE feed (ssTabState / ssEntryForTab); nothing here polls.
+      const TAB_STATE_TEXT = { working: '执行中', asking: '等你确认', done: '已完成，还没看', idle: '空闲', exited: '已退出', offline: '离线', unknown: '状态未知' };
+      function tabDotState(t) {
+        const isChat = t.viewMode === 'chat';
+        const termConnected = terminalEngine === 'native' || (t.ws && t.ws.readyState === WebSocket.OPEN);
+        const isOnline = isChat ? Boolean(t.chat && t.chat.connected) : (termConnected && !t.exited);
+        return ssTabState(t.tabId, t, { isOnline, chatStatus: (t.chat && t.chat.status) || '' });
+      }
+      function syncCtxStatusDot(t) {
+        const dot = document.getElementById('ctxStatusDot');
+        if (!dot || !t) return;
+        const st = tabDotState(t);
+        if (dot.dataset.state !== st) dot.dataset.state = st;
+      }
+      // HTML can't be drawn over the macOS app's native terminal: there the tab keeps its plain tooltip
+      function tabCardUsable() {
+        const at = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
+        return !(hasNativeHost && terminalEngine === 'native' && at && at.viewMode !== 'chat');
+      }
+      function routeText(nodeId) {
+        const r = window.taktRoutes && window.taktRoutes.get(nodeId);
+        if (!r) return '';
+        const name = r.route === 'tailscale' ? 'Tailscale' : r.route === 'direct' ? '直连' : (r.label || r.route || '');
+        return name + (r.p50 != null ? ' · ' + r.p50 + 'ms' : '') + (r.relayed ? ' · 中继' : '');
+      }
+      function agoText(ms) {
+        if (!ms) return '';
+        const at = ms < 1e12 ? ms * 1000 : ms;
+        const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+        if (s < 60) return '刚刚';
+        if (s < 3600) return Math.round(s / 60) + ' 分钟';
+        if (s < 86400) return Math.round(s / 3600) + ' 小时';
+        return Math.round(s / 86400) + ' 天';
+      }
+      function lastPromptOf(t, e) {
+        const ids = [e && e.conversationId, t.chat && t.chat.resolvedSessionId, t.sessionId].filter(Boolean);
+        for (const f of foldersData) {
+          if ((f.nodeId || '') !== (t.nodeId || '')) continue;
+          const s = (f.sessions || []).find((x) => ids.includes(x.id));
+          if (s && s.lastPrompt) return String(s.lastPrompt);
+        }
+        return '';
+      }
+
       (() => {
         const strip = document.getElementById('tabBarList');
+        const moreBtn = document.getElementById('btnTabsOverflow');
+        const card = document.getElementById('tabHoverCard');
         const sync = () => {
           const max = strip.scrollWidth - strip.clientWidth;
           strip.classList.toggle('fade-l', strip.scrollLeft > 2);
           strip.classList.toggle('fade-r', max - strip.scrollLeft > 2);
+          moreBtn.hidden = tabs.size < 2 && max <= 2;
+          if (cardFor && !cardFor.isConnected) hideCard();
         };
-        strip.addEventListener('scroll', sync, { passive: true });
+        strip.addEventListener('scroll', () => { sync(); hideCard(); }, { passive: true });
         new ResizeObserver(sync).observe(strip);
         new MutationObserver(sync).observe(strip, { childList: true });
         strip.addEventListener('wheel', (e) => {
@@ -8845,7 +8952,107 @@
           strip.scrollLeft += e.deltaY;
           e.preventDefault();
         }, { passive: false });
+        // the active tab scrolls into view when it changes
+        new MutationObserver(() => {
+          const a = strip.querySelector('.term-tab.active');
+          if (a) a.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }).observe(strip, { childList: true, subtree: true, attributeFilter: ['class'] });
+
+        // ⌄ every open tab, grouped by machine, with its state and full title
+        moreBtn.addEventListener('click', () => {
+          if (!tagMenu.hidden && tagMenu._anchor === moreBtn) { closeTagMenu(); return; }
+          hideCard();
+          openTagMenu(moreBtn, (menu) => {
+            const groups = new Map();
+            for (const t of tabs.values()) {
+              const k = t.nodeId || '';
+              if (!groups.has(k)) groups.set(k, []);
+              groups.get(k).push(t);
+            }
+            const list = document.createElement('div');
+            list.className = 'tabs-menu-list';
+            let first = true;
+            for (const [nodeId, arr] of groups) {
+              if (!first) list.appendChild(menuSep());
+              first = false;
+              const n = getNodeInfo(nodeId);
+              const head = document.createElement('div');
+              head.className = 'tag-menu-title tabs-menu-node';
+              head.style.setProperty('--node-color', nodeColor(nodeId));
+              head.innerHTML = escapeHtml(n.badge || n.name || nodeId || '本机') + ' <span>' + arr.length + '</span><span class="route">' + escapeHtml(routeText(nodeId)) + '</span>';
+              list.appendChild(head);
+              for (const t of arr) {
+                const st = tabDotState(t);
+                const b = menuItem('<span class="st-dot" data-state="' + st + '"></span><span class="t">' + escapeHtml(ssTabTitle(t.tabId, t)) + '</span>' +
+                  (st === 'asking' || st === 'done' ? '<span class="k">' + TAB_STATE_TEXT[st] + '</span>' : '') +
+                  '<span class="k">' + (t.viewMode === 'chat' ? '对话' : '终端') + '</span>', () => {
+                  closeTagMenu();
+                  activateTerminalTab(t.tabId);
+                }, 'tabs-menu-item' + (t.tabId === activeTabId ? ' is-current' : ''));
+                b.title = (t.cwd || '') + (t.nodeBadge ? ' · ' + t.nodeBadge : '');
+                list.appendChild(b);
+              }
+            }
+            menu.appendChild(list);
+          });
+        });
+
+        // hover card: full title, path, machine + route, state + since, the waiting question or the last prompt
+        let cardFor = null;
+        let timer = 0;
+        let hideTimer = 0;
+        function hideCard() {
+          clearTimeout(timer);
+          clearTimeout(hideTimer);
+          cardFor = null;
+          if (!card.hidden) card.hidden = true;
+        }
+        function showCard(el) {
+          const t = tabs.get(el.dataset.tabId);
+          if (!t || !el.isConnected || !tabCardUsable() || !tagMenu.hidden || document.querySelector('dialog[open]')) return;
+          const e = ssEntryForTab(t.tabId, t);
+          const st = tabDotState(t);
+          const n = getNodeInfo(t.nodeId);
+          const route = routeText(t.nodeId);
+          const since = e && e.since ? agoText(e.since) : '';
+          const ask = st === 'asking' && e && e.ask && e.ask.question ? String(e.ask.question) : '';
+          const prompt = ask ? '' : lastPromptOf(t, e);
+          card.innerHTML =
+            '<div class="thc-title">' + escapeHtml(ssTabTitle(t.tabId, t)) + '</div>' +
+            '<div class="thc-row thc-state" data-state="' + st + '"><span class="st-dot" data-state="' + st + '"></span><span><b>' + TAB_STATE_TEXT[st] + '</b>' +
+              (since ? ' · ' + (since === '刚刚' ? '刚刚开始' : '已 ' + since) : '') + ' · ' + (t.viewMode === 'chat' ? '对话视图' : '终端视图') + '</span></div>' +
+            '<div class="thc-row"><span class="thc-sw" style="--node-color:' + escapeHtml(nodeColor(t.nodeId)) + '"></span><span><b>' + escapeHtml(n.badge || t.nodeBadge || t.nodeId || '') + '</b>' +
+              (n.name && n.name !== n.badge ? ' ' + escapeHtml(n.name) : '') + (route ? ' · ' + escapeHtml(route) : '') + '</span></div>' +
+            '<div class="thc-row thc-path"><span>' + escapeHtml(tabProjectName(t)) + '</span><span>' + escapeHtml(t.cwd || '') + '</span></div>' +
+            (ask ? '<div class="thc-quote ask">' + escapeHtml(ask.slice(0, 280)) + '</div>' : '') +
+            (prompt ? '<div class="thc-quote">' + escapeHtml(prompt.slice(0, 280)) + '</div>' : '') +
+            '<div class="thc-foot">双击重命名 · 中键关闭</div>';
+          card.hidden = false;
+          const r = el.getBoundingClientRect();
+          const w = card.offsetWidth;
+          card.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+          card.style.top = (r.bottom + 6) + 'px';
+          cardFor = el;
+        }
+        strip.addEventListener('pointerover', (ev) => {
+          const el = ev.target.closest('.term-tab');
+          if (!el || el === cardFor) { clearTimeout(hideTimer); return; }
+          clearTimeout(timer);
+          clearTimeout(hideTimer);
+          if (tabCardUsable()) el.removeAttribute('title');
+          else if (el.dataset.tip) el.title = el.dataset.tip;
+          // moving along the strip with the card open: follow right away
+          timer = setTimeout(() => showCard(el), card.hidden ? 400 : 60);
+        });
+        strip.addEventListener('pointerleave', () => {
+          clearTimeout(timer);
+          hideTimer = setTimeout(hideCard, 120);
+        });
+        strip.addEventListener('pointerdown', hideCard);
+        window.addEventListener('blur', hideCard);
+        document.addEventListener('keydown', hideCard);
       })();
+      // ==== /TAB STRIP ==============================================================================
 
       // Initial Boot
       loadProjectTree().then(() => {
