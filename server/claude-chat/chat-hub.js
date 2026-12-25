@@ -28,6 +28,9 @@ function createChatHub({
   sanitizeTmuxSessionId,
   activePtyTabs = null,
   onSessionActivity,
+  // optional: (args) -> { handled, ok, message } — checks that the conversation isn't running elsewhere and
+  // launches in the same remote command (session-life.js); null/handled:false = launch the usual way
+  launchGuard = null,
 } = {}) {
   const sessions = new Map(); // `${nodeId}::${tabId}` -> session state
   let processHooksInstalled = false;
@@ -644,6 +647,29 @@ function createChatHub({
     }
 
     if (type === 'launch_claude') {
+      if (typeof launchGuard === 'function') {
+        let g = null;
+        try {
+          g = await launchGuard({
+            nodeId: s.nodeId,
+            tabId: s.tabId,
+            sessionId: s.sessionId,
+            resolvedSessionId: s.resolvedSessionId,
+            jsonlPath: s.jsonlPath,
+            cwd: s.cwd,
+            resume: s.resume,
+          });
+        } catch {}
+        if (g && g.handled) {
+          sendWs(ws, { type: 'toast', level: g.ok ? 'ok' : 'error', message: g.message || (g.ok ? '已启动' : '启动失败') });
+          if (g.ok && sessions.get(sessionKey(s.nodeId, s.tabId)) === s) {
+            stopWatcher(s);
+            wakeSession(s);
+            reconcileWatchers(s.sshHost);
+          }
+          return;
+        }
+      }
       const r = await launchClaudeInTmux({
         sshHost: s.sshHost,
         tabId: s.tabId,
@@ -880,6 +906,27 @@ function createChatHub({
     handleConnection,
     closeTab,
     getSession: (nodeId, tabId) => sessions.get(sessionKey(nodeId, tabId)) || null,
+    listTabs: () => Array.from(sessions.values()).map((s) => ({
+      nodeId: s.nodeId,
+      tabId: s.tabId,
+      sessionId: s.sessionId,
+      resolvedSessionId: s.resolvedSessionId || '',
+      title: s.title || '',
+      cwd: s.cwd || '',
+      clients: s.clients.size,
+    })),
+    // the tab now shows another tmux session (see session-life.js): restart its watcher on the new one
+    refreshTab: (tabId) => {
+      for (const s of sessions.values()) {
+        if (s.tabId !== tabId) continue;
+        stopWatcher(s);
+        s.lastPaneText = '';
+        if (s.clients.size > 0) {
+          schedulePoll(s, 300);
+          reconcileWatchers(s.sshHost);
+        }
+      }
+    },
   };
 }
 

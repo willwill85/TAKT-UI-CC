@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const USAGE_PROBE_PY = String.raw`
-import os, sys, json, time, re, subprocess, base64, fcntl
+import os, sys, json, time, re, subprocess, base64, fcntl, atexit, signal, shutil
 
 cfg = json.loads(base64.b64decode(CFG_B64).decode("utf-8"))
 home = os.path.expanduser("~")
@@ -108,11 +108,47 @@ def account_info():
         "subscription": a.get("subscriptionType") or a.get("billingType") or "",
     }, util
 
+# The hidden Claude never outlives the probe: the tmux server is killed on every way out (normal end, error,
+# exception, SIGTERM/SIGHUP when the ssh link drops), and Claude itself runs under timeout(1) as a last resort.
+def kill_probe_server(*_args):
+    try:
+        subprocess.run(["tmux", "-L", SOCK, "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except Exception:
+        pass
+
+def on_signal(_signum, _frame):
+    kill_probe_server()
+    os._exit(0)
+
+atexit.register(kill_probe_server)
+for _sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    try:
+        signal.signal(_sig, on_signal)
+    except Exception:
+        pass
+
+def mem_available_pct():
+    try:
+        info = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k.strip()] = int(v.split()[0])
+        return 100.0 * info["MemAvailable"] / info["MemTotal"]
+    except Exception:
+        return None
+
 tmux("kill-server")
+mem_pct = mem_available_pct()
+if mem_pct is not None and mem_pct < float(cfg.get("minMemPct", 15)):
+    out({"ok": False, "skipped": "memory", "memPct": round(mem_pct, 1), "error": "节点可用内存只有 %d%%，跳过用量探测" % int(mem_pct)})
+    sys.exit(0)
 if not subprocess.run(["sh", "-c", "command -v claude"], stdout=subprocess.DEVNULL).returncode == 0:
     out({"ok": False, "error": "这台机器上找不到 claude 命令"})
     sys.exit(0)
-tmux("new-session", "-d", "-s", "probe", "-x", "140", "-y", "50", "-c", probe_dir, "claude")
+claude_limit = int(float(cfg.get("startTimeout", 40)) + float(cfg.get("usageTimeout", 20)) + 30)
+claude_cmd = ("timeout -k 5 %d claude" % claude_limit) if shutil.which("timeout") else "claude"
+tmux("new-session", "-d", "-s", "probe", "-x", "140", "-y", "50", "-c", probe_dir, claude_cmd)
 
 # 1. wait for Claude Code's input box (accept the folder-trust question for the probe folder)
 ready = False
@@ -225,7 +261,7 @@ if not res_windows:
 finish({"ok": True, "account": acct, "plan": plan, "windows": res_windows, "fetchedAt": int(time.time() * 1000)})
 `.trim();
 
-function createUsagePoller({ loadNodes, runCmd, configFile, sshOpts = [], isNodeOnline = () => true }) {
+function createUsagePoller({ loadNodes, runCmd, configFile, sshOpts = [], isNodeOnline = () => true, shouldSkipNode = () => false }) {
   const byNode = new Map(); // nodeId -> { ok, error, account, plan, windows, fetchedAt, running, checkedAt }
   let lastViewedAt = 0;
   let timer = null;
@@ -245,8 +281,20 @@ function createUsagePoller({ loadNodes, runCmd, configFile, sshOpts = [], isNode
   async function probeNode(node, { force = false } = {}) {
     const prev = byNode.get(node.id) || {};
     if (prev.running) return prev;
+    // each probe starts a Claude Code process: not while the node is short of memory (the probe checks too)
+    let skip = false;
+    try { skip = Boolean(shouldSkipNode(node.id)); } catch {}
+    if (skip) {
+      const next = { ...prev, running: false, checkedAt: Date.now(), skipped: 'memory' };
+      if (!prev.windows) {
+        next.ok = false;
+        next.error = '节点内存不足，暂停用量探测';
+      }
+      byNode.set(node.id, next);
+      return next;
+    }
     byNode.set(node.id, { ...prev, running: true });
-    const cfg = { force, minAgeSec: 60, startTimeout: 40, usageTimeout: 20 };
+    const cfg = { force, minAgeSec: 60, startTimeout: 40, usageTimeout: 20, minMemPct: 15 };
     const py = USAGE_PROBE_PY.replace('CFG_B64', JSON.stringify(Buffer.from(JSON.stringify(cfg)).toString('base64')));
     const b64 = Buffer.from(py, 'utf8').toString('base64');
     let result;

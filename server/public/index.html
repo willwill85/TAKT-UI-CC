@@ -2082,6 +2082,37 @@
     .st-preview { border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-app); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     .st-preview p { margin: 0; font-size: var(--t-body); color: var(--text-primary); line-height: 1.55; }
     .st-preview code { font-family: var(--font-mono); font-size: var(--t-ui); background: var(--bg-active); padding: 1px 5px; border-radius: 4px; }
+
+    /* ==== LIFE — 会话管理（空闲会话回收 / 节点内存 / 同一对话只开一个标签）==== */
+    .life-dormant { flex-shrink: 0; font-size: var(--t-micro); line-height: 14px; padding: 0 4px; color: var(--text-muted); border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); }
+    .status-pill.life-pill { cursor: pointer; }
+    dialog.ag-dialog#lifeDialog { width: 780px; }
+    #lifeDialog .dialog-box { max-height: min(84vh, 820px); }
+    .life-body { display: flex; flex-direction: column; gap: 16px; overflow: auto; min-height: 0; }
+    .life-note { font-size: var(--t-meta); color: var(--text-muted); line-height: 1.45; }
+    .life-note.warn { color: var(--warning); }
+    .life-node { display: flex; flex-direction: column; gap: 6px; }
+    .life-node + .life-node { border-top: 1px solid var(--border-hairline); padding-top: 12px; }
+    .life-node-head { display: flex; align-items: center; gap: 8px; font-size: var(--t-ui); }
+    .life-node-name { font-weight: 600; color: var(--text-primary); }
+    .life-node-mem { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+    .life-node-head label { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: var(--t-meta); color: var(--text-muted); }
+    .life-node-head .st-select { height: 22px; font-size: var(--t-meta); }
+    .life-meter { height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; }
+    .life-meter > span { display: block; height: 100%; background: var(--status-online); }
+    .life-meter.warn > span { background: var(--warning); }
+    .life-meter.err > span { background: var(--danger); }
+    .life-table { width: 100%; border-collapse: collapse; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
+    .life-table th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 3px 6px; border-bottom: 1px solid var(--border-hairline); white-space: nowrap; }
+    .life-table td { padding: 4px 6px; border-bottom: 1px solid var(--border-hairline); color: var(--text-secondary); vertical-align: middle; }
+    .life-table td.life-t { color: var(--text-primary); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .life-table .life-sub { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--t-micro); }
+    .life-table td.life-num { text-align: right; white-space: nowrap; }
+    .life-state { white-space: nowrap; }
+    .life-state.busy { color: var(--warning); }
+    .life-state.plan { color: var(--danger); }
+    .life-btn { height: 20px; padding: 0 7px; font-size: var(--t-meta); }
+    /* ==== /LIFE ==== */
   </style>
 <script>
 /* TAKT appearance module: theme / accent / font / layout settings, persisted in localStorage. */
@@ -3248,6 +3279,7 @@
             renderNodeFilterBar();
           }
           applyTagPayload(data);
+          lifeApplyTreePayload(data);
           if (data && data.folders) {
             foldersData = data.folders;
             // Additive-only visibility from local SQLite: any project with sessions or pinned_visible stays visible
@@ -3269,7 +3301,7 @@
                 if (ot.cwd) {
                   visibleProjectKeys.add(`${resolvedOtNodeId || 'default'}::${ot.cwd}`);
                 }
-                if (!tabs.has(ot.tabId)) {
+                if (!tabs.has(ot.tabId) && !lifeIsTombstoned(ot.tabId)) {
                   openOrSwitchTerminalTab({
                     tabId: ot.tabId,
                     sessionId: ot.sessionId,
@@ -3559,6 +3591,12 @@
       }
 
       function openSessionFromSidebar(sess, folder) {
+        const lifeTabId = lifeFindTabForConversation(sess.nodeId || folder.nodeId, sess.id);
+        if (lifeTabId) {
+          activateTerminalTab(lifeTabId);
+          return;
+        }
+        const lifeNew = !tabs.has(sess.id);
         openOrSwitchTerminalTab({
           tabId: sess.id,
           sessionId: sess.id,
@@ -3571,11 +3609,13 @@
           resume: true,
           mode: 'claude',
         });
+        if (lifeNew) lifeAfterSidebarOpen(sess.id);
       }
 
       function makeSessionItem(sess, folder, { flat = false } = {}) {
-        const isOpen = tabs.has(sess.id);
-        const isCurrent = activeTabId === sess.id;
+        const lifeOpenTabId = lifeFindTabForConversation(sess.nodeId || folder.nodeId, sess.id);
+        const isOpen = Boolean(lifeOpenTabId);
+        const isCurrent = isOpen && activeTabId === lifeOpenTabId;
         const item = document.createElement('div');
         item.className = `session-item${flat ? ' flat' : ''}${isCurrent ? ' active' : ''}`;
         item.dataset.sessionId = sess.id;
@@ -3590,6 +3630,7 @@
           <div class="session-info">
             ${isOpen ? '<span class="session-live-dot"></span>' : ''}
             <span class="session-title">${highlightHtml(displayTitle, sidebarQuery)}</span>
+            ${isOpen ? '' : lifeDormantBadge(sess.nodeId || folder.nodeId, sess.id)}
           </div>
           ${meta}
           <div class="session-actions">
@@ -4305,6 +4346,8 @@
             if (msg.type === 'output' && typeof msg.data === 'string') {
               tabObj.term.write(msg.data);
               detectAndRenderInlineMediaFromOutput(tabObj, msg.data);
+            } else if (msg.type === 'dedupe') {
+              lifeHandleDedupe(tabObj, msg);
             } else if (msg.type === 'exit') {
               tabObj.exited = true;
               tabObj.term.write('\r\n\x1b[38;5;244m[TAKT] 会话已结束，按任意键重新连接…\x1b[0m\r\n');
@@ -4415,6 +4458,7 @@
       async function closeTerminalTab(tabId) {
         const tabObj = tabs.get(tabId);
         if (!tabObj) return;
+        lifeTombstoneTab(tabId);
 
         postNativeMessage({ action: 'closeTab', tabId });
 
@@ -5459,7 +5503,7 @@
 
       document.getElementById('btnInjectManualCmd').addEventListener('click', () => {
         if (!activeTabId || !tabs.has(activeTabId)) return;
-        sendTextToActiveTerminal(`${claudeLaunchCommand(tabs.get(activeTabId), { forShell: true })}\r`);
+        lifeLaunchClaude(tabs.get(activeTabId));
       });
 
       document.getElementById('btnCopyManualCmd').addEventListener('click', () => {
@@ -6521,6 +6565,438 @@
       loadUsage();
 
       syncDocktermViewUI();
+
+
+      // ============================================================================
+      // LIFE — 会话管理：节点内存、空闲 takt 会话回收（server/session-reaper.js）、
+      // 同一对话只开一个标签（server/conversation-guard.js）。函数都以 life 开头，状态放在 lifeState()。
+      // ============================================================================
+      function lifeState() {
+        if (!lifeState.s) {
+          lifeState.s = {
+            dormant: new Map(),     // nodeId::conversationId -> { closedAt, reason }  (closed by the reaper)
+            tabConv: new Map(),     // nodeId::conversationId -> tabId  (what the server sees running in a tab)
+            tombstones: new Map(),  // tabId -> closed at; a stale /api/tree answer must not bring it back
+            sig: '',
+            health: null,
+            pill: null,
+            dialog: null,
+            polling: false,
+          };
+        }
+        return lifeState.s;
+      }
+
+      function lifeNodeKey(nodeId) {
+        return (nodeId ? getNodeInfo(nodeId).id : '') || nodeId || '';
+      }
+
+      function lifeApplyTreePayload(data) {
+        if (!data || typeof data !== 'object') return false;
+        const s = lifeState();
+        const before = s.sig;
+        if (Array.isArray(data.dormant)) {
+          s.dormant = new Map(data.dormant.map((d) => [`${d.nodeId}::${d.id}`, { closedAt: d.closedAt, reason: d.reason }]));
+        }
+        if (Array.isArray(data.tabConversations)) {
+          s.tabConv = new Map(data.tabConversations.map((x) => [`${x.nodeId}::${x.conversationId}`, x.tabId]));
+        }
+        s.sig = `${Array.from(s.dormant.keys()).sort().join(',')}|${Array.from(s.tabConv.entries()).map((e) => e.join('=')).sort().join(',')}`;
+        return s.sig !== before;
+      }
+
+      // the open tab showing this conversation (the id it was opened with, or the one Claude resolved to)
+      function lifeFindTabForConversation(nodeId, convId, exceptTabId = '') {
+        if (!convId) return '';
+        const nid = lifeNodeKey(nodeId);
+        for (const [id, t] of tabs) {
+          if (id === exceptTabId || t.mode === 'shell' || (t.nodeId || '') !== nid) continue;
+          if (id === convId || t.sessionId === convId) return id;
+          if (t.chat && t.chat.jsonlPath && t.chat.resolvedSessionId === convId) return id;
+        }
+        const viaServer = lifeState().tabConv.get(`${nid}::${convId}`);
+        return viaServer && viaServer !== exceptTabId && tabs.has(viaServer) ? viaServer : '';
+      }
+
+      function lifeTombstoneTab(tabId) {
+        if (tabId) lifeState().tombstones.set(tabId, Date.now());
+      }
+
+      function lifeIsTombstoned(tabId) {
+        const m = lifeState().tombstones;
+        const now = Date.now();
+        for (const [id, at] of m) if (now - at > 90000) m.delete(id);
+        return m.has(tabId);
+      }
+
+      function lifeDormantBadge(nodeId, convId) {
+        const d = lifeState().dormant.get(`${lifeNodeKey(nodeId)}::${convId}`);
+        if (!d) return '';
+        const why = d.reason === 'memory' ? '内存紧张' : d.reason === 'manual' ? '手动关闭' : '闲置';
+        return `<span class="life-dormant" title="${escapeHtml(`${why}时被关闭（${formatRelativeTime(d.closedAt)}），打开后用 claude -r 恢复`)}">已休眠</span>`;
+      }
+
+      // remove a tab from this page only: the server already dropped its terminal, tmux is left alone
+      function lifeDropTabLocally(tabId) {
+        const t = tabs.get(tabId);
+        if (!t) return;
+        lifeTombstoneTab(tabId);
+        t.exited = true;
+        postNativeMessage({ action: 'closeTab', tabId });
+        try { if (t.ws) t.ws.close(); } catch {}
+        if (window.TaktChat) { try { window.TaktChat.closeTab(tabId); } catch {} }
+        try { t.term.dispose(); } catch {}
+        try { t.wrapEl.remove(); } catch {}
+        tabs.delete(tabId);
+        if (savedViewModes[tabId]) {
+          delete savedViewModes[tabId];
+          persistViewModes();
+        }
+        if (activeTabId === tabId) {
+          activeTabId = null;
+          const remaining = Array.from(tabs.keys());
+          if (remaining.length > 0) {
+            activateTerminalTab(remaining[remaining.length - 1]);
+          } else {
+            document.getElementById('emptyTermPlaceholder').style.display = 'flex';
+            renderContextBar();
+            if (typeof syncDocktermViewUI === 'function') syncDocktermViewUI();
+            syncNativeTerminalGeometry();
+          }
+        }
+        renderTabBar();
+        renderProjectTree();
+      }
+
+      // the server says: this conversation is open in another tab (WS 'dedupe' or HTTP state 'open-elsewhere')
+      function lifeHandleDedupe(tabObj, msg) {
+        const tabId = (tabObj && tabObj.tabId) || String((msg && msg.tabId) || '');
+        const existing = String((msg && msg.existingTabId) || '');
+        const already = !tabs.has(tabId) && existing && activeTabId === existing;
+        lifeDropTabLocally(tabId);
+        if (already) return;
+        if (existing && tabs.has(existing)) {
+          activateTerminalTab(existing);
+        } else if (msg && msg.tab && msg.tab.tabId) {
+          openOrSwitchTerminalTab({ ...msg.tab, resume: true, mode: msg.tab.mode || 'claude' });
+        }
+        showToast('这个对话已在另一个标签页打开，已切换过去', 3000);
+      }
+
+      function lifeHandleGuardResult(tabId, r, { launch = false } = {}) {
+        if (!r || !r.state) return false;
+        const t = tabs.get(tabId);
+        if (r.conversationId && t && r.state !== 'error' && r.state !== 'self-busy' && r.state !== 'free') {
+          lifeState().dormant.delete(`${t.nodeId}::${r.conversationId}`);
+        }
+        switch (r.state) {
+          case 'open-elsewhere':
+            lifeHandleDedupe(t || null, { tabId, existingTabId: r.existingTabId, tab: r.tab });
+            return true;
+          case 'attached':
+          case 'already':
+          case 'self-busy':
+            showToast(r.message || '这个对话已经在运行', 3000);
+            renderProjectTree();
+            return true;
+          case 'launched':
+            if (r.resumed || r.elsewhere) showToast(r.message, 3000);
+            renderProjectTree();
+            return true;
+          case 'free':
+            if (r.elsewhere && r.message) showToast(r.message, 3500);
+            return true;
+          default:
+            if (launch) showToast(r.message || '检查重复会话失败', 3000);
+            return false;
+        }
+      }
+
+      async function lifePostJson(url, body) {
+        const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+        let data = null;
+        try { data = await res.json(); } catch {}
+        return { status: res.status, data: data || {} };
+      }
+
+      // a conversation tab was just opened from the sidebar: attach to it if it already runs in another
+      // takt session on the node, or resume it (claude -r) when the reaper put it to sleep
+      async function lifeAfterSidebarOpen(tabId) {
+        const t = tabs.get(tabId);
+        if (!t || t.mode === 'shell' || !t.nodeId) return;
+        try {
+          const { data } = await lifePostJson(`/api/nodes/${encodeURIComponent(t.nodeId)}/conversations/open`, {
+            tabId, sessionId: t.sessionId, cwd: t.cwd, resume: true,
+          });
+          if (tabs.has(tabId) || data.state === 'open-elsewhere') lifeHandleGuardResult(tabId, data);
+        } catch (err) {
+          console.warn('[life] open check failed', err);
+        }
+      }
+
+      // "注入启动命令": the server checks the node for a Claude already running this conversation and
+      // launches in the same remote command; falls back to typing the command when the check can't run
+      async function lifeLaunchClaude(t) {
+        if (!t) return;
+        const typeIt = () => sendTextToActiveTerminal(`${claudeLaunchCommand(t, { forShell: true })}\r`);
+        if (t.mode === 'shell' || !t.nodeId) { typeIt(); return; }
+        let data = null;
+        try {
+          const r = await lifePostJson(`/api/nodes/${encodeURIComponent(t.nodeId)}/conversations/launch`, {
+            tabId: t.tabId,
+            sessionId: t.sessionId,
+            resolvedSessionId: (t.chat && t.chat.resolvedSessionId) || '',
+            jsonlPath: (t.chat && t.chat.jsonlPath) || '',
+            cwd: t.cwd,
+            resume: t.resume,
+          });
+          data = r.status === 200 ? r.data : null;
+        } catch {}
+        if (!data || !data.handled) { if (activeTabId === t.tabId) typeIt(); return; }
+        const done = lifeHandleGuardResult(t.tabId, data, { launch: true });
+        if (!done && data.state === 'error' && activeTabId === t.tabId) typeIt();
+      }
+
+      // ---- memory pill + 会话管理 dialog ----
+      function lifeFmtKb(kb) {
+        const n = Number(kb) || 0;
+        if (n >= 1024 * 1024) return `${(n / 1048576).toFixed(1)} GB`;
+        return `${Math.round(n / 1024)} MB`;
+      }
+
+      function lifeFmtDur(sec) {
+        if (sec == null || !Number.isFinite(Number(sec))) return '—';
+        const s = Math.max(0, Number(sec));
+        if (s < 60) return '刚刚';
+        if (s < 3600) return `${Math.floor(s / 60)} 分钟`;
+        if (s < 86400) return `${(s / 3600).toFixed(s < 36000 ? 1 : 0)} 小时`;
+        return `${(s / 86400).toFixed(1)} 天`;
+      }
+
+      function lifeMemLevel(pct) {
+        if (pct == null) return '';
+        return pct < 15 ? 'err' : pct < 25 ? 'warn' : 'ok';
+      }
+
+      function lifeIdleLabel(k) {
+        return ({ '2h': '2 小时', '6h': '6 小时', '12h': '12 小时', '24h': '24 小时', '3d': '3 天', off: '不自动关闭' })[k] || k;
+      }
+
+      function lifeEnsurePill() {
+        const s = lifeState();
+        if (s.pill) return s.pill;
+        const anchor = document.getElementById('pillSyncthing');
+        if (!anchor) return null;
+        const pill = document.createElement('div');
+        pill.className = 'status-pill life-pill';
+        pill.id = 'pillLifeMem';
+        pill.hidden = true;
+        pill.tabIndex = 0;
+        pill.setAttribute('role', 'button');
+        pill.innerHTML = '<span class="status-dot"></span><span class="life-pill-text">内存</span>';
+        pill.addEventListener('click', () => lifeOpenDialog());
+        pill.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            lifeOpenDialog();
+          }
+        });
+        anchor.after(pill);
+        s.pill = pill;
+        return pill;
+      }
+
+      function lifeRenderPill() {
+        const pill = lifeEnsurePill();
+        const h = lifeState().health;
+        if (!pill) return;
+        const withMem = h && Array.isArray(h.nodes) ? h.nodes.filter((n) => n.mem && n.mem.totalKb > 0) : [];
+        if (!withMem.length) {
+          pill.hidden = true;
+          return;
+        }
+        const worst = withMem.reduce((a, n) => (n.mem.availablePct < a.mem.availablePct ? n : a));
+        const used = Math.round(100 - worst.mem.availablePct);
+        pill.hidden = false;
+        pill.querySelector('.status-dot').className = `status-dot ${lifeMemLevel(worst.mem.availablePct)}`;
+        pill.querySelector('.life-pill-text').textContent = withMem.length > 1 ? `内存 ${worst.badge} ${used}%` : `内存 ${used}%`;
+        pill.title = withMem.map((n) => `${n.badge}：可用 ${lifeFmtKb(n.mem.availableKb)} / ${lifeFmtKb(n.mem.totalKb)}（${Math.round(n.mem.availablePct)}%）· takt 会话 ${n.sessionCount}（无人连接 ${n.detachedCount}）· Claude ${lifeFmtKb(n.claudeRssKb)} · 自动关闭：${lifeIdleLabel(n.autoClose)}`).join('\n') + '\n点击打开会话管理';
+      }
+
+      async function lifePoll() {
+        const s = lifeState();
+        if (s.polling) return;
+        s.polling = true;
+        try {
+          const open = Array.from(tabs.values()).filter((t) => t.mode !== 'shell' && t.nodeId).map((t) => `${t.nodeId}~${t.tabId}`).join(',');
+          const res = await fetch(`/api/sessions-health?tabs=${encodeURIComponent(open)}`);
+          if (!res.ok) return;
+          const data = await res.json();
+          s.health = data;
+          lifeRenderPill();
+          if (lifeApplyTreePayload(data)) renderProjectTree();
+        } catch {
+          // server restarting: keep the last figures
+        } finally {
+          s.polling = false;
+        }
+      }
+
+      function lifeEnsureDialog() {
+        const s = lifeState();
+        if (s.dialog) return s.dialog;
+        const dlg = document.createElement('dialog');
+        dlg.id = 'lifeDialog';
+        dlg.className = 'ag-dialog';
+        dlg.setAttribute('closedby', 'any');
+        dlg.setAttribute('aria-labelledby', 'lifeDialogTitle');
+        dlg.innerHTML = `
+          <div class="dialog-box">
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <h3 id="lifeDialogTitle">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+                <span>会话管理</span>
+              </h3>
+              <button type="button" class="btn life-btn" data-life-act="refresh">刷新</button>
+            </div>
+            <div class="life-note">没有标签页打开、没有终端连接、Claude 也没在工作，并且闲置超过设定时间的 takt 会话会被自动关闭。节点可用内存低于 15% 时，闲置 2 小时以上的这类会话从最久的开始关闭，直到可用内存回到 25%。关闭过的对话在侧栏标为「已休眠」，再打开时用 claude -r 接着聊。</div>
+            <div class="life-body scroller" id="lifeBody"></div>
+            <div class="dialog-footer"><button type="button" class="btn" data-life-act="dismiss">关闭</button></div>
+          </div>`;
+        document.body.appendChild(dlg);
+        bindLightDismissDialog(dlg);
+        dialogOpenObserver.observe(dlg, { attributes: true, attributeFilter: ['open'] });
+        dlg.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-life-act]');
+          if (!btn || btn.disabled) return;
+          const act = btn.dataset.lifeAct;
+          if (act === 'dismiss') dlg.close();
+          else if (act === 'refresh') lifeRenderDialog(true);
+          else if (act === 'close-session') lifeCloseSession(btn.dataset.node, btn.dataset.session, btn.dataset.title || btn.dataset.session);
+        });
+        dlg.addEventListener('change', (e) => {
+          const sel = e.target.closest('select[data-life-idle]');
+          if (sel) lifeSetAutoClose(sel.dataset.lifeIdle, sel.value);
+        });
+        s.dialog = dlg;
+        return dlg;
+      }
+
+      function lifeOpenDialog() {
+        const dlg = lifeEnsureDialog();
+        if (!dlg.open) dlg.showModal();
+        lifeRenderDialog(false);
+      }
+
+      async function lifeRenderDialog(refresh) {
+        const s = lifeState();
+        const body = s.dialog && s.dialog.querySelector('#lifeBody');
+        if (!body) return;
+        if (!s.health) await lifePoll();
+        const nodes = s.health && Array.isArray(s.health.nodes) ? s.health.nodes : [];
+        if (!nodes.length) {
+          body.innerHTML = '<div class="life-note">没有启用 SSH 的机器。</div>';
+          return;
+        }
+        if (!body.children.length) body.innerHTML = '<div class="life-note">读取中…</div>';
+        const results = await Promise.all(nodes.map((n) =>
+          fetch(`/api/nodes/${encodeURIComponent(n.id)}/sessions-health${refresh ? '?refresh=1' : ''}`)
+            .then((r) => r.json())
+            .catch((err) => ({ ok: false, error: String((err && err.message) || err) }))
+            .then((d) => ({ n, d }))));
+        body.innerHTML = results.map(({ n, d }) => lifeNodeHtml(n, d || {})).join('');
+      }
+
+      function lifeSessionRowHtml(nodeId, x) {
+        const title = x.title || (x.cwd ? x.cwd.split('/').filter(Boolean).pop() : '') || x.name;
+        let state = '空闲';
+        let cls = '';
+        if (x.busy) {
+          state = x.busyReason === 'asking' ? '等你回复' : '运行中';
+          cls = 'busy';
+        } else if (x.openInTakt) state = '标签页打开着';
+        else if (x.attached > 0) state = '终端已连接';
+        else if (!x.hasClaude) state = '没有 Claude';
+        if (x.plan) {
+          state = x.plan === 'memory' ? '即将关闭（内存）' : '即将关闭（闲置）';
+          cls = 'plan';
+        }
+        const sub = `${x.name}${x.conversationId ? ` · ${x.conversationId.slice(0, 8)}` : ''}`;
+        const btn = x.openInTakt
+          ? '<button type="button" class="btn life-btn" disabled title="在标签页里打开着，直接关闭标签页即可">关闭</button>'
+          : `<button type="button" class="btn life-btn" data-life-act="close-session" data-node="${escapeHtml(nodeId)}" data-session="${escapeHtml(x.name)}" data-title="${escapeHtml(title)}">关闭</button>`;
+        return `<tr>
+            <td class="life-t" title="${escapeHtml(`${title}\n${x.cwd || ''}`)}">${escapeHtml(title)}<span class="life-sub">${escapeHtml(sub)}</span></td>
+            <td class="life-num">${lifeFmtDur(x.idleSec)}</td>
+            <td class="life-num">${lifeFmtKb(x.rssKb)}</td>
+            <td><span class="life-state ${cls}">${escapeHtml(state)}</span></td>
+            <td class="life-num">${btn}</td>
+          </tr>`;
+      }
+
+      function lifeNodeHtml(n, d) {
+        const name = `${escapeHtml(n.badge || n.id)}${n.name ? ` <span style="font-weight:400; color:var(--text-muted);">${escapeHtml(n.name)}</span>` : ''}`;
+        const mem = d.mem;
+        const pct = mem ? Math.round(mem.availablePct) : null;
+        const opts = (d.settings && d.settings.options) || ['2h', '6h', '12h', '24h', '3d', 'off'];
+        const cur = (d.settings && d.settings.autoClose) || n.autoClose || '24h';
+        const select = `<label>闲置自动关闭<select class="st-select" data-life-idle="${escapeHtml(n.id)}">${opts.map((k) => `<option value="${escapeHtml(k)}"${k === cur ? ' selected' : ''}>${escapeHtml(lifeIdleLabel(k))}</option>`).join('')}</select></label>`;
+        const head = `<div class="life-node-head"><span class="life-node-name">${name}</span>${mem ? `<span class="life-node-mem">可用 ${lifeFmtKb(mem.availableKb)} / ${lifeFmtKb(mem.totalKb)}（${pct}%）</span>` : ''}${select}</div>`;
+        const meter = mem ? `<div class="life-meter ${lifeMemLevel(pct)}"><span style="width:${Math.max(0, Math.min(100, 100 - pct))}%"></span></div>` : '';
+        const notes = [];
+        if (d.error) notes.push(`<div class="life-note warn">${escapeHtml(d.error)}</div>`);
+        if (mem && mem.low) notes.push('<div class="life-note warn">可用内存低于 15%：闲置 2 小时以上、没人在用的会话会从最久的开始关闭；用量探测暂停。</div>');
+        if (cur === 'off') notes.push('<div class="life-note">自动关闭已停用（内存紧张时也不会关闭）。</div>');
+        if (d.outsideClaude && d.outsideClaude.count > 0) notes.push(`<div class="life-note">TAKT 会话之外还有 ${d.outsideClaude.count} 个 Claude 进程（${lifeFmtKb(d.outsideClaude.rssKb)}），这里不会动它们。</div>`);
+        if (d.usageProbe && d.usageProbe.running) notes.push(`<div class="life-note">用量探测进程正在运行（${lifeFmtKb(d.usageProbe.rssKb)}）。</div>`);
+        const sessions = Array.isArray(d.sessions) ? d.sessions : [];
+        const table = sessions.length
+          ? `<table class="life-table"><thead><tr><th>对话</th><th style="text-align:right">闲置</th><th style="text-align:right">内存</th><th>状态</th><th></th></tr></thead><tbody>${sessions.map((x) => lifeSessionRowHtml(n.id, x)).join('')}</tbody></table>`
+          : (mem ? '<div class="life-note">这台机器上没有 takt 会话。</div>' : '');
+        const reason = (r) => (r === 'memory' ? '内存紧张' : r === 'manual' ? '手动' : '闲置');
+        const closures = Array.isArray(d.closures) ? d.closures.slice(0, 5) : [];
+        const hist = closures.length
+          ? `<div class="life-note">最近关闭：${closures.map((c) => `${escapeHtml(c.title || c.tmuxSession)}（${reason(c.reason)}，${lifeFmtKb(c.freedRssKb)}，${formatRelativeTime(c.closedAt)}${c.reopenedAt ? '，已恢复' : ''}）`).join('；')}</div>`
+          : '';
+        return `<section class="life-node">${head}${meter}${notes.join('')}${table}${hist}</section>`;
+      }
+
+      async function lifeSetAutoClose(nodeId, value) {
+        try {
+          const { data } = await lifePostJson(`/api/nodes/${encodeURIComponent(nodeId)}/sessions-settings`, { autoClose: value });
+          if (!data.ok) throw new Error(data.error || '保存失败');
+          showToast(value === 'off' ? '已停用自动关闭' : `闲置 ${lifeIdleLabel(value)} 后自动关闭`);
+          lifePoll();
+        } catch (err) {
+          showToast(`保存失败：${(err && err.message) || err}`, 3000);
+          lifeRenderDialog(false);
+        }
+      }
+
+      async function lifeCloseSession(nodeId, session, title) {
+        if (!confirm(`关闭会话「${title}」？\n里面的 Claude 会退出；之后在侧栏再次打开这个对话会用 claude -r 接着聊。`)) return;
+        const url = `/api/nodes/${encodeURIComponent(nodeId)}/sessions/close`;
+        try {
+          let { data } = await lifePostJson(url, { session });
+          if (!data.ok && data.needsForce) {
+            if (!confirm(`${data.error || '这个会话正在使用'}。仍然关闭？`)) return;
+            ({ data } = await lifePostJson(url, { session, force: true }));
+          }
+          if (!data.ok) throw new Error(data.error || '关闭失败');
+          const freed = data.record && data.record.freedRssKb;
+          showToast(freed ? `已关闭，释放约 ${lifeFmtKb(freed)}` : '已关闭');
+        } catch (err) {
+          showToast(`关闭失败：${(err && err.message) || err}`, 3500);
+        }
+        lifeRenderDialog(false);
+        lifePoll();
+        loadProjectTree();
+      }
+
+      lifeEnsurePill();
+      setTimeout(lifePoll, 3000);
+      setInterval(lifePoll, 60000);
+      // ==== /LIFE ===================================================================
 
       // Initial Boot
       loadProjectTree().then(() => {
