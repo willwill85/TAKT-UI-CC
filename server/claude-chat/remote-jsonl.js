@@ -1,6 +1,7 @@
 'use strict';
 
 const { spawn } = require('child_process');
+const { sshArgsFor } = require('../route-selector');
 
 // Reads remote ~/.claude/projects/<slug>/<session>.jsonl bytes and captures the visible
 // tmux pane + running interactive `claude` process metadata without writing anything to the node.
@@ -776,6 +777,7 @@ async function runRemoteJsonlPy({ sshHost, cfg, runCmd, sshOpts, timeoutMs = 900
   const py = REMOTE_JSONL_PY.replace('CFG_B64', JSON.stringify(cfgB64));
   const pyB64 = Buffer.from(py, 'utf8').toString('base64');
   const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
     ...(Array.isArray(sshOpts) ? sshOpts : []),
     sshHost,
     `python3 -c "import base64;exec(base64.b64decode('${pyB64}'))"`,
@@ -878,6 +880,7 @@ function startRemoteStreamWatcher({
   const pyB64 = Buffer.from(py, 'utf8').toString('base64');
 
   const child = spawn('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
     ...(Array.isArray(sshOpts) ? sshOpts : []),
     '-T',
     sshHost,

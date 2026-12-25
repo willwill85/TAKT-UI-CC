@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # TAKT-UI-CC — Immortal Native SSH Terminal Session Launcher
-# Usage: native-ssh-session.sh <tab-id> <remote-cwd> <ssh-host>
+# Usage: native-ssh-session.sh <tab-id> <remote-cwd> <ssh-host> [route-args-file]
 # Completely isolated from ControlMaster & RemoteForward ports (ClearAllForwardings=yes)
 # Backed by remote transparent tmux persistence + automatic network-drop recovery (exit 255).
 
 TAB_ID="${1:-default}"
 TARGET_CWD="${2:-/root/work}"
 SSH_HOST="${3:-${TAKT_SSH_HOST:-}}"
+# Optional: $TAKT_HOME/run/route-<nodeId>.args, written by server/route-selector.js
+ROUTE_ARGS_FILE="${4:-}"
 
 if [ -z "$SSH_HOST" ]; then
   printf "\r\n[TAKT] 此节点还没有绑定 SSH Host。\r\n点击左上角「节点」按钮，填入 ~/.ssh/config 中的主机别名（如 my-server）后重试。\r\n"
@@ -48,9 +50,43 @@ flush_input() {
 # session is up and restores this setting when it exits.
 stty -echo 2>/dev/null || true
 
+# >>> route-args
+# Extra ssh options for the node's current route (direct / Tailscale): one argument per line, "-o" followed
+# by an allowed "Key=Value". Re-read before every (re)connect, so a route switch reaches an open terminal on
+# its next reconnect without interrupting it. bash 3.2 compatible.
+load_route_args() {
+  ROUTE_ARGS=()
+  if [ -z "$ROUTE_ARGS_FILE" ] || [ ! -r "$ROUTE_ARGS_FILE" ]; then return 0; fi
+  local want=0 line
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [ "$want" -eq 1 ]; then
+      want=0
+      case "$line" in
+        *[[:space:]]*) ;;
+        HostName=?*|HostKeyAlias=?*|Port=[0-9]*|ProxyJump=none|ProxyCommand=none) ROUTE_ARGS+=("-o" "$line") ;;
+      esac
+    elif [ "$line" = "-o" ]; then
+      want=1
+    fi
+  done < "$ROUTE_ARGS_FILE"
+  return 0
+}
+# <<< route-args
+
 QUICK_FAILS=0
+LAST_ROUTE=""
 while true; do
   STARTED_AT=$(date +%s)
+  load_route_args
+  ROUTE_NOW="默认线路"
+  for a in ${ROUTE_ARGS[@]+"${ROUTE_ARGS[@]}"}; do
+    case "$a" in HostName=*) ROUTE_NOW="${a#HostName=}" ;; esac
+  done
+  if [ -n "$LAST_ROUTE" ] && [ "$ROUTE_NOW" != "$LAST_ROUTE" ]; then
+    printf "\r\n\033[38;5;244m[TAKT] 线路已切换，本次连接经由 %s\033[0m\r\n" "$ROUTE_NOW"
+  fi
+  LAST_ROUTE="$ROUTE_NOW"
   /usr/bin/ssh -tt \
     -o ControlMaster=no \
     -o ControlPath=none \
@@ -60,6 +96,7 @@ while true; do
     -o TCPKeepAlive=yes \
     -o IPQoS=none \
     -o ConnectTimeout=10 \
+    ${ROUTE_ARGS[@]+"${ROUTE_ARGS[@]}"} \
     "$SSH_HOST" "$REMOTE_SCRIPT"
   EXIT_CODE=$?
   reset_term_modes

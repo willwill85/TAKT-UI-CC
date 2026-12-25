@@ -9,6 +9,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { sshArgsFor } = require('./route-selector');
 
 const USAGE_PROBE_PY = String.raw`
 import os, sys, json, time, re, subprocess, base64, fcntl
@@ -252,6 +253,7 @@ function createUsagePoller({ loadNodes, runCmd, configFile, sshOpts = [], isNode
     let result;
     try {
       const r = await runCmd('ssh', [
+        ...sshArgsFor(node, { mux: true }),
         ...sshOpts,
         '-o', 'ConnectTimeout=6',
         '-o', 'ClearAllForwardings=yes',

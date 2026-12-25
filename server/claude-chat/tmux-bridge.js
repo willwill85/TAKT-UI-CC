@@ -1,5 +1,7 @@
 'use strict';
 
+const { sshArgsFor } = require('../route-selector');
+
 function shSingleQuote(str) {
   return `'${String(str).replace(/'/g, `'\\''`)}'`;
 }
@@ -501,6 +503,7 @@ async function sendTmuxInput({
   if (Array.isArray(rawKeys) && rawKeys.length > 0) {
     const keyArgs = rawKeys.map((k) => shSingleQuote(k)).join(' ');
     const r = await runCmd('ssh', [
+      ...sshArgsFor(sshHost, { mux: true }),
       ...sshOpts,
       sshHost,
       `tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} ${keyArgs}`,
@@ -565,6 +568,7 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
 `.trim();
   const pyB64 = Buffer.from(py, 'utf8').toString('base64');
   const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
     ...sshOpts,
     sshHost,
     `python3 -c "import base64;exec(base64.b64decode('${pyB64}'))"`,
@@ -607,7 +611,7 @@ async function launchClaudeInTmux({
   const qc = shSingleQuote(cwd || '/root/work');
   const qs = shSingleQuote(tmuxSess);
   const ensureCmd = `mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- ${shSingleQuote(cmd)}; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter`;
-  const r = await runCmd('ssh', [...sshOpts, sshHost, ensureCmd], 6000);
+  const r = await runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, ensureCmd], 6000);
   return { ok: r.exitCode === 0, cmd, via: 'tmux', error: r.exitCode === 0 ? '' : (r.stderr || '').trim() };
 }
 

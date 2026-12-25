@@ -26,6 +26,7 @@ const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
 const { createUsagePoller } = require('./usage-probe');
+const { createRouteSelector } = require('./route-selector');
 
 // node-pty and ws come from this repo's node_modules (npm install). Older installs borrowed them from a global
 // dsh package; that copy is only used as a fallback when it exists.
@@ -109,7 +110,25 @@ function shSingleQuote(str) {
   return `'${String(str).replace(/'/g, `'\\''`)}'`;
 }
 
+// Automatic SSH route per node (direct / Tailscale) and the shared background SSH connection of each node.
+// Every ssh call for a node starts with sshArgsFor(node) — { mux: true } for non-interactive background calls.
+const routeSelector = createRouteSelector({
+  loadNodes,
+  saveNodes,
+  runDir: path.join(BASE_TAKT_DIR, 'run'),
+  socketDir: SSH_SOCKET_DIR,
+}).start();
+function sshArgsFor(nodeOrHost, opts) {
+  return routeSelector.sshArgsFor(nodeOrHost, opts);
+}
+
 function runCmd(cmd, args, timeoutMs = 8000) {
+  // ssh goes through the route selector: route args when a caller forgot sshArgsFor(), dead-master cleanup
+  if (cmd === 'ssh' && routeSelector) return routeSelector.runSsh(args, timeoutMs, spawnCmd);
+  return spawnCmd(cmd, args, timeoutMs);
+}
+
+function spawnCmd(cmd, args, timeoutMs = 8000) {
   const isBgSsh = cmd === 'ssh' && Array.isArray(args) && args.includes('-Nf');
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
@@ -345,8 +364,9 @@ async function provisionLinuxNode(node) {
   const sock = nodeTunnelSock(node);
 
   await closeLegacyTunnelSock(node.sshHost);
-  await runCmd('ssh', ['-S', sock, '-O', 'exit', node.sshHost], 2500);
+  await runCmd('ssh', ['-S', sock, '-O', 'exit', ...sshArgsFor(node), node.sshHost], 2500);
   const tunRes = await runCmd('ssh', [
+    ...sshArgsFor(node),
     '-M', '-S', sock, '-Nf',
     '-o', 'ConnectTimeout=5',
     '-o', 'ExitOnForwardFailure=no',
@@ -452,6 +472,7 @@ print(json.dumps({"ok": True, "workDir": work_dir, "mcpUrl": mcp_url, "syncthing
 
   const b64 = Buffer.from(setupPy, 'utf8').toString('base64');
   const remRes = await runCmd('ssh', [
+    ...sshArgsFor(node, { mux: true }),
     '-o', 'ConnectTimeout=5',
     '-o', 'ClearAllForwardings=yes',
     node.sshHost,
@@ -1007,6 +1028,7 @@ async function syncSingleNodeToSqlite(node, customTitles) {
     const py = buildRemoteScanPy(remoteRoot);
     const b64 = Buffer.from(py, 'utf8').toString('base64');
     const r = await runCmd('ssh', [
+      ...sshArgsFor(node, { mux: true }),
       '-o', 'ConnectTimeout=4',
       '-o', 'ClearAllForwardings=yes',
       node.sshHost,
@@ -1263,7 +1285,8 @@ function getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId,
 
   const launcherScript = path.join(__dirname, 'native-ssh-session.sh');
   const requestedPtyCwd = node.localWorkDir || LOCAL_WORK_DIR;
-  const ptyProc = pty.spawn('/bin/bash', [launcherScript, String(tabId), targetCwd, targetSshHost], {
+  const routeArgsFile = targetSshHost && targetSshHost === node.sshHost ? routeSelector.argsFileFor(node) : '';
+  const ptyProc = pty.spawn('/bin/bash', [launcherScript, String(tabId), targetCwd, targetSshHost, routeArgsFile], {
     name: 'xterm-256color',
     cols: 120,
     rows: 36,
@@ -1345,6 +1368,7 @@ function closePtyTab(tabId, explicitNodeId) {
   chatHub.closeTab(tabId, (node && node.id) || explicitNodeId || '');
   if (targetHost) {
     runCmd('ssh', [
+      ...sshArgsFor(node && node.sshHost === targetHost ? node : targetHost, { mux: true }),
       '-o', 'ConnectTimeout=3',
       '-o', 'ClearAllForwardings=yes',
       targetHost,
@@ -1739,6 +1763,8 @@ async function getCombinedSystemStatus() {
       needBytes: mcpData?.diskSync?.needBytes || 0,
     },
     healing: Boolean(mcpData?.healing),
+    // current SSH route + p50 per node id: { route, label, p50, relayed, mode }
+    routes: routeSelector.statusMap(),
     timestamp: Date.now(),
   };
 }
@@ -1935,19 +1961,18 @@ function buildDocktermRemotePy(cfg) {
   return DOCKTERM_REMOTE_PY.replace('CFG_B64', JSON.stringify(cfgB64));
 }
 
-// One multiplexed SSH connection per node for metadata/file/transcript reads
+// Options of metadata/file/transcript reads; they share the node's background connection through
+// sshArgsFor(node, { mux: true }), which goes first (ssh uses the first value of an option)
 const DOCKTERM_SSH_OPTS = [
   '-o', 'ConnectTimeout=4',
   '-o', 'BatchMode=yes',
-  '-o', 'ControlMaster=auto',
-  '-o', 'ControlPath=/tmp/takt-chat-mux-%r@%h:%p',
-  '-o', 'ControlPersist=120s',
   '-o', 'ClearAllForwardings=yes',
 ];
 
 async function runDocktermRemotePy(host, cfg, timeoutMs) {
   const b64 = Buffer.from(buildDocktermRemotePy(cfg), 'utf8').toString('base64');
   const r = await runCmd('ssh', [
+    ...sshArgsFor(host, { mux: true }),
     ...DOCKTERM_SSH_OPTS,
     host,
     `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`,
@@ -2045,7 +2070,7 @@ function streamSshToFile(host, command, filePath, timeoutMs) {
       try { fs.closeSync(fd); } catch {}
       resolve(ok);
     };
-    const child = spawn('ssh', [...DOCKTERM_SSH_OPTS, host, command], {
+    const child = spawn('ssh', [...sshArgsFor(host, { mux: true }), ...DOCKTERM_SSH_OPTS, host, command], {
       env: {
         ...process.env,
         PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
@@ -2105,7 +2130,7 @@ async function ensureRemoteFileCopy(node, remotePath, maxBytes = REMOTE_PREVIEW_
 
   const job = (async () => {
     const q = remoteShellPath(rp);
-    const st = await runCmd('ssh', [...DOCKTERM_SSH_OPTS, node.sshHost, `stat -L -c '%s %Y %F' -- ${q}`], 8000);
+    const st = await runCmd('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, `stat -L -c '%s %Y %F' -- ${q}`], 8000);
     const m = (st.stdout.trim().split('\n').pop() || '').match(/^(\d+) (\d+) (.+)$/);
     if (st.exitCode !== 0 || !m) return { ok: false, error: `Mac 本地和节点 ${node.badge || node.id} 上都没有找到这个文件`, missing: true };
     const size = Number(m[1]);
@@ -2275,7 +2300,7 @@ function uploadChatAttachment(node, cwd, rawName, stream, size) {
       clearTimeout(timer);
       resolve(r);
     };
-    const child = spawn('ssh', [...DOCKTERM_SSH_OPTS, node.sshHost, cmd], {
+    const child = spawn('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, cmd], {
       env: {
         ...process.env,
         PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
@@ -2638,7 +2663,7 @@ const server = http.createServer(async (req, res) => {
       } catch {}
       const sock = nodeTunnelSock({ id });
       if (fs.existsSync(sock) && targetNode && targetNode.sshHost) {
-        await runCmd('ssh', ['-S', sock, '-O', 'exit', targetNode.sshHost], 2000).catch(() => {});
+        await runCmd('ssh', ['-S', sock, '-O', 'exit', ...sshArgsFor(targetNode), targetNode.sshHost], 2000).catch(() => {});
       }
       try { fs.unlinkSync(sock); } catch {}
       if (targetNode) await closeLegacyTunnelSock(targetNode.sshHost).catch(() => {});
@@ -2677,7 +2702,7 @@ const server = http.createServer(async (req, res) => {
       await fsp.mkdir(localDir, { recursive: true });
       upsertProjectInSqlite(node, remoteDir, rawName, 1);
       if (node.enabled && node.sshHost) {
-        await runCmd('ssh', ['-o', 'ConnectTimeout=4', '-o', 'ClearAllForwardings=yes', node.sshHost, `mkdir -p ${shSingleQuote(remoteDir)}`], 5000);
+        await runCmd('ssh', [...sshArgsFor(node, { mux: true }), '-o', 'ConnectTimeout=4', '-o', 'ClearAllForwardings=yes', node.sshHost, `mkdir -p ${shSingleQuote(remoteDir)}`], 5000);
       }
       sendJson(res, 200, {
         ok: true,
@@ -2730,6 +2755,7 @@ const server = http.createServer(async (req, res) => {
         const lineJson = JSON.stringify({ type: 'custom-title', customTitle: title });
         const b64Line = Buffer.from(lineJson + '\n', 'utf8').toString('base64');
         runCmd('ssh', [
+          ...sshArgsFor(node, { mux: true }),
           '-o', 'ConnectTimeout=3',
           '-o', 'ClearAllForwardings=yes',
           node.sshHost,
@@ -2754,6 +2780,7 @@ const server = http.createServer(async (req, res) => {
       closePtyTab(sid, node.id);
       if (node && node.enabled && node.sshHost) {
         await runCmd('ssh', [
+          ...sshArgsFor(node, { mux: true }),
           '-o', 'ConnectTimeout=4',
           '-o', 'ClearAllForwardings=yes',
           node.sshHost,
@@ -3241,7 +3268,8 @@ const server = http.createServer(async (req, res) => {
       const node = getNodeById(body.nodeId || body.sshHost);
       const sshHost = String(body.sshHost || node.sshHost || '').trim();
       const launcherScript = path.join(__dirname, 'native-ssh-session.sh');
-      const cmdStr = `/bin/bash ${shSingleQuote(launcherScript)} ${shSingleQuote(tabId)} ${shSingleQuote(cwd)} ${shSingleQuote(sshHost)}`;
+      const routeArgsFile = sshHost && sshHost === node.sshHost ? routeSelector.argsFileFor(node) : '';
+      const cmdStr = `/bin/bash ${shSingleQuote(launcherScript)} ${shSingleQuote(tabId)} ${shSingleQuote(cwd)} ${shSingleQuote(sshHost)} ${shSingleQuote(routeArgsFile)}`;
       const osa = `tell application "Terminal"
         activate
         do script ${JSON.stringify(cmdStr)}
@@ -3250,6 +3278,9 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, { ok: true });
       return;
     }
+
+    // API: SSH route per node (GET /api/routes[?probe=1], POST /api/routes {nodeId, mode, probe}), see route-selector.js
+    if (await routeSelector.handleApi(req, res, u, { readJsonBody, sendJson })) return;
 
     // API: Bottom Status Bar
     if (req.method === 'GET' && u.pathname === '/api/status') {
