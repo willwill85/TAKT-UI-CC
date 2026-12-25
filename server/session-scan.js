@@ -21,7 +21,7 @@ T0 = time.time()
 # whole-file title searches stop after this many seconds; the rest is finished by the next scans
 BUDGET_S = 3.0
 CHUNK = 256 * 1024
-CACHE_V = 3
+CACHE_V = 4
 prev_fp = sys.argv[1] if len(sys.argv) > 1 else ""
 
 work_root = __WORK_ROOT__
@@ -196,7 +196,8 @@ def apply_lines(rec, lines):
             txt = txt.strip()
         if obj.get("isCompactSummary") or obj.get("isMeta") or txt.startswith(CONTINUED_PREFIX):
             continue
-        if txt and not txt.startswith("<local-command") and not txt.startswith("<command-name>") and not txt.startswith("<relay"):
+        # injected, tag-wrapped messages (<local-command…>, <command-name>, <wake …>, <task-notification>, …) are not prompts
+        if txt and not (txt.startswith("<") and txt[1:2].isalpha() and txt[1:2].islower()):
             rec["turns"] += 1
             clean = " ".join(txt.split())
             if not rec["firstUser"]:

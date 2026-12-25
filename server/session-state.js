@@ -283,7 +283,7 @@ function needsYou(s) {
 // ---------------------------------------------------------------------------------------------------------
 const CONTINUED_PREFIX = 'This session is being continued from a previous conversation';
 const TITLE_PROMPT_PREFIX = 'Name this chat from the user';
-const NOT_A_PROMPT_RE = /^(?:<(?:local-command|command-name|command-message|command-args|relay|bash-input|bash-stdout|bash-stderr|system-reminder|task-notification|user-memory-input)|\[Request interrupted by user|Caveat: The messages below were generated)/;
+const NOT_A_PROMPT_RE = /^(?:<[a-z][\w-]*[\s>/]|<(?:local-command|command-name|command-message|command-args|relay|bash-input|bash-stdout|bash-stderr|system-reminder|task-notification|user-memory-input)|\[Request interrupted by user|Caveat: The messages below were generated)/;
 
 function isRealUserPrompt(text) {
   const t = String(text || '').trim();
