@@ -8,6 +8,7 @@
     let mountEl = null;
     let convSlot = null;
     let compSlot = null;
+    let panelView = null;
     let convView = null;
     let compView = null;
     let activeTabId = '';
@@ -118,7 +119,7 @@
           renderRaf = 0;
         }
         convView.render(tv, { full: true });
-        compView.render(tv);
+        renderComposer(tv);
         return;
       }
       if (renderRaf) return;
@@ -127,7 +128,7 @@
         const cur = activeView();
         if (!cur || mountEl.hidden) return;
         convView.render(cur);
-        compView.render(cur);
+        renderComposer(cur);
       });
     }
 
@@ -138,7 +139,7 @@
       const cached = metaByNode.get(key);
       if (!force && cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
         tv.offlineMeta = cached;
-        if (activeView() === tv && compView) compView.render(tv);
+        if (activeView() === tv && compView) renderComposer(tv);
         return;
       }
       try {
@@ -160,7 +161,7 @@
         };
         metaByNode.set(key, meta);
         tv.offlineMeta = meta;
-        if (activeView() === tv && compView) compView.render(tv);
+        if (activeView() === tv && compView) renderComposer(tv);
         if (activeView() === tv && convView) convView.render(tv);
       } catch {}
     }
@@ -252,7 +253,7 @@
           syncTabObj(tv);
           if (activeView() === tv && convView) {
             convView.prependEventsPreserveScroll(tv);
-            compView.render(tv);
+            renderComposer(tv);
           }
           return;
         }
@@ -449,6 +450,26 @@
           },
         },
       });
+      mountPanel();
+    }
+
+    function renderComposer(tv) {
+      compView.render(tv);
+      if (!panelView || !tv) return;
+      const el = document.activeElement;
+      const idle = !el || el === document.body || (compView && compView.isFocused() && !tv.draft);
+      panelView.render((tv.state && tv.state.panel) || null, { focus: idle });
+    }
+
+    function mountPanel() {
+      panelView = window.TaktChatPanel ? window.TaktChatPanel.createPanelView({
+        mountEl: compSlot,
+        onKeys: (keys) => {
+          const tv = activeView();
+          if (tv) sendWs(tv, { type: 'panel_key', keys });
+        },
+        onClosed: () => { if (compView) compView.focusInput(); },
+      }) : null;
     }
 
     function sendAnswer(action) {
@@ -482,7 +503,7 @@
         // the tab already on screen (clicked again, or back from the terminal) is updated, not rebuilt
         convView.render(tv, { full: renderedTabId !== tv.tabId });
         renderedTabId = tv.tabId;
-        compView.render(tv);
+        renderComposer(tv);
         compView.focusInput();
       }
       loadOfflineMeta(tv, false);

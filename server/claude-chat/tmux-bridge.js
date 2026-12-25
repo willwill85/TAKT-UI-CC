@@ -1,10 +1,8 @@
 'use strict';
 
 const { sshArgsFor } = require('../route-selector');
-
-function shSingleQuote(str) {
-  return `'${String(str).replace(/'/g, `'\\''`)}'`;
-}
+const { shSingleQuote } = require('./shell-quote');
+const { buildComposeCommand, parseComposeResult } = require('./compose-send');
 
 const CLAUDE_SPINNER_LINE_RE = /^\s*[·✢✳✶✻✽∗*]\s+\S[^\n]{0,80}…/;
 const CLAUDE_NUMBERED_OPT_RE = /^\s*(❯)?\s*(\d+)\.\s*(?:\[(x| )\]\s*)?(.+?)\s*$/;
@@ -206,6 +204,55 @@ function parseClaudeAsk(screenText) {
     freeTextIndex,
     cursorRow: cursorPos,
     numbered,
+  };
+}
+
+// A slash command's own screen (/status, /config, /model, /resume …): it opens under a "▔▔▔" rule, takes the
+// place of the input box and ends with a line of key hints. It is not a question from Claude, so it must not
+// be read as one (/effort used to show up as "Allow / Deny").
+function isPanelRule(t) {
+  return t.length >= 20 && /^▔+$/.test(t);
+}
+
+function parseClaudePanel(lines) {
+  let top = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (isPanelRule(String(lines[i] || '').trim())) { top = i; break; }
+  }
+  if (top < 0) return null;
+  const below = lines.slice(top + 1);
+  if (findInputBox(['', ...below])) return null; // the box is back: that rule is old output
+  while (below.length && !below[0].trim()) below.shift();
+  while (below.length && !below[below.length - 1].trim()) below.pop();
+  if (!below.length) return null;
+  const all = below.join('\n');
+  // permission prompts and Claude's own questions stay with parseClaudeAsk
+  if (/^\s*❯?\s*1\.\s+(?:Yes|Allow)\b/im.test(all) || /^\s*❯?\s*\d+\.\s+(?:Type something|Chat about this)/im.test(all)) return null;
+  if (/\bDo you want to\b|\bWould you like to\b/i.test(all)) return null;
+
+  // the hints are the last paragraph, when it names a key
+  let hintFrom = below.length;
+  for (let i = below.length - 1; i >= Math.max(0, below.length - 3); i--) {
+    if (!below[i].trim()) break;
+    hintFrom = i;
+  }
+  let hint = below.slice(hintFrom).map((l) => l.trim()).join(' ');
+  if (!/\b(?:esc|enter|space|tab)\b[^·]*\bto\b/i.test(hint)) {
+    hint = '';
+    hintFrom = below.length;
+  }
+  const first = below[0].trim();
+  const tabs = first.split(/\s{2,}/).filter(Boolean);
+  const body = below.slice(1, hintFrom);
+  while (body.length && !body[0].trim()) body.shift();
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  const indents = body.filter((l) => l.trim()).map((l) => (l.match(/^\s*/) || [''])[0].length);
+  const cut = indents.length ? Math.min(...indents) : 0;
+  return {
+    title: tabs[0] || first,
+    tabs: tabs.length > 2 ? tabs.slice(1) : [],
+    lines: body.map((l) => l.slice(cut)).slice(0, 80),
+    hint,
   };
 }
 
@@ -456,8 +503,9 @@ function classifyClaudeScreen(rawScreen) {
   const lastText = lastLines.join('\n');
 
   let status = 'idle';
+  const panel = parseClaudePanel(lines);
   const screenTail = lines.filter((l) => l.trim()).slice(-14);
-  const asking = [lastLines, screenTail].some((ls) => /\bEsc to cancel\b/i.test(ls.join('\n')) || ls.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l))));
+  const asking = !panel && [lastLines, screenTail].some((ls) => /\bEsc to cancel\b/i.test(ls.join('\n')) || ls.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l))));
   if (asking) status = 'asking';
   else if (/\besc to interrupt\b/i.test(lastText) || lastLines.some((l) => CLAUDE_SPINNER_LINE_RE.test(l)) || findRunningSpinner(lines) >= 0) status = 'working';
 
@@ -477,7 +525,7 @@ function classifyClaudeScreen(rawScreen) {
     })
     .slice(-8);
 
-  return { status, ask, permissionMode, tail: tailLines.join('\n'), activity, liveText };
+  return { status, ask, panel, permissionMode, tail: tailLines.join('\n'), activity, liveText };
 }
 
 function moveKeys(delta) {
@@ -620,6 +668,45 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
   return { ok: r.exitCode === 0 && !info.stuck, via: 'tmux', stuck: Boolean(info.stuck), waited: info.waited || 0 };
 }
 
+/** A message from the conversation view: see compose-send.js */
+async function sendComposed({ sshHost, tmuxSess, text, claudeRunning = true, isAsk = false, runCmd, sshOpts = [] }) {
+  if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
+  const delay = Math.min(1.5, 0.09 + text.length / 20000);
+  const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
+    ...sshOpts,
+    sshHost,
+    buildComposeCommand({ sess: tmuxSess, text, delay, claude: Boolean(claudeRunning), isAsk: Boolean(isAsk) }),
+  ], 20000);
+  return parseComposeResult(r);
+}
+
+const PANEL_KEYS = new Set(['Up', 'Down', 'Left', 'Right', 'Enter', 'Escape', 'Space', 'Tab', 'BTab', 'BSpace', 'PPage', 'NPage', 'Home', 'End']);
+const PANEL_CTRL_RE = /^C-[a-z]$/;
+
+/**
+ * Keys for an open command panel; the node only sends them while a panel is really on screen (an Enter or
+ * Esc that arrives late must not reach the input box or stop Claude). Returns the screen afterwards.
+ */
+async function sendPanelKeys({ sshHost, tmuxSess, keys, runCmd, sshOpts = [] }) {
+  if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
+  const t = shSingleQuote(`=${tmuxSess}:`);
+  const cmds = [];
+  for (const k of (Array.isArray(keys) ? keys : []).slice(0, 40)) {
+    const key = String(k);
+    if (PANEL_KEYS.has(key) || (PANEL_CTRL_RE.test(key) && !/^C-[cdz]$/.test(key))) cmds.push(`tmux send-keys -t ${t} ${key}`);
+    else if ([...key].length === 1 && !/[\x00-\x1f\x7f]/.test(key)) cmds.push(`tmux send-keys -t ${t} -l -- ${shSingleQuote(key)}`);
+  }
+  if (!cmds.length) return { ok: false, error: '不支持的按键' };
+  const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
+    ...sshOpts,
+    sshHost,
+    `if tmux capture-pane -p -t ${t} | grep -q '▔▔▔▔▔▔▔▔▔▔'; then ${cmds.join(' && ')}; sleep 0.18; fi; tmux capture-pane -p -t ${t}`,
+  ], 6000);
+  return { ok: r.exitCode === 0, paneText: String(r.stdout || ''), error: r.exitCode === 0 ? '' : '按键没有送到终端' };
+}
+
 // Always ONE command. The old "claude -r X || claude --session-id X" showed up as two commands in the terminal, and
 // quitting Claude with Ctrl-C (non-zero exit) immediately started a second Claude through the ||.
 function buildClaudeLaunchCmd({ sessionId, resolvedSessionId, jsonlPath, resume = true }) {
@@ -693,6 +780,9 @@ module.exports = {
   normalizeForStreamCompare,
   buildAskKeys,
   askSignature,
+  parseClaudePanel,
+  sendComposed,
+  sendPanelKeys,
   sendTmuxInput,
   launchClaudeInTmux,
   buildClaudeLaunchCmd,

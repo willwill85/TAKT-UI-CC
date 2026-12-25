@@ -4,8 +4,9 @@
   const FALLBACK_COMMANDS = [
     { name: 'clear', description: '清空当前对话上下文（开始新会话）' },
     { name: 'compact', description: '压缩对话上下文，节省 Token' },
-    { name: 'resume', description: '恢复历史会话（会切回终端选择）' },
-    { name: 'model', description: '切换模型（会切回终端选择）' },
+    { name: 'resume', description: '恢复历史会话' },
+    { name: 'model', description: '切换模型' },
+    { name: 'effort', description: '调整思考强度' },
     { name: 'status', description: '查看会话与账户状态' },
     { name: 'cost', description: '查看本次会话的 Token 与费用' },
     { name: 'context', description: '查看上下文占用' },
@@ -13,13 +14,12 @@
     { name: 'review', description: '审查当前代码变更' },
     { name: 'init', description: '为项目生成 / 更新 CLAUDE.md' },
     { name: 'memory', description: '编辑 CLAUDE.md 记忆' },
-    { name: 'permissions', description: '查看或修改工具权限（会切回终端）' },
-    { name: 'mcp', description: '管理 MCP 服务（会切回终端）' },
+    { name: 'permissions', description: '查看或修改工具权限' },
+    { name: 'mcp', description: '管理 MCP 服务' },
     { name: 'doctor', description: '诊断 Claude Code 环境' },
     { name: 'help', description: '显示内置命令帮助' },
   ];
 
-  const TUI_PICKER_SLASH_RE = /^\/(resume|permissions|theme|config|mcp|agents|hooks|vim|login|logout|rewind|export)\b/i;
 
   function createComposerView({ mountEl, actions }) {
     const Act = window.TaktChatActivity;
@@ -222,6 +222,22 @@
       return out;
     }
 
+    // The first match is what Enter runs: exact name, then names starting with the text, then names containing
+    // it, and only then descriptions ("/co" must offer /compact and /cost before a command that mentions "code")
+    function rankSlash(list, query) {
+      if (!query) return list;
+      const score = (c) => {
+        const n = c.name.toLowerCase();
+        if (n === query) return 0;
+        if (n.startsWith(query)) return 1;
+        if (n.split(/[:\-_]/).some((p) => p.startsWith(query))) return 2;
+        if (n.includes(query)) return 3;
+        return c.description && c.description.toLowerCase().includes(query) ? 4 : -1;
+      };
+      return list.map((c, i) => ({ c, i, s: score(c) })).filter((x) => x.s >= 0)
+        .sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.c);
+    }
+
     function updateSlashMenu() {
       const val = textarea.value;
       if (!val.startsWith('/') || val.includes('\n') || val.slice(1).includes(' ')) {
@@ -230,9 +246,7 @@
         return;
       }
       const query = val.slice(1).toLowerCase();
-      slashMatches = allSlashCommands().filter((c) => (
-        !query || c.name.toLowerCase().includes(query) || (c.description && c.description.toLowerCase().includes(query))
-      )).slice(0, 40);
+      slashMatches = rankSlash(allSlashCommands(), query).slice(0, 40);
 
       if (!slashMatches.length) {
         slashMenu.hidden = true;
@@ -246,6 +260,21 @@
         </button>
       `).join('');
       slashMenu.hidden = false;
+      const cur = slashMenu.querySelector('.is-focus');
+      if (cur) cur.scrollIntoView({ block: 'nearest' });
+    }
+
+    // Enter or a click runs the command; one that needs arguments ("<name>") is only filled in, as is any with Tab
+    function runSlash(idx) {
+      const cmd = slashMatches[idx];
+      if (!cmd) return;
+      if (/^\s*</.test(String(cmd.argumentHint || ''))) {
+        acceptSlash(idx);
+        return;
+      }
+      textarea.value = `/${cmd.name}`;
+      if (currentTab) currentTab.draft = textarea.value;
+      submit();
     }
 
     function acceptSlash(idx) {
@@ -261,7 +290,7 @@
 
     slashMenu.addEventListener('click', (e) => {
       const item = e.target.closest('[data-slash-idx]');
-      if (item) acceptSlash(Number(item.dataset.slashIdx));
+      if (item) runSlash(Number(item.dataset.slashIdx));
     });
 
     function submit() {
@@ -274,6 +303,16 @@
         autoGrow();
         updateSendState();
         actions.onRefresh();
+        return;
+      }
+      // the composer has its own picker for these two
+      if ((text === '/model' || text === '/effort') && !modelBtn.disabled) {
+        textarea.value = '';
+        currentTab.draft = '';
+        slashMenu.hidden = true;
+        autoGrow();
+        updateSendState();
+        if (openPopover !== 'model') modelBtn.click();
         return;
       }
       // Enter while an image uploads would send without it and drop the upload
@@ -298,7 +337,6 @@
         currentTab.histCursor = -1;
       }
 
-      const openTerminalAfter = TUI_PICKER_SLASH_RE.test(text);
       // the suggestion on screen belongs to the turn that just ended; a state update in flight may still carry it
       currentTab.suggestionAtSend = String((currentTab.state && currentTab.state.suggestion) || '').trim();
       currentTab.suggestionHoldUntil = Date.now() + 8000;
@@ -314,9 +352,6 @@
       renderAttachments();
       autoGrow();
       updateSendState();
-      if (openTerminalAfter) {
-        actions.onSwitchTerminal();
-      }
     }
 
     sendBtn.addEventListener('click', submit);
@@ -330,6 +365,7 @@
       if (currentTab) currentTab.draft = textarea.value;
       autoGrow();
       updateSendState();
+      slashIdx = 0;
       updateSlashMenu();
     });
 
@@ -358,6 +394,11 @@
         if (e.key === 'Tab') {
           e.preventDefault();
           acceptSlash(slashIdx);
+          return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          runSlash(slashIdx);
           return;
         }
       }

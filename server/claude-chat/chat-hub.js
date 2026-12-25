@@ -15,6 +15,8 @@ const {
   buildAskKeys,
   askSignature,
   sendTmuxInput,
+  sendComposed,
+  sendPanelKeys,
   launchClaudeInTmux,
 } = require('./tmux-bridge');
 
@@ -123,6 +125,7 @@ function createChatHub({
       tmuxAlive: s.tmuxAlive,
       status: s.status,
       ask: s.ask,
+      panel: s.claudeRunning && !s.stale ? (s.panel || null) : null,
       tail: s.tail,
       activity: s.activity || '',
       liveStreamText: s.liveStreamText || '',
@@ -257,6 +260,7 @@ function createChatHub({
         const sc = classifyClaudeScreen(localTab.scrollback.slice(-40).join(''));
         s.status = sc.status;
         s.ask = sc.ask;
+        s.panel = sc.panel;
         s.tail = sc.tail;
         s.activity = sc.activity || '';
         if (sc.permissionMode) s.screenMode = sc.permissionMode;
@@ -288,6 +292,7 @@ function createChatHub({
     }
 
     const sc = classifyClaudeScreen(paneText);
+    const panelBefore = JSON.stringify(s.panel || null);
     const stateSigBefore = JSON.stringify({
       claudeRunning: s.claudeRunning,
       status: s.status,
@@ -309,6 +314,7 @@ function createChatHub({
     // pushed off the bottom by the background-task panel)
     if (s.status === 'idle' && s.proc && s.proc.status === 'busy' && s.claudeRunning) s.status = 'working';
     s.ask = sc.ask;
+    s.panel = sc.panel;
     s.tail = sc.tail;
     s.activity = sc.activity || '';
     s.screenMode = sc.permissionMode || '';
@@ -407,7 +413,7 @@ function createChatHub({
         jsonlPath: s.jsonlPath,
         suggestion: s.suggestion || '',
       });
-      if (pendingChanged || stateSigBefore !== stateSigAfter) {
+      if (pendingChanged || stateSigBefore !== stateSigAfter || panelBefore !== JSON.stringify(s.panel || null)) {
         broadcast(s, { type: 'state', state: buildPublicState(s) });
       }
     }
@@ -562,6 +568,13 @@ function createChatHub({
         }
       }
     }
+  }
+
+  // keys and messages of one tab reach its terminal one after the other
+  function inOrder(s, job) {
+    const run = (s.inputChain || Promise.resolve()).then(job, job);
+    s.inputChain = run.catch(() => {});
+    return run;
   }
 
   function wakeSession(s) {
@@ -835,11 +848,6 @@ function createChatHub({
       const attLines = atts.map((a) => `[附件] ${a.remotePath}`);
       const fullText = [rawText, ...attLines].filter(Boolean).join('\n');
 
-      // Use bracketed paste for multi-line, long text, or slash commands
-      const usePaste = fullText.includes('\n') || fullText.length > 400 || fullText.startsWith('/');
-      const payload = usePaste ? `\x1b[200~${fullText}\x1b[201~` : fullText;
-      const enterDelayMs = Math.min(1500, 90 + Math.ceil(fullText.length / 20));
-
       const pendingEntry = {
         id: msg.clientId || `pending-${Date.now()}`,
         text: rawText || atts.map((a) => `[附件] ${a.name}`).join('\n'),
@@ -856,24 +864,22 @@ function createChatHub({
 
       // Always through tmux (one multiplexed ssh): writing into the tab's local pty loses the text while that
       // pty's ssh is reconnecting (input is flushed, or eaten by the "press Enter to retry" prompt), and the
-      // tmux path reports failure instead
-      const sent = await sendTmuxInput({
+      // tmux path reports failure instead. One message at a time per tab: two at once would mix in the input box
+      const sent = await inOrder(s, () => sendComposed({
         sshHost: s.sshHost,
-        tabId: s.tabId,
         tmuxSess,
-        text: payload,
-        submitEnter: true,
-        enterDelayMs,
-        activePtyTabs: null,
+        text: fullText,
+        claudeRunning: s.claudeRunning,
+        isAsk: Boolean(s.ask),
         runCmd,
         sshOpts,
-      });
+      }));
 
       pendingEntry.inflight = false;
       pendingEntry.sentAt = Date.now();
       if (!sent.ok && sent.stuck) {
         pendingEntry.failed = 'pasting';
-        sendWs(ws, { type: 'toast', level: 'error', message: 'Claude Code 一直显示「Pasting…」，消息没有提交，可切到终端查看' });
+        sendWs(ws, { type: 'toast', level: 'error', message: sent.error });
       } else if (!sent.ok) {
         pendingEntry.failed = 'error';
         sendWs(ws, { type: 'toast', level: 'error', message: sent.error || '发送失败' });
@@ -890,6 +896,21 @@ function createChatHub({
       }
       wakeSession(s);
       reconcileWatchers(s.sshHost);
+      return;
+    }
+
+    if (type === 'panel_key') {
+      if (!s.panel) return;
+      const r = await inOrder(s, () => sendPanelKeys({ sshHost: s.sshHost, tmuxSess, keys: msg.keys, runCmd, sshOpts }));
+      if (!r.ok) {
+        sendWs(ws, { type: 'toast', level: 'error', message: r.error || '按键没有送到终端' });
+      } else {
+        const sc = classifyClaudeScreen(r.paneText);
+        s.panel = sc.panel;
+        s.ask = sc.ask;
+        broadcast(s, { type: 'state', state: buildPublicState(s) });
+      }
+      wakeSession(s);
       return;
     }
 
@@ -962,16 +983,7 @@ function createChatHub({
       const cmdName = type === 'set_model' ? '/model' : '/effort';
       const val = String(type === 'set_model' ? (msg.model || '') : (msg.effort || '')).trim();
       if (!val) return;
-      const r = await sendTmuxInput({
-        sshHost: s.sshHost,
-        tabId: s.tabId,
-        tmuxSess,
-        text: `${cmdName} ${val}`,
-        submitEnter: true,
-        activePtyTabs: null,
-        runCmd,
-        sshOpts,
-      });
+      const r = await inOrder(s, () => sendComposed({ sshHost: s.sshHost, tmuxSess, text: `${cmdName} ${val}`, runCmd, sshOpts }));
       if (!r.ok) {
         sendWs(ws, { type: 'toast', level: 'error', message: r.error || `执行 ${cmdName} 失败` });
       } else {
