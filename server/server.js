@@ -26,6 +26,7 @@ const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
 const { createUsagePoller } = require('./usage-probe');
+const { createProjectTransfer } = require('./project-transfer');
 
 // node-pty and ws come from this repo's node_modules (npm install). Older installs borrowed them from a global
 // dsh package; that copy is only used as a fallback when it exists.
@@ -1990,6 +1991,24 @@ const usagePoller = createUsagePoller({
 });
 usagePoller.start();
 
+// 项目流转: copy / move a project (and its Claude transcripts) between nodes, see project-transfer.js
+const projectTransfer = createProjectTransfer({
+  getNode: (id) => loadNodes().find((n) => n.id === id) || null,
+  // route selection plugs in here: sshArgsFor: (node) => sshArgsFor(node), returning ssh options + destination
+  // (anything else, or null, falls back to node.sshHost)
+  sshArgsFor: null,
+  registerProject: (node, remotePath) => upsertProjectInSqlite(node, remotePath, path.basename(remotePath), 1),
+  markProjectRemoved: (node, remotePath) => {
+    const clean = normalizeToTopProjectPath(node, remotePath);
+    if (clean !== remotePath) return; // a sub-directory moved away: its project stays
+    const now = Date.now();
+    workbenchDb.prepare('UPDATE projects SET deleted = 1, pinned_visible = 0, updated_at = ? WHERE key = ?').run(now, `${node.id}::${clean}`);
+    workbenchDb.prepare('UPDATE sessions SET deleted = 1, updated_at = ? WHERE node_id = ? AND project_path = ?').run(now, node.id, clean);
+  },
+  refreshNode: (node) => syncSingleNodeToSqlite(node, loadCustomSessionTitles()),
+  log: (msg) => console.log(`[transfer] ${msg}`),
+});
+
 // ============================================================================
 // 4C. Local copies on the Mac: remote files, inline chat images, Claude usage/models
 //     Everything the UI previews or opens is read from the Mac's disk. Files outside the
@@ -2690,6 +2709,12 @@ const server = http.createServer(async (req, res) => {
         path: remoteDir,
         name: rawName,
       });
+      return;
+    }
+
+    // API: 项目流转 — POST /api/transfer/check, POST /api/transfer, GET|DELETE /api/transfer/:id (project-transfer.js)
+    if (u.pathname === '/api/transfer' || u.pathname.startsWith('/api/transfer/')) {
+      await projectTransfer.handleHttp(req, res, u);
       return;
     }
 

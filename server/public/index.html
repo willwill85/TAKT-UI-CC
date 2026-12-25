@@ -2082,6 +2082,29 @@
     .st-preview { border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-app); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     .st-preview p { margin: 0; font-size: var(--t-body); color: var(--text-primary); line-height: 1.55; }
     .st-preview code { font-family: var(--font-mono); font-size: var(--t-ui); background: var(--bg-active); padding: 1px 5px; border-radius: 4px; }
+    /* ==== 项目流转 (project transfer dialog #transferDialog; logic: "项目流转" block in the script) ==== */
+    #transferDialog [hidden] { display: none !important; }
+    .xfer-section { display: flex; flex-direction: column; gap: 10px; }
+    .xfer-src { font-size: var(--t-meta); color: var(--text-secondary); font-family: var(--font-mono); word-break: break-all; line-height: 1.5; }
+    .xfer-field { display: flex; flex-direction: column; gap: 4px; }
+    .xfer-field > span { font-size: var(--t-meta); color: var(--text-secondary); }
+    #transferDialog textarea.dialog-input { height: auto; min-height: 46px; padding: 6px 10px; resize: vertical; font-family: var(--font-mono); font-size: var(--t-meta); line-height: 1.5; }
+    .xfer-check { display: flex; align-items: flex-start; gap: 7px; font-size: var(--t-ui); color: var(--text-primary); line-height: 1.45; cursor: pointer; }
+    .xfer-check input { margin: 2px 0 0; accent-color: var(--accent); flex-shrink: 0; }
+    .xfer-box { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border-hairline); border-radius: var(--radius-sm); background: var(--bg-input); font-size: var(--t-meta); color: var(--text-secondary); line-height: 1.5; }
+    label.xfer-box { flex-direction: row; }
+    .xfer-box.xfer-danger { border-color: var(--danger); background: var(--danger-bg); color: var(--text-primary); }
+    .xfer-note { font-size: var(--t-meta); color: var(--text-muted); line-height: 1.5; }
+    .xfer-note code, .xfer-check code, .xfer-box code { font-family: var(--font-mono); background: var(--bg-active); padding: 0 4px; border-radius: 3px; }
+    .xfer-warn { color: var(--warning); }
+    .xfer-err { color: var(--danger); }
+    .xfer-ok { color: var(--status-online); }
+    .xfer-phase, .xfer-stats { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+    .xfer-phase { font-size: var(--t-ui); color: var(--text-primary); }
+    .xfer-stats { font-size: var(--t-meta); color: var(--text-secondary); }
+    .xfer-bar { height: 4px; border-radius: 999px; background: var(--bg-active); overflow: hidden; }
+    .xfer-bar > i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width 0.4s ease; }
+    /* ==== end 项目流转 ==== */
   </style>
 <script>
 /* TAKT appearance module: theme / accent / font / layout settings, persisted in localStorage. */
@@ -2714,6 +2737,49 @@
       </div>
     </div>
   </dialog>
+
+  <!-- ==== 项目流转 (project transfer) dialog: logic in the "项目流转" script block, server/project-transfer.js ==== -->
+  <dialog id="transferDialog" class="ag-dialog" aria-labelledby="transferDialogTitle" style="width: 480px;">
+    <div class="dialog-box">
+      <h3 id="transferDialogTitle">
+        <svg class="icon" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+        <span id="xferTitle">复制到其他机器</span>
+      </h3>
+      <div class="xfer-src" id="xferSrc"></div>
+      <div class="xfer-section" id="xferForm">
+        <label class="xfer-field"><span>目标机器</span><select class="dialog-input" id="xferNode"></select></label>
+        <label class="xfer-field"><span>目标路径</span><input type="text" class="dialog-input" id="xferPath" spellcheck="false" autocomplete="off" /></label>
+        <label class="xfer-check"><input type="checkbox" id="xferHistory" checked /><span>包含 Claude 对话记录（到目标机器后可用 <code>claude -r</code> 继续）</span></label>
+        <label class="xfer-field"><span>排除（逗号或换行分隔；不带 / 的规则匹配任意层级的同名文件或目录）</span><textarea class="dialog-input" id="xferExcludes" rows="2" spellcheck="false"></textarea></label>
+        <label class="xfer-check"><input type="checkbox" id="xferMove" /><span>移动：复制并校验无误后，删除源目录</span></label>
+        <div class="xfer-box xfer-danger" id="xferMoveBox" hidden>
+          <div>移动会删除源机器上的整个目录，包括被排除的文件（如 node_modules）。源机器上的对话记录会移到 <code>~/.claude/takt-moved/</code>。输入项目名 <b id="xferConfirmName"></b> 确认：</div>
+          <input type="text" class="dialog-input" id="xferConfirm" spellcheck="false" autocomplete="off" />
+        </div>
+        <div class="xfer-box" id="xferCheck"></div>
+        <label class="xfer-check xfer-box xfer-danger" id="xferConflict" hidden><input type="checkbox" id="xferOverwrite" /><span id="xferConflictText"></span></label>
+        <div class="xfer-note" id="xferSyncNote"></div>
+      </div>
+      <div class="xfer-section" id="xferProgress" hidden>
+        <div class="xfer-phase"><span id="xferPhase"></span><span id="xferElapsed"></span></div>
+        <div class="xfer-bar"><i id="xferBar"></i></div>
+        <div class="xfer-stats" id="xferStats"></div>
+        <div class="xfer-note" id="xferWire"></div>
+      </div>
+      <div class="xfer-section" id="xferResult" hidden>
+        <div class="xfer-box" id="xferResultText"></div>
+        <label class="xfer-field" id="xferResumeRow"><span>在目标机器打开</span><select class="dialog-input" id="xferResume"></select></label>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn" id="xferClose">取消</button>
+        <button type="button" class="btn" id="xferBack" hidden>返回</button>
+        <button type="button" class="btn" id="xferCancelJob" hidden>取消传输</button>
+        <button type="button" class="btn btn-primary" id="xferStart" disabled>开始复制</button>
+        <button type="button" class="btn btn-primary" id="xferOpen" hidden>在目标机器打开</button>
+      </div>
+    </div>
+  </dialog>
+  <!-- ==== end 项目流转 ==== -->
 
   <div class="toast-msg" id="toastMsg"></div>
 
@@ -3500,6 +3566,14 @@
               await tagApi('PUT', '/api/project-tag', { projectKey: key, tagId: '' });
             }));
           }
+          // 项目流转 (see the "项目流转" block): not offered for a machine's whole work dir
+          if (folder.path !== folder.remoteWorkDir) {
+            menu.appendChild(menuSep());
+            menu.appendChild(menuItem(`${SVG_ICONS.copy}<span>复制到其他机器…</span>`, () => {
+              closeTagMenu();
+              openProjectTransferDialog(folder);
+            }));
+          }
         });
       }
 
@@ -4170,6 +4244,373 @@
           mode: 'claude',
         });
       }
+
+      // ============================================================================
+      // 项目流转 (project transfer): 「复制到其他机器…」 in the project menu (openAssignTagMenu).
+      // Copies or moves a project to another machine, optionally with its Claude conversations.
+      // Markup: #transferDialog · styles: .xfer-* · server: server/project-transfer.js
+      //   POST /api/transfer/check · POST /api/transfer · GET|DELETE /api/transfer/:id
+      // ============================================================================
+      // same list as DEFAULT_EXCLUDES in server/project-transfer.js
+      const XFER_DEFAULT_EXCLUDES = ['node_modules', '.venv', 'venv', '__pycache__', 'build', 'dist', '.next', '.expo', 'Pods', 'DerivedData', '*.pyc', '.DS_Store'];
+      const xferDialog = document.getElementById('transferDialog');
+      const xfer = { folder: null, report: null, seq: 0, checkTimer: 0, checking: false, pathEdited: false, job: null, pollTimer: 0 };
+      const xferEl = (id) => document.getElementById(id);
+
+      function xferSize(n) {
+        const v = Number(n) || 0;
+        return v >= 1024 ** 3 ? (v / 1024 ** 3).toFixed(2) + ' GB' : formatBytes(v);
+      }
+      function xferNum(n) {
+        return (Number(n) || 0).toLocaleString('en-US');
+      }
+      function xferDuration(sec) {
+        const s = Math.max(0, Math.round(Number(sec) || 0));
+        if (s < 60) return s + ' 秒';
+        if (s < 3600) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+        return Math.floor(s / 3600) + ' 小时 ' + Math.floor((s % 3600) / 60) + ' 分';
+      }
+      // same path relative to the target machine's work dir
+      function xferDefaultPath(folder, node) {
+        const srcRoot = String(folder.remoteWorkDir || '/root/work').replace(/\/+$/, '');
+        const dstRoot = String((node && node.remoteWorkDir) || '/root/work').replace(/\/+$/, '');
+        const rel = folder.path.startsWith(srcRoot + '/') ? folder.path.slice(srcRoot.length) : '/' + folder.path.split('/').pop();
+        return dstRoot + rel;
+      }
+      function xferBody() {
+        return {
+          srcNodeId: xfer.folder.nodeId,
+          srcPath: xfer.folder.path,
+          dstNodeId: xferEl('xferNode').value,
+          dstPath: xferEl('xferPath').value.trim(),
+          includeHistory: xferEl('xferHistory').checked,
+          move: xferEl('xferMove').checked,
+          excludes: xferEl('xferExcludes').value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean),
+          overwrite: xferEl('xferOverwrite').checked,
+          confirmName: xferEl('xferConfirm').value.trim(),
+        };
+      }
+      async function xferApi(method, url, body) {
+        const res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        let data = null;
+        try { data = await res.json(); } catch {}
+        return { ...(data || { ok: false, error: 'HTTP ' + res.status }), httpStatus: res.status };
+      }
+
+      function xferView(view) {
+        const j = xfer.job;
+        xferEl('xferForm').hidden = view !== 'form';
+        xferEl('xferProgress').hidden = view !== 'progress';
+        xferEl('xferResult').hidden = view !== 'result';
+        xferEl('xferStart').hidden = view !== 'form';
+        xferEl('xferCancelJob').hidden = view !== 'progress';
+        xferEl('xferOpen').hidden = !(view === 'result' && j && j.state === 'done');
+        xferEl('xferBack').hidden = !(view === 'result' && j && j.state !== 'done' && xfer.folder);
+        xferEl('xferClose').textContent = view === 'form' ? '取消' : (view === 'progress' ? '后台运行' : '关闭');
+      }
+
+      function openProjectTransferDialog(folder) {
+        if (xfer.job && xfer.job.state === 'running') {
+          if (!xfer.folder || xfer.folder.path !== folder.path || xfer.folder.nodeId !== folder.nodeId) {
+            showToast('已有一个项目在流转中，完成后再开始新的', 3000);
+          }
+          xferShowJob();
+          xferDialog.showModal();
+          return;
+        }
+        xfer.folder = folder;
+        xfer.job = null;
+        xfer.report = null;
+        xfer.pathEdited = false;
+        xferEl('xferSrc').textContent = '源：[' + (folder.nodeBadge || folder.nodeId) + '] ' + folder.path;
+        const sel = xferEl('xferNode');
+        sel.innerHTML = '';
+        const targets = nodesData.filter((n) => n.id !== folder.nodeId);
+        for (const n of targets) {
+          const o = document.createElement('option');
+          o.value = n.id;
+          o.textContent = (n.badge || n.id) + ' · ' + (n.name || '') + (n.sshHost ? (n.online ? '' : ' · 离线') : '（未绑定 SSH）');
+          o.disabled = !n.sshHost;
+          sel.appendChild(o);
+        }
+        const first = targets.find((n) => n.sshHost && n.online) || targets.find((n) => n.sshHost);
+        if (first) sel.value = first.id;
+        xferEl('xferPath').value = first ? xferDefaultPath(folder, first) : '';
+        xferEl('xferHistory').checked = true;
+        xferEl('xferMove').checked = false;
+        xferEl('xferConfirm').value = '';
+        xferEl('xferOverwrite').checked = false;
+        xferEl('xferExcludes').value = XFER_DEFAULT_EXCLUDES.join(', ');
+        xferEl('xferConfirmName').textContent = folder.path.split('/').pop();
+        xferEl('xferConflict').hidden = true;
+        xferEl('xferSyncNote').textContent = '';
+        xferView('form');
+        xferDialog.showModal();
+        if (!first) {
+          xferEl('xferCheck').innerHTML = '<div class="xfer-err">没有其他绑定了 SSH 的机器，先在「机器」里添加一台。</div>';
+          xferUpdateStart();
+          return;
+        }
+        xferScheduleCheck(0);
+      }
+
+      function xferScheduleCheck(delay) {
+        clearTimeout(xfer.checkTimer);
+        xfer.seq += 1; // drops the answer of a check still in flight
+        xfer.report = null;
+        xfer.checking = true;
+        xferUpdateStart();
+        xferEl('xferCheck').innerHTML = '<div class="xfer-note">检查两台机器…</div>';
+        xfer.checkTimer = setTimeout(xferRunCheck, delay);
+      }
+      async function xferRunCheck() {
+        if (!xfer.folder || !xferEl('xferNode').value) {
+          xfer.checking = false;
+          return;
+        }
+        const seq = ++xfer.seq;
+        let data;
+        try {
+          data = await xferApi('POST', '/api/transfer/check', xferBody());
+        } catch (err) {
+          data = { ok: false, error: '检查失败：' + err.message };
+        }
+        if (seq !== xfer.seq) return;
+        xfer.checking = false;
+        xfer.report = data && data.ok ? data : null;
+        xferRenderCheck(data);
+        xferUpdateStart();
+      }
+
+      function xferRenderCheck(data) {
+        const box = xferEl('xferCheck');
+        const conflict = xferEl('xferConflict');
+        if (!data || !data.ok) {
+          box.innerHTML = '<div class="xfer-err">' + escapeHtml((data && data.error) || '检查失败') + '</div>';
+          conflict.hidden = true;
+          return;
+        }
+        const s = data.src;
+        const d = data.dst;
+        const h = data.history;
+        const rows = [
+          '项目文件：' + xferNum(s.files) + ' 个 · ' + xferSize(s.bytes) + (s.estimate ? '（估算）' : '') +
+            (data.excludes.length ? '（已按 ' + data.excludes.length + ' 条规则排除）' : ''),
+        ];
+        if (h.included) rows.push(h.sessionCount ? '对话记录：' + h.sessionCount + ' 个 · ' + xferSize(h.bytes) : '对话记录：没有找到这个项目的对话');
+        rows.push(!d.exists ? '目标目录不存在，将新建：' + d.path : (d.entries ? '目标目录已存在（' + (d.entries >= 1000 ? '1000+' : d.entries) + ' 项）' : '目标目录已存在（空）'));
+        rows.push('目标可用空间 ' + (d.freeBytes == null ? '未知' : xferSize(d.freeBytes)) + ' · 传输压缩 ' + data.compression);
+        box.innerHTML = rows.map((r) => '<div>' + escapeHtml(r) + '</div>').join('') +
+          data.warnings.map((w) => '<div class="xfer-warn">' + escapeHtml(w) + '</div>').join('') +
+          data.errors.map((e) => '<div class="xfer-err">' + escapeHtml(e) + '</div>').join('');
+        conflict.hidden = !(data.conflict && data.canStart);
+        if (!data.conflict) xferEl('xferOverwrite').checked = false;
+        xferEl('xferConflictText').textContent = '目标目录已存在且不为空（' + d.sample.slice(0, 3).join('、') + (d.entries > 3 ? ' 等' : '') +
+          '）。勾选确认覆盖：同名文件会被替换，目标里的其他文件保留。';
+        xferEl('xferSyncNote').textContent = '目标目录会像平常一样经 Syncthing 同步到本机的「' + (d.localWorkAlias || 'work') + '」文件夹。';
+      }
+
+      function xferUpdateStart() {
+        const move = xferEl('xferMove').checked;
+        const r = xfer.report;
+        xferEl('xferMoveBox').hidden = !move;
+        xferEl('xferStart').textContent = move ? '开始移动' : '开始复制';
+        if (!xfer.job) xferEl('xferTitle').textContent = move ? '移动到其他机器' : '复制到其他机器';
+        const ok = Boolean(r && r.canStart && !xfer.checking &&
+          (!r.conflict || xferEl('xferOverwrite').checked) &&
+          (!move || xferEl('xferConfirm').value.trim() === r.confirmName));
+        xferEl('xferStart').disabled = !ok;
+      }
+
+      async function xferStart() {
+        if (xferEl('xferStart').disabled || !xfer.folder) return;
+        xferEl('xferStart').disabled = true;
+        xferEl('xferStart').textContent = '正在开始…';
+        let data;
+        try {
+          data = await xferApi('POST', '/api/transfer', xferBody());
+        } catch (err) {
+          data = { ok: false, error: err.message };
+        }
+        if (!data.ok || !data.job) {
+          if (data.check) {
+            xfer.report = data.check;
+            xferRenderCheck(data.check);
+          }
+          showToast(data.error || '无法开始', 4000);
+          xferUpdateStart();
+          return;
+        }
+        xfer.job = data.job;
+        xferShowJob();
+        xferPoll();
+      }
+
+      function xferShowJob() {
+        const j = xfer.job;
+        if (!j) return;
+        xferEl('xferTitle').textContent = (j.move ? '移动' : '复制') + '到 [' + j.dst.badge + ']';
+        xferEl('xferSrc').textContent = '[' + j.src.badge + '] ' + j.src.path + '  →  [' + j.dst.badge + '] ' + j.dst.path;
+        if (j.state === 'running') {
+          xferView('progress');
+          const p = j.progress;
+          const copying = j.phase === 'copy';
+          let frac = 1;
+          if (copying) frac = p.expectedBytes > 0 ? p.rawBytes / p.expectedBytes : (p.expectedFiles > 0 ? p.files / p.expectedFiles : 0);
+          xferEl('xferPhase').textContent = j.phaseLabel + (copying ? ' · ' + Math.min(99, Math.floor(frac * 100)) + '%' : '…');
+          xferEl('xferElapsed').textContent = xferDuration(j.elapsedMs / 1000);
+          xferEl('xferBar').style.width = Math.max(2, Math.min(100, Math.round(frac * 100))) + '%';
+          xferEl('xferStats').innerHTML = '<span>' + escapeHtml(xferSize(p.rawBytes) + ' / ' + xferSize(p.expectedBytes) + (p.estimate ? '（估）' : '') +
+            ' · ' + xferNum(p.files) + ' / ' + xferNum(p.expectedFiles) + ' 个文件') + '</span><span>' +
+            escapeHtml(xferSize(p.rawSpeed) + '/s' + (p.etaSec ? ' · 剩余约 ' + xferDuration(p.etaSec) : '')) + '</span>';
+          xferEl('xferWire').textContent = '线路上已传 ' + xferSize(p.wireBytes) + '（' + j.compression + ' 压缩后，' + xferSize(p.speed) + '/s）。关闭窗口不影响传输。';
+          xferEl('xferCancelJob').disabled = !j.cancellable;
+          return;
+        }
+        xferView('result');
+        const rows = [];
+        if (j.state === 'done') {
+          rows.push('<div class="xfer-ok">' + escapeHtml((j.move ? '已移动到 ' : '已复制到 ') + '[' + j.dst.badge + '] ' + j.dst.path) + '</div>');
+          if (j.verify && j.verify.src) {
+            rows.push('<div>' + escapeHtml('项目文件：' + xferNum(j.verify.src.files) + ' 个 · ' + xferSize(j.verify.src.bytes) + (j.verify.ok ? '，两边校验一致' : '')) + '</div>');
+          }
+          if (j.history) rows.push('<div>' + escapeHtml('对话记录：' + j.history.sessionCount + ' 个，cwd 已改为新路径') + '</div>');
+          if (j.sourceDeleted) {
+            rows.push('<div>' + escapeHtml('源目录已删除' + (j.history && j.history.archivedTo ? '；源机器上的对话记录移到了 ' + j.history.archivedTo : '')) + '</div>');
+          }
+          rows.push('<div class="xfer-note">' + escapeHtml('同步到本机「' + (j.dst.localWorkAlias || 'work') + '」文件夹由 Syncthing 完成，可能还需要一会儿。') + '</div>');
+        } else {
+          rows.push('<div class="xfer-err">' + escapeHtml(j.state === 'cancelled' ? '已取消' : '失败：' + (j.error || '未知错误')) + '</div>');
+        }
+        for (const w of j.warnings || []) rows.push('<div class="xfer-warn">' + escapeHtml(w) + '</div>');
+        xferEl('xferResultText').innerHTML = rows.join('');
+        xferEl('xferResumeRow').hidden = j.state !== 'done';
+        const sel = xferEl('xferResume');
+        if (j.state === 'done' && sel.dataset.job !== j.id) {
+          sel.dataset.job = j.id;
+          sel.innerHTML = '';
+          const add = (value, text) => {
+            const o = document.createElement('option');
+            o.value = value;
+            o.textContent = text;
+            sel.appendChild(o);
+          };
+          add('', '新对话');
+          const titles = new Map(((xfer.folder && xfer.folder.sessions) || []).map((s) => [s.id, s.title]));
+          for (const s of (j.history && j.history.sessions) || []) {
+            add(s.id, '继续：' + cleanSessionTitle(titles.get(s.id) || '', s.id) + ' · ' + formatRelativeTime(s.mtime));
+          }
+        }
+      }
+
+      function xferPoll() {
+        clearTimeout(xfer.pollTimer);
+        const j = xfer.job;
+        if (!j || j.state !== 'running') return;
+        xfer.pollTimer = setTimeout(async () => {
+          try {
+            const data = await xferApi('GET', '/api/transfer/' + encodeURIComponent(j.id));
+            if (data.ok && data.job) xfer.job = data.job;
+            else if (data.httpStatus === 404) {
+              xfer.job = { ...j, state: 'failed', phase: 'failed', error: '任务已不存在（服务可能重启过），请检查目标机器上的目录' };
+            }
+          } catch {}
+          if (xfer.job.state === 'running') {
+            if (xferDialog.open) xferShowJob();
+            xferPoll();
+            return;
+          }
+          xferShowJob();
+          loadProjectTree();
+          if (!xferDialog.open) {
+            const f = xfer.job;
+            showToast(f.state === 'done' ? '项目流转完成：[' + f.dst.badge + '] ' + f.dst.path : (f.state === 'cancelled' ? '项目流转已取消' : '项目流转失败：' + f.error), 5000);
+          }
+        }, 1000);
+      }
+
+      async function xferCancel() {
+        const j = xfer.job;
+        if (!j || !j.cancellable) return;
+        if (!confirm('取消这次流转？目标机器上新建的部分副本会被清理（原本就存在的目标目录保留）。')) return;
+        xferEl('xferCancelJob').disabled = true;
+        let data;
+        try {
+          data = await xferApi('DELETE', '/api/transfer/' + encodeURIComponent(j.id));
+        } catch (err) {
+          data = { ok: false, error: err.message };
+        }
+        if (data.ok && data.job) xfer.job = data.job;
+        else showToast(data.error || '取消失败', 4000);
+        xferShowJob();
+      }
+
+      function xferOpenOnTarget() {
+        const j = xfer.job;
+        if (!j || j.state !== 'done') return;
+        const node = getNodeInfo(j.dst.nodeId);
+        const sid = xferEl('xferResume').value;
+        xferDialog.close();
+        if (!node.sshHost) {
+          showToast('目标机器没有绑定 SSH Host');
+          return;
+        }
+        if (!sid) {
+          startNewConversationInProject(j.dst.path, j.dst.path.split('/').pop(), node.id);
+          return;
+        }
+        const copied = ((j.history && j.history.sessions) || []).find((x) => x.id === sid) || {};
+        const srcSess = ((xfer.folder && xfer.folder.sessions) || []).find((x) => x.id === sid);
+        const key = node.id + '::' + j.dst.path;
+        visibleProjectKeys.add(key);
+        collapsedProjects.delete(key);
+        saveCollapsedProjects();
+        openOrSwitchTerminalTab({
+          tabId: tabs.has(sid) ? generateUUID() : sid, // the source machine's tab may still be open under this id
+          sessionId: sid,
+          title: srcSess ? cleanSessionTitle(srcSess.title, sid) : '对话 ' + sid.slice(0, 8),
+          cwd: copied.cwd || j.dst.path,
+          nodeId: node.id,
+          nodeBadge: node.badge,
+          sshHost: node.sshHost,
+          localWorkAlias: node.localWorkAlias,
+          resume: true,
+          mode: 'claude',
+        });
+      }
+
+      xferEl('xferNode').addEventListener('change', () => {
+        if (!xfer.pathEdited && xfer.folder) xferEl('xferPath').value = xferDefaultPath(xfer.folder, getNodeInfo(xferEl('xferNode').value));
+        xferScheduleCheck(0);
+      });
+      xferEl('xferPath').addEventListener('input', () => {
+        xfer.pathEdited = true;
+        xferScheduleCheck(700);
+      });
+      xferEl('xferExcludes').addEventListener('input', () => xferScheduleCheck(900));
+      xferEl('xferHistory').addEventListener('change', () => xferScheduleCheck(0));
+      xferEl('xferMove').addEventListener('change', () => xferScheduleCheck(0));
+      xferEl('xferOverwrite').addEventListener('change', xferUpdateStart);
+      xferEl('xferConfirm').addEventListener('input', xferUpdateStart);
+      xferEl('xferStart').addEventListener('click', xferStart);
+      xferEl('xferCancelJob').addEventListener('click', xferCancel);
+      xferEl('xferOpen').addEventListener('click', xferOpenOnTarget);
+      xferEl('xferClose').addEventListener('click', () => xferDialog.close());
+      xferEl('xferBack').addEventListener('click', () => {
+        xfer.job = null;
+        xferEl('xferSrc').textContent = '源：[' + (xfer.folder.nodeBadge || xfer.folder.nodeId) + '] ' + xfer.folder.path;
+        xferView('form');
+        xferScheduleCheck(0);
+      });
+      xferDialog.addEventListener('close', () => {
+        clearTimeout(xfer.checkTimer);
+        syncNativeTerminalGeometry();
+      });
+      // ==== end 项目流转 ====
 
       // ============================================================================
       // 7. Center Panel: Dual-Engine (Native SwiftTerm + Web xterm) Terminal Manager
