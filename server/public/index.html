@@ -3880,6 +3880,36 @@
         try { localStorage.setItem('takt_view_modes', JSON.stringify(savedViewModes)); } catch {}
       }
 
+      // The app's open tabs, kept on this Mac: its terminals are unknown to the server (/api/tree openTabs only
+      // lists web terminals), so quitting or updating the app used to lose every tab. Nothing is saved before the
+      // old list was read back.
+      const OPEN_TABS_KEY = 'takt_open_tabs';
+      let openTabsRestored = false;
+      function persistOpenTabs() {
+        if (!hasNativeHost || !openTabsRestored) return;
+        const list = Array.from(tabs.values(), (t) => ({
+          tabId: t.tabId, sessionId: t.sessionId, title: t.title, cwd: t.cwd, nodeId: t.nodeId, mode: t.mode, resume: t.resume,
+        }));
+        try { localStorage.setItem(OPEN_TABS_KEY, JSON.stringify({ active: activeTabId, tabs: list })); } catch {}
+      }
+      // The saved tab that was active is returned; only that one connects, the others when they are selected
+      function restoreOpenTabs() {
+        if (openTabsRestored || !nodesData.length) return '';
+        openTabsRestored = true;
+        if (!hasNativeHost) return '';
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(OPEN_TABS_KEY) || 'null'); } catch {}
+        const list = saved && Array.isArray(saved.tabs) ? saved.tabs.slice(0, 40) : [];
+        let last = '';
+        for (const t of list) {
+          if (!t || !t.tabId || tabs.has(t.tabId) || !nodesData.some((n) => n.id === t.nodeId)) continue;
+          openOrSwitchTerminalTab({ ...t, activate: false });
+          last = t.tabId;
+        }
+        if (activeTabId) { renderTabBar(); return ''; } // the user was faster
+        return tabs.has(saved && saved.active) ? saved.active : last;
+      }
+
       function getFolderKey(folder) {
         return folder.key || `${folder.nodeId || (nodesData[0] && nodesData[0].id) || 'default'}::${folder.path}`;
       }
@@ -4327,6 +4357,8 @@
                 visibleProjectKeys.add(getFolderKey(foldersData[0]));
               }
             }
+            const savedActive = restoreOpenTabs();
+            if (savedActive) activateTerminalTab(savedActive);
             if (Array.isArray(data.openTabs)) {
               const firstNode = nodesData[0] || {};
               let lastRestoredTabId = '';
@@ -6014,6 +6046,7 @@
           return;
         }
         tabBarSig = sig;
+        persistOpenTabs();
         bar.innerHTML = '';
 
         for (const [tabId, t] of tabs.entries()) {
