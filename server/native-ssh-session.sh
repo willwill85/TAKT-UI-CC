@@ -65,6 +65,42 @@ flush_input() {
 # session is up and restores this setting when it exits.
 stty -echo 2>/dev/null || true
 
+# >>> reconnect
+# A tab nobody watches must come back by itself after an outage: failed attempts are retried automatically
+# with a growing delay (seconds, last value repeats). The countdown can be skipped with Enter; Ctrl-C closes
+# the tab. bash 3.2 compatible: integer "read -t" only.
+SSH_BIN="${TAKT_SSH_BIN:-/usr/bin/ssh}"
+RETRY_DELAYS="${TAKT_RETRY_DELAYS:-5 10 20 30 60}"
+
+# delay before the next attempt after $1 failed attempts in a row
+retry_delay() {
+  local i=0 d=5
+  for d in $RETRY_DELAYS; do
+    i=$((i + 1))
+    [ "$i" -ge "$1" ] && break
+  done
+  echo "$d"
+}
+
+# Countdown of $1 seconds with message $2. Returns early when Enter is pressed.
+wait_before_retry() {
+  local left="$1" msg="$2" t0
+  flush_input
+  while [ "$left" -gt 0 ]; do
+    printf '\r\033[K\033[38;5;244m[TAKT] %s %s 秒后自动重连 · 回车立即重连 · Ctrl-C 关闭\033[0m' "$msg" "$left"
+    t0=$(date +%s)
+    if read -r -t 1 _ 2>/dev/null; then
+      break
+    fi
+    # read came back without waiting: stdin is closed (no terminal attached), count down with sleep instead
+    if [ "$(date +%s)" -eq "$t0" ]; then sleep 1; fi
+    left=$((left - 1))
+  done
+  printf '\r\033[K'
+  return 0
+}
+# <<< reconnect
+
 # >>> route-args
 # Extra ssh options for the node's current route (direct / Tailscale): one argument per line, "-o" followed
 # by an allowed "Key=Value". Re-read before every (re)connect, so a route switch reaches an open terminal on
@@ -90,6 +126,7 @@ load_route_args() {
 # <<< route-args
 
 QUICK_FAILS=0
+HINT_SHOWN=0
 LAST_ROUTE=""
 while true; do
   STARTED_AT=$(date +%s)
@@ -104,7 +141,7 @@ while true; do
   LAST_ROUTE="$ROUTE_NOW"
   resolve_tmux_sess
   build_remote_script
-  /usr/bin/ssh -tt \
+  "$SSH_BIN" -tt \
     -o ControlMaster=no \
     -o ControlPath=none \
     -o ClearAllForwardings=yes \
@@ -118,19 +155,23 @@ while true; do
   EXIT_CODE=$?
   reset_term_modes
 
-  # Exit code 255 means the SSH transport failed or dropped. Reconnect automatically after a network blip,
-  # but if it keeps failing right away (bad host name, key rejected, server down) stop and wait for the user.
+  # Exit code 255 means the SSH transport failed or dropped. A drop after a working session retries after 2 s;
+  # attempts that fail right away (link down, host unreachable, key rejected) back off: 5, 10, 20, 30, 60 s ...
+  # and keep retrying, so an unattended tab reconnects on its own once the node is back.
   if [ "$EXIT_CODE" -eq 255 ]; then
-    if [ $(( $(date +%s) - STARTED_AT )) -lt 10 ]; then QUICK_FAILS=$((QUICK_FAILS + 1)); else QUICK_FAILS=0; fi
-    if [ "$QUICK_FAILS" -ge 4 ]; then
-      printf "\r\n\033[31m[TAKT] 连续 %s 次无法连接 %s。\033[0m\r\n检查：ssh %s 在普通终端能否登录？~/.ssh/config、密钥、网络/VPN。\r\n按回车重试，Ctrl-C 关闭。\r\n" "$QUICK_FAILS" "$SSH_HOST" "$SSH_HOST"
-      flush_input
-      read -r _ || break   # stdin closed (no terminal attached): give up instead of looping forever
-      QUICK_FAILS=0
-      continue
+    if [ $(( $(date +%s) - STARTED_AT )) -lt 10 ]; then QUICK_FAILS=$((QUICK_FAILS + 1)); else QUICK_FAILS=0; HINT_SHOWN=0; fi
+    if [ "$QUICK_FAILS" -eq 0 ]; then
+      printf "\r\n\033[38;5;244m[TAKT] SSH 连接中断 (code 255)，会话 (%s) 仍在远端运行。\033[0m\r\n" "$TMUX_SESS"
+      wait_before_retry 2 "正在恢复，"
+    else
+      if [ "$QUICK_FAILS" -ge 4 ] && [ "$HINT_SHOWN" -eq 0 ]; then
+        HINT_SHOWN=1
+        printf "\r\n\033[31m[TAKT] 连续 %s 次无法连接 %s。\033[0m\r\n检查：ssh %s 在普通终端能否登录？~/.ssh/config、密钥、网络/VPN。\r\n" "$QUICK_FAILS" "$SSH_HOST" "$SSH_HOST"
+      else
+        printf "\r\n"
+      fi
+      wait_before_retry "$(retry_delay "$QUICK_FAILS")" "第 $QUICK_FAILS 次无法连接 $SSH_HOST，"
     fi
-    printf "\r\n\033[38;5;244m[TAKT] SSH 连接中断 (code 255)，正在自动重连并恢复会话 (%s)...\033[0m\r\n" "$TMUX_SESS"
-    sleep 1.2
     flush_input
     continue
   fi

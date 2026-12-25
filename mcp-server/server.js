@@ -26,9 +26,34 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { StringDecoder } = require('node:string_decoder');
+
 const cfg = require('../config');
 // Current SSH route of each node (direct / Tailscale), chosen by the workbench server and read from $TAKT_HOME/run/routes.json
 const { sshArgsFor } = require('../server/route-selector');
+const { createUtf8Collector } = require('../server/utf8-text');
+// Tunnel health per node and when a node may be healed (shared with the workbench server)
+const healPolicy = require('../server/heal-policy');
+
+// ----------------------------------------------------------------------------
+// Crash protection: after startup an error is logged and the server keeps serving (a crash drops every MCP
+// call on every node and restarts all tunnels). Only a failure before the HTTP server listens is fatal.
+// ----------------------------------------------------------------------------
+let mcpListening = false;
+const mcpErrorLogTimes = [];
+function logMcpError(where, err) {
+  const now = Date.now();
+  while (mcpErrorLogTimes.length && now - mcpErrorLogTimes[0] > 60000) mcpErrorLogTimes.shift();
+  if (mcpErrorLogTimes.length >= 20) return;
+  mcpErrorLogTimes.push(now);
+  console.error(`[${new Date().toISOString()}] [mac-industrial-mcp] [error] ${where}: ${err && err.stack ? err.stack : String(err)}`);
+}
+process.on('uncaughtException', (err) => {
+  logMcpError('uncaughtException', err);
+  if (!mcpListening && !process.argv.includes('--stdio')) process.exit(1);
+});
+process.on('unhandledRejection', (reason) => logMcpError('unhandledRejection', reason));
 
 const MAC_WORK_DIR = cfg.DEFAULT_WORK_DIR;
 const NODES_CONFIG_PATH = cfg.NODES_FILE;
@@ -77,7 +102,9 @@ try {
   console.warn(`[warn] Skipping mkdir for unavailable default work dir: ${MAC_WORK_DIR}`);
 }
 
-let activeMcpNodeId = null;
+// Node of the MCP request being handled (?node= / X-Takt-Node), per async call chain: concurrent tool calls from
+// different nodes each resolve paths against their own node
+const mcpNodeContext = new AsyncLocalStorage();
 
 function loadConfiguredNodes() {
   try {
@@ -104,7 +131,7 @@ function loadConfiguredNodes() {
   ];
 }
 
-function getActiveNodeConfig(nodeId = activeMcpNodeId) {
+function getActiveNodeConfig(nodeId = mcpNodeContext.getStore() || null) {
   const nodes = loadConfiguredNodes();
   if (nodeId) {
     const found = nodes.find((n) => n.id === nodeId || n.sshHost === nodeId || n.localWorkAlias === nodeId);
@@ -179,41 +206,113 @@ function rewriteScriptPaths(code = '') {
   return String(code).replace(re, (m) => map.get(m));
 }
 
+// Output kept per stream: the last RUN_OUTPUT_MAX_CHARS characters (a chatty command, e.g. a cat of a binary or a
+// find /, must not grow this process until it dies)
+const RUN_OUTPUT_MAX_CHARS = 16 * 1024 * 1024;
+
+function createTailCollector(maxChars) {
+  const decoder = new StringDecoder('utf8');
+  let text = '';
+  let dropped = 0;
+  const trim = (limit) => {
+    if (text.length > limit) {
+      dropped += text.length - maxChars;
+      text = text.slice(text.length - maxChars);
+    }
+  };
+  return {
+    push(chunk) {
+      text += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      trim(maxChars * 1.5);
+    },
+    end() {
+      text += decoder.end();
+      trim(maxChars);
+      return dropped ? `[… ${dropped} characters of earlier output dropped …]\n${text}` : text;
+    },
+  };
+}
+
+/**
+ * Runs a command; resolves { exitCode, stdout, stderr, timedOut }. Output is decoded as UTF-8 per stream (no
+ * U+FFFD where a character straddles two reads). The command runs in its own process group: on timeout the
+ * whole group gets SIGTERM, then SIGKILL 3 s later. When the command exits but something it started in the
+ * background still holds its stdout/stderr, the call resolves 1.5 s after the exit instead of hanging.
+ */
 function runCommand(cmd, args, options = {}) {
   const timeoutMs = options.timeoutMs || 180000;
+  const maxChars = options.maxOutputChars || RUN_OUTPUT_MAX_CHARS;
   const requestedCwd = options.cwd || MAC_WORK_DIR;
   const cwd = fs.existsSync(requestedCwd)
     ? requestedCwd
     : (fs.existsSync(cfg.TAKT_HOME) ? cfg.TAKT_HOME : os.homedir());
   const isBgSsh = cmd === 'ssh' && Array.isArray(args) && args.includes('-Nf');
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, {
-      cwd,
-      env: {
-        ...process.env,
-        PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
-        ...(options.env || {}),
-      },
-      stdio: isBgSsh ? 'ignore' : ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
+    let child;
+    try {
+      child = spawn(cmd, args, {
+        cwd,
+        env: {
+          ...process.env,
+          PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
+          ...(options.env || {}),
+        },
+        stdio: isBgSsh ? 'ignore' : ['ignore', 'pipe', 'pipe'],
+        // own process group, so a timeout can stop everything the command started
+        detached: !isBgSsh,
+      });
+    } catch (err) {
+      resolve({ exitCode: -1, stdout: '', stderr: String((err && err.message) || err), timedOut: false });
+      return;
+    }
+    const stdout = createTailCollector(maxChars);
+    const stderr = createTailCollector(maxChars);
     let timedOut = false;
+    let settled = false;
+    let graceTimer = null;
+    let killTimer = null;
+    const signalGroup = (sig) => {
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        try { child.kill(sig); } catch {}
+      }
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
+      signalGroup('SIGTERM');
+      killTimer = setTimeout(() => signalGroup('SIGKILL'), 3000);
     }, timeoutMs);
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(graceTimer);
+      if (!timedOut) clearTimeout(killTimer);
+      resolve({ exitCode: code ?? 0, stdout: stdout.end(), stderr: stderr.end(), timedOut });
+    };
 
-    if (child.stdout) child.stdout.on('data', (d) => { stdout += d.toString(); });
-    if (child.stderr) child.stderr.on('data', (d) => { stderr += d.toString(); });
+    if (child.stdout) {
+      child.stdout.on('data', (d) => stdout.push(d));
+      child.stdout.on('error', () => {});
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (d) => stderr.push(d));
+      child.stderr.on('error', () => {});
+    }
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ exitCode: -1, stdout, stderr: stderr + '\n' + err.message, timedOut });
+      stderr.push('\n' + err.message);
+      finish(-1);
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code ?? 0, stdout, stderr, timedOut });
+    child.on('exit', (code) => {
+      if (settled) return;
+      graceTimer = setTimeout(() => {
+        try { if (child.stdout) child.stdout.destroy(); } catch {}
+        try { if (child.stderr) child.stderr.destroy(); } catch {}
+        finish(code);
+      }, 1500);
     });
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -1525,8 +1624,9 @@ const VIEWER_HTML = `<!DOCTYPE html>
 
 if (process.argv.includes('--stdio')) {
   let buf = '';
+  process.stdin.setEncoding('utf8');
   process.stdin.on('data', async (chunk) => {
-    buf += chunk.toString();
+    buf += chunk;
     let idx;
     while ((idx = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, idx).trim();
@@ -1604,16 +1704,26 @@ if (process.argv.includes('--stdio')) {
       return;
     }
 
+    // POST /system-heal?nodes=<id,id>: heal those nodes' tunnels, each only if it is not healthy (probed first)
+    // and not healed in the last minute. Without a list: every node whose tunnel failed. Healthy tunnels and
+    // other nodes are never touched.
     if (urlObj.pathname === '/system-heal' && req.method === 'POST') {
-      await runSystemWatchdogCycle(true);
+      let ids = healPolicy.parseNodeList(urlObj.searchParams.get('nodes') || urlObj.searchParams.get('node') || '');
+      if (!ids.length) {
+        ids = Object.values(systemStatusState.nodesStatus || {})
+          .filter((n) => n && (n.tunnel === 'failed' || n.tunnel === 'unknown'))
+          .map((n) => n.id);
+      }
+      await runSystemWatchdogCycle({ healNodes: ids });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.end(JSON.stringify(systemStatusState));
+      res.end(JSON.stringify({ ...systemStatusState, heal: { requested: ids } }));
       return;
     }
 
     if (urlObj.pathname === '/remote-desktop' && (req.method === 'POST' || req.method === 'GET')) {
-      let rawBody = '';
-      for await (const chunk of req) rawBody += chunk.toString();
+      const rawText = createUtf8Collector();
+      for await (const chunk of req) rawText.push(chunk);
+      const rawBody = rawText.end();
       let body = {};
       try { body = rawBody ? JSON.parse(rawBody) : {}; } catch {}
       const action = String(body.action || urlObj.searchParams.get('action') || 'start').trim();
@@ -1639,7 +1749,11 @@ if (process.argv.includes('--stdio')) {
         // Ensure local port forward for webPort is listening; if not, heal tunnel
         const lsofCheck = await runCommand('lsof', ['-nP', `-iTCP:${webPort}`, '-sTCP:LISTEN'], { timeoutMs: 2000 });
         if (lsofCheck.exitCode !== 0 || !lsofCheck.stdout.trim()) {
-          await healNodeTunnel(node, false);
+          // the desktop forward lives on this node's tunnel: rebuild that one tunnel (at most once a minute)
+          const h = nodeHealthFor(node.id);
+          if (!h.lastHealAt || Date.now() - h.lastHealAt >= healPolicy.HEAL_DEFAULTS.minHealGapMs) {
+            Object.assign(h, healPolicy.noteHeal(h, Date.now(), await healNodeTunnel(node)));
+          }
         }
       }
 
@@ -1722,7 +1836,11 @@ if (process.argv.includes('--stdio')) {
         headers['Content-Type'] = mimeMap[ext];
       }
       res.writeHead(200, headers);
-      fs.createReadStream(safePath).pipe(res);
+      const fileStream = fs.createReadStream(safePath);
+      // deleted / replaced between the existence check and the open (Syncthing): close, don't crash
+      fileStream.on('error', () => { try { res.destroy(); } catch {} });
+      res.on('close', () => fileStream.destroy());
+      fileStream.pipe(res);
       return;
     }
 
@@ -1742,22 +1860,16 @@ if (process.argv.includes('--stdio')) {
     }
 
     if ((urlObj.pathname === '/mcp' || urlObj.pathname === '/messages') && req.method === 'POST') {
-      let body = '';
-      req.on('data', (chunk) => { body += chunk.toString(); });
+      const bodyText = createUtf8Collector();
+      req.on('data', (chunk) => bodyText.push(chunk));
+      req.on('error', () => {});
       req.on('end', async () => {
         try {
-          const payload = JSON.parse(body);
+          const payload = JSON.parse(bodyText.end());
           const clientId = urlObj.searchParams.get('clientId');
           const sseEntry = clientId ? sseClients.get(clientId) : null;
           const reqNodeId = urlObj.searchParams.get('node') || req.headers['x-takt-node'] || (sseEntry && sseEntry.nodeId) || null;
-          const prevNode = activeMcpNodeId;
-          activeMcpNodeId = reqNodeId;
-          let resp;
-          try {
-            resp = await handleJsonRpc(payload);
-          } finally {
-            activeMcpNodeId = prevNode;
-          }
+          const resp = await mcpNodeContext.run(reqNodeId, () => handleJsonRpc(payload));
           if (sseEntry && sseEntry.res && resp) {
             sseEntry.res.write(`event: message\ndata: ${JSON.stringify(resp)}\n\n`);
             res.writeHead(202);
@@ -1791,61 +1903,119 @@ if (process.argv.includes('--stdio')) {
     }
     console.error(`[mac-industrial-mcp] HTTP server error: ${err && err.message}`);
   });
+  server.on('clientError', (err, socket) => {
+    try { socket.destroy(); } catch {}
+  });
   server.listen(PORT, BIND_HOST, () => {
+    mcpListening = true;
     console.log(`[mac-industrial-mcp] Listening on http://${BIND_HOST}:${PORT}/mcp (3D Viewer: http://127.0.0.1:${PORT}/viewer)`);
     startBridgeAndTunnelWatchdog();
   });
 }
 
-async function ensureEasyEdaBridgeDetailed() {
-  for (let p = EDA_PORT; p <= EDA_PORT + 9; p++) {
-    const r = await runCommand('curl', ['-s', '--max-time', '1', `http://127.0.0.1:${p}/health`]);
-    if (r.stdout && r.stdout.includes('"easyeda-bridge"')) {
-      try {
-        const parsed = JSON.parse(r.stdout);
-        return { port: p, ok: true, edaConnected: Boolean(parsed.edaConnected), windowCount: Number(parsed.edaWindowCount || 0) };
-      } catch {
-        return { port: p, ok: true, edaConnected: false, windowCount: 0 };
-      }
+// ----------------------------------------------------------------------------
+// EasyEDA bridge (optional external process on EDA_PORT..EDA_PORT+9)
+// Checked in-process with fetch (no curl spawns). The watchdog asks the known port every cycle, scans the port
+// range at most once a minute and starts the bridge at most once per 5 min, never while the copy it started
+// is still running. Tools that need the bridge may start it at once.
+// ----------------------------------------------------------------------------
+const edaBridge = {
+  port: 0,
+  lastScanAt: 0,
+  lastSpawnAt: 0,
+  child: null,
+  info: { port: EDA_PORT, ok: false, edaConnected: false, windowCount: 0 },
+};
+
+async function fetchEdaHealth(port, timeoutMs = 1000) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const text = await res.text();
+    if (!text.includes('"easyeda-bridge"')) return null;
+    try {
+      const parsed = JSON.parse(text);
+      return { port, ok: true, edaConnected: Boolean(parsed.edaConnected), windowCount: Number(parsed.edaWindowCount || 0) };
+    } catch {
+      return { port, ok: true, edaConnected: false, windowCount: 0 };
     }
+  } catch {
+    return null;
   }
+}
+
+async function findEdaBridge() {
+  const ports = [];
+  for (let p = EDA_PORT; p <= EDA_PORT + 9; p++) ports.push(p);
+  const found = await Promise.all(ports.map((p) => fetchEdaHealth(p)));
+  return found.find(Boolean) || null;
+}
+
+function edaBridgeChildAlive() {
+  const c = edaBridge.child;
+  if (!c || c.exitCode !== null || c.signalCode) return false;
+  try {
+    process.kill(c.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function startEdaBridge() {
+  if (edaBridgeChildAlive()) return false;
   const candidates = [
     cfg.EASYEDA_BRIDGE_SCRIPT,
     path.join(cfg.HOME, '.claude/skills/easyeda-api/scripts/bridge-server.mjs'),
     path.join(cfg.TAKT_HOME, 'easyeda-api/scripts/bridge-server.mjs'),
   ].filter(Boolean);
   const bridgeScript = candidates.find((c) => fs.existsSync(c));
-  if (bridgeScript) {
-    const child = spawn(process.execPath, [bridgeScript], {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env },
-    });
+  if (!bridgeScript) return false;
+  try {
+    const child = spawn(process.execPath, [bridgeScript], { detached: true, stdio: 'ignore', env: { ...process.env } });
+    child.on('error', () => {});
     child.unref();
-    await new Promise((r) => setTimeout(r, 1000));
-    for (let p = EDA_PORT; p <= EDA_PORT + 9; p++) {
-      const r = await runCommand('curl', ['-s', '--max-time', '1', `http://127.0.0.1:${p}/health`]);
-      if (r.stdout && r.stdout.includes('"easyeda-bridge"')) {
-        try {
-          const parsed = JSON.parse(r.stdout);
-          return { port: p, ok: true, edaConnected: Boolean(parsed.edaConnected), windowCount: Number(parsed.edaWindowCount || 0) };
-        } catch {
-          return { port: p, ok: true, edaConnected: false, windowCount: 0 };
-        }
-      }
-    }
+    edaBridge.child = child;
+    edaBridge.lastSpawnAt = Date.now();
+    return true;
+  } catch {
+    return false;
   }
-  return { port: EDA_PORT, ok: false, edaConnected: false, windowCount: 0 };
+}
+
+async function ensureEasyEdaBridgeDetailed({ start = true } = {}) {
+  if (edaBridge.port) {
+    const info = await fetchEdaHealth(edaBridge.port);
+    if (info) return (edaBridge.info = info);
+    edaBridge.port = 0;
+  }
+  let info = await findEdaBridge();
+  edaBridge.lastScanAt = Date.now();
+  if (!info && start && startEdaBridge()) {
+    await new Promise((r) => setTimeout(r, 1000));
+    info = await findEdaBridge();
+  }
+  if (info) {
+    edaBridge.port = info.port;
+    return (edaBridge.info = info);
+  }
+  return (edaBridge.info = { port: EDA_PORT, ok: false, edaConnected: false, windowCount: 0 });
 }
 
 async function ensureEasyEdaBridge() {
-  const info = await ensureEasyEdaBridgeDetailed();
+  const info = await ensureEasyEdaBridgeDetailed({ start: true });
   return info.port;
+}
+
+async function checkEdaBridgeForWatchdog() {
+  const now = Date.now();
+  if (edaBridge.port) return ensureEasyEdaBridgeDetailed({ start: false });
+  if (now - edaBridge.lastScanAt < 60000) return edaBridge.info;
+  return ensureEasyEdaBridgeDetailed({ start: now - edaBridge.lastSpawnAt >= 5 * 60000 });
 }
 
 const systemStatusState = {
   ok: false,
-  updatedAt: Date.now(),
+  updatedAt: 0,
   healing: false,
   healCount: 0,
   lastHealAt: null,
@@ -1859,7 +2029,8 @@ const systemStatusState = {
   mcpStatus: {
     ok: false,
     localMcpOk: true,
-    remoteTunnelOk: false,
+    // null until the first watchdog cycle: nobody may act on a start-up default
+    remoteTunnelOk: null,
     edaBridgeOk: false,
     edaClientConnected: false,
     tools: TOOLS.length,
@@ -1877,29 +2048,34 @@ const systemStatusState = {
     outBps: 0,
     address: '',
   },
-  claudeUsage: null,
   nodesStatus: {},
 };
 
 let prevSyncthingSample = null;
-let watchdogRunning = false;
-const lastNodeHealAt = new Map();
-// node id -> JSON of the route args its MCP tunnel was built with (a route switch rebuilds the tunnel once)
-const nodeTunnelRoute = new Map();
 
+let syncthingKeyCache = { at: 0, key: null };
 function getSyncthingApiKey() {
+  if (Date.now() - syncthingKeyCache.at < 60000) return syncthingKeyCache.key;
+  let key = null;
   try {
     const cfgXml = fs.readFileSync(cfg.findSyncthingConfig(), 'utf8');
     const m = cfgXml.match(/<apikey>([^<]+)<\/apikey>/);
-    return m ? m[1].trim() : null;
-  } catch {
-    return null;
-  }
+    key = m ? m[1].trim() : null;
+  } catch {}
+  syncthingKeyCache = { at: Date.now(), key };
+  return key;
 }
 
 async function syncthingGet(apiKey, apiPath) {
-  const r = await runCommand('curl', ['-s', '--max-time', '1.5', '-H', `X-API-Key: ${apiKey}`, `${SYNCTHING_URL}${apiPath}`]);
-  return r.stdout;
+  try {
+    const res = await fetch(`${SYNCTHING_URL}${apiPath}`, {
+      headers: { 'X-API-Key': apiKey },
+      signal: AbortSignal.timeout(1500),
+    });
+    return res.ok ? await res.text() : '';
+  } catch {
+    return '';
+  }
 }
 
 /** Aggregates Syncthing state over every node's folder / device (local Syncthing REST API). */
@@ -1962,155 +2138,56 @@ async function checkSyncthingStatus(nodes = loadConfiguredNodes().filter((n) => 
   } catch {}
 }
 
-// Python probe executed on each remote Linux node (over the node's ssh ControlMaster socket).
+// Python probe run on each node over the node's shared background SSH connection (route-selector mux), so a
+// probe never opens a fresh login while that connection is up. "full" adds the egress / Tailscale checks,
+// which the watchdog asks for at most every 5 min.
 const REMOTE_PROBE_PY = `
-import subprocess, json, urllib.request, glob, os, time, re
-from datetime import datetime
+import json, subprocess, sys, urllib.request
+
+full = len(sys.argv) > 1 and sys.argv[1] == "full"
+
+def run(args, timeout=2):
+    try:
+        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=timeout).stdout
+    except Exception:
+        return ""
 
 pids = []
 max_et = 0
-out = subprocess.run(["ps", "-eo", "pid,etimes,comm,args"], capture_output=True, text=True).stdout
-for line in out.splitlines()[1:]:
-    parts = line.strip().split(None, 3)
+for line in run(["ps", "-eo", "pid,etimes,comm"], 3).splitlines()[1:]:
+    parts = line.split()
     if len(parts) >= 3 and parts[2] == "claude":
-        pids.append(int(parts[0]))
-        et = int(parts[1])
-        if et > max_et: max_et = et
-mcp_ok = False
-try:
-    req = urllib.request.Request(
-        "http://127.0.0.1:${PORT}/mcp",
-        data=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    r = urllib.request.urlopen(req, timeout=1.5).read().decode()
-    mcp_ok = '"result"' in r and '"error"' not in r
-except Exception:
-    pass
-eda_ok = False
-try:
-    r2 = urllib.request.urlopen("http://127.0.0.1:${EDA_PORT}/health", timeout=1.5).read().decode()
-    eda_ok = '"easyeda-bridge"' in r2
-except Exception:
-    pass
-egress = ""
-try:
-    rt = subprocess.run(["ip", "route", "get", "160.79.104.10"], capture_output=True, text=True, timeout=2).stdout
-    m_src = re.search(r"src\\s+(\\S+)", rt)
-    egress = m_src.group(1) if m_src else ""
-except Exception:
-    pass
-
-# Claude usage estimate (cached for 60s; skips api-request-blob and reads tail 1MB max per file)
-home = os.path.expanduser("~")
-now = time.time()
-usage_cache_file = "/tmp/takt-claude-usage-cache.json"
-usage_info = None
-try:
-    if os.path.exists(usage_cache_file) and (now - os.path.getmtime(usage_cache_file)) < 60:
-        usage_info = json.load(open(usage_cache_file, "r", encoding="utf-8"))
-except Exception:
-    usage_info = None
-
-if not usage_info:
-    creds_path = os.path.join(home, ".claude", ".credentials.json")
-    settings_path = os.path.join(home, ".claude", "settings.json")
-    creds_mtime = os.path.getmtime(creds_path) if os.path.exists(creds_path) else 0
-    plan_name = "Claude"
-    is_api_proxy = False
-    try:
-        st = json.load(open(settings_path))
-        if (st.get("env") or {}).get("ANTHROPIC_BASE_URL"):
-            is_api_proxy = True
-            plan_name = "API Proxy"
-    except Exception:
-        pass
-
-    win_5h_start = max(now - 5 * 3600, creds_mtime if not is_api_proxy else 0)
-    win_7d_start = max(now - 7 * 86400, creds_mtime if not is_api_proxy else 0)
-    seen_ids = set()
-    turns_5h = 0; weighted_5h = 0.0; tokens_5h = 0; oldest_5h_ts = None
-    turns_7d = 0; weighted_7d = 0.0; tokens_7d = 0; oldest_7d_ts = None
-
-    for p in glob.glob(os.path.join(home, ".claude", "projects", "*", "*.jsonl")):
         try:
-            st_f = os.stat(p)
-            if st_f.st_mtime < (now - 7 * 86400):
-                continue
-            with open(p, "rb") as fb:
-                if st_f.st_size > 1048576:
-                    fb.seek(st_f.st_size - 1048576)
-                    raw_lines = fb.read().decode("utf-8", errors="replace").splitlines()[1:]
-                else:
-                    raw_lines = fb.read().decode("utf-8", errors="replace").splitlines()
-            for l in raw_lines:
-                if "api-request-blob" in l or '"usage"' not in l or '"assistant"' not in l:
-                    continue
-                d = json.loads(l)
-                if d.get("type") != "assistant":
-                    continue
-                msg = d.get("message") or {}
-                mid = msg.get("id")
-                if not mid or mid in seen_ids:
-                    continue
-                seen_ids.add(mid)
-                ts_str = d.get("timestamp")
-                if not ts_str:
-                    continue
-                ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
-                if ts < win_7d_start:
-                    continue
-                u = msg.get("usage") or {}
-                inp = int(u.get("input_tokens") or 0)
-                cc = int(u.get("cache_creation_input_tokens") or 0)
-                cr = int(u.get("cache_read_input_tokens") or 0)
-                out_t = int(u.get("output_tokens") or 0)
-                raw = inp + cc + cr + out_t
-                if raw <= 0:
-                    continue
-                w = inp * 1.0 + cc * 0.25 + cr * 0.05 + out_t * 4.0
-                turns_7d += 1; weighted_7d += w; tokens_7d += raw
-                if oldest_7d_ts is None or ts < oldest_7d_ts: oldest_7d_ts = ts
-                if ts >= win_5h_start:
-                    turns_5h += 1; weighted_5h += w; tokens_5h += raw
-                    if oldest_5h_ts is None or ts < oldest_5h_ts: oldest_5h_ts = ts
+            pids.append(int(parts[0]))
+            max_et = max(max_et, int(parts[1]))
         except Exception:
             pass
 
-    cap_5h_turns = 250.0 if is_api_proxy else 45.0
-    cap_5h_weight = 2500000.0 if is_api_proxy else 450000.0
-    cap_7d_turns = 2500.0 if is_api_proxy else 450.0
-    cap_7d_weight = 25000000.0 if is_api_proxy else 4500000.0
-    used_5h_pct = min(100, round(max(turns_5h / cap_5h_turns, weighted_5h / cap_5h_weight) * 100))
-    used_7d_pct = min(100, round(max(turns_7d / cap_7d_turns, weighted_7d / cap_7d_weight) * 100))
-    reset_5h_sec = max(0, int((oldest_5h_ts + 5 * 3600) - now)) if oldest_5h_ts else 5 * 3600
-    reset_7d_sec = max(0, int((oldest_7d_ts + 7 * 86400) - now)) if oldest_7d_ts else 7 * 86400
-
-    usage_info = {
-        "plan": plan_name, "source": "session_meter", "authStatus": "ok",
-        "remaining5hPct": max(0, 100 - used_5h_pct), "used5hPct": used_5h_pct, "reset5hSec": reset_5h_sec,
-        "turns5h": turns_5h, "tokens5h": tokens_5h,
-        "remaining7dPct": max(0, 100 - used_7d_pct), "used7dPct": used_7d_pct, "reset7dSec": reset_7d_sec,
-        "turns7d": turns_7d, "tokens7d": tokens_7d,
-    }
+def http_has(url, needle, timeout):
     try:
-        json.dump(usage_info, open(usage_cache_file, "w", encoding="utf-8"))
+        return needle in urllib.request.urlopen(url, timeout=timeout).read(4096).decode("utf-8", "replace")
     except Exception:
-        pass
+        return False
 
-ts_ok = False
-ts_ip = ""
-try:
-    ts_ok = subprocess.run(["systemctl", "is-active", "tailscaled"], capture_output=True, text=True, timeout=2).stdout.strip() == "active"
-    ts_ip_out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=1.5).stdout.strip()
-    if ts_ip_out:
-        ts_ip = ts_ip_out.splitlines()[0].strip()
-except Exception:
-    pass
+# this MCP server's /health through the node's reverse tunnel (a generous timeout: links can be slow)
+mcp_ok = http_has("http://127.0.0.1:${PORT}/health", '"mac-industrial-mcp"', 4)
+eda_ok = http_has("http://127.0.0.1:${EDA_PORT}/health", '"easyeda-bridge"', 2)
+res = {"pids": pids, "count": len(pids), "uptimeSec": max_et, "mcpOk": mcp_ok, "edaOk": eda_ok, "full": full}
 
-print(json.dumps({"pids": pids, "count": len(pids), "uptimeSec": max_et, "mcpOk": mcp_ok, "edaOk": eda_ok,
-                  "egressIp": egress, "tailscaleOk": ts_ok, "tailscaleIp": ts_ip, "usage": usage_info}))
+if full:
+    egress = ""
+    rt = run(["ip", "-4", "route", "show", "default"]).split()
+    if "src" in rt:
+        egress = rt[rt.index("src") + 1]
+    elif "dev" in rt:
+        addr = run(["ip", "-4", "-o", "addr", "show", "dev", rt[rt.index("dev") + 1]]).split()
+        if "inet" in addr:
+            egress = addr[addr.index("inet") + 1].split("/")[0]
+    ts_ok = run(["systemctl", "is-active", "tailscaled"]).strip() == "active"
+    ts_lines = run(["tailscale", "ip", "-4"]).strip().splitlines()
+    res.update({"egressIp": egress, "tailscaleOk": ts_ok, "tailscaleIp": ts_lines[0].strip() if ts_lines else ""})
+
+print(json.dumps(res))
 `.trim();
 
 const REMOTE_PROBE_CMD = `python3 -c "import base64;exec(base64.b64decode('${Buffer.from(REMOTE_PROBE_PY, 'utf8').toString('base64')}'))"`;
@@ -2119,10 +2196,28 @@ function nodeTunnelSock(node) {
   return path.join(SSH_SOCKET_DIR, `takt-mcp-tunnel-${String(node.id).replace(/[^a-zA-Z0-9_-]/g, '')}.sock`);
 }
 
-async function probeNode(node, timeoutMs = 9500) {
+const TUNNEL_RUN_DIR = path.join(cfg.TAKT_HOME, 'run');
+function tunnelLogFile(node) {
+  return path.join(TUNNEL_RUN_DIR, `tunnel-${String(node.id).replace(/[^a-zA-Z0-9_-]/g, '')}.log`);
+}
+
+/** Is the node's tunnel ControlMaster running? Local only (no network): socket file + "ssh -O check". */
+async function tunnelMasterAlive(node) {
   const sock = nodeTunnelSock(node);
+  if (!fs.existsSync(sock)) return false;
+  const r = await runCommand('ssh', ['-S', sock, '-O', 'check', node.sshHost], { timeoutMs: 3000 });
+  return r.exitCode === 0;
+}
+
+async function probeNode(node, { full = false, timeoutMs = 12000 } = {}) {
   const t0 = Date.now();
-  const res = await runCommand('ssh', ['-S', sock, ...sshArgsFor(node), '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none', node.sshHost, REMOTE_PROBE_CMD], { timeoutMs });
+  const res = await runCommand('ssh', [
+    ...sshArgsFor(node, { mux: true }),
+    '-o', 'BatchMode=yes',
+    '-o', 'IPQoS=none',
+    node.sshHost,
+    full ? REMOTE_PROBE_CMD + ' full' : REMOTE_PROBE_CMD,
+  ], { timeoutMs });
   const rtt = Date.now() - t0;
   let data = null;
   if (res.exitCode === 0 && res.stdout) {
@@ -2132,21 +2227,131 @@ async function probeNode(node, timeoutMs = 9500) {
 }
 
 const nodeHealInFlight = new Map();
-const nodeConsecFails = new Map();
 
-/** Rebuilds the dedicated MCP reverse-tunnel ControlMaster for one node. Never touches interactive terminals. */
-async function healNodeTunnel(node, refreshRemoteClaudeConfig = false) {
-  if (nodeHealInFlight.has(node.id)) {
-    return nodeHealInFlight.get(node.id);
-  }
+// Starts the node's tunnel master. ssh -f with ExitOnForwardFailure=yes only goes to the background once every
+// forward is up, so a failed -R shows up as a failed start; its log (-E) tells a forwarding failure apart.
+async function startTunnelMaster(node, sock, routeArgs) {
+  const logFile = tunnelLogFile(node);
+  try {
+    fs.mkdirSync(TUNNEL_RUN_DIR, { recursive: true });
+    fs.writeFileSync(logFile, '');
+  } catch {}
+  const res = await runCommand('ssh', [
+    '-M', '-S', sock, '-Nf',
+    '-E', logFile,
+    '-o', 'BatchMode=yes',
+    '-o', 'ExitOnForwardFailure=yes',
+    '-o', 'ConnectTimeout=8',
+    '-o', 'ServerAliveInterval=15',
+    '-o', 'ServerAliveCountMax=4',
+    '-o', 'TCPKeepAlive=yes',
+    '-o', 'IPQoS=none',
+    '-R', `${PORT}:127.0.0.1:${PORT}`,
+    '-R', `${EDA_PORT}:127.0.0.1:${EDA_PORT}`,
+    ...(node.syncthingTunnelPort ? ['-L', `127.0.0.1:${node.syncthingTunnelPort}:127.0.0.1:22000`] : []),
+    ...(node.desktopWebPort ? ['-L', `127.0.0.1:${node.desktopWebPort}:127.0.0.1:6080`] : []),
+    ...(node.desktopVncPort ? ['-L', `127.0.0.1:${node.desktopVncPort}:127.0.0.1:5901`] : []),
+    ...routeArgs,
+    node.sshHost,
+  ], { timeoutMs: 20000 });
+  let logText = '';
+  try { logText = fs.readFileSync(logFile, 'utf8').slice(-4000); } catch {}
+  const ok = res.exitCode === 0 && await tunnelMasterAlive(node);
+  return {
+    ok,
+    forwardFailed: !ok && /remote port forwarding failed|forwarding failed for listen port|address already in use/i.test(logText),
+    error: ok ? '' : (logText.trim().split('\n').pop() || `ssh exit ${res.exitCode}`).slice(0, 300),
+  };
+}
+
+// Only after the node refused our forward: a stale sshd connection (typically from before the Mac slept) still
+// listens on the MCP/EDA ports. Ends those sshd listeners on that node, nothing else.
+async function freeRemoteTunnelPorts(node) {
+  await runCommand('ssh', [
+    ...sshArgsFor(node, { mux: true }),
+    '-o', 'BatchMode=yes',
+    node.sshHost,
+    `SUDO=""; if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi; $SUDO ss -tlnp '( sport = :${PORT} or sport = :${EDA_PORT} )' 2>/dev/null | grep -F '"sshd' | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | xargs -r $SUDO kill 2>/dev/null; sleep 1; true`,
+  ], { timeoutMs: 12000 });
+}
+
+// The node's ~/.claude.json must point Claude Code at this MCP server. Rewritten only when the entry differs,
+// through a temp file + rename (running claude processes read and write the same file).
+function remoteClaudeConfigPy(node) {
+  return `
+import json, os
+
+mcp_url = "http://127.0.0.1:${PORT}/mcp?node=${encodeURIComponent(node.id)}"
+home = os.path.expanduser("~")
+
+def load(p):
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+def save_if_changed(p, data, before):
+    if data == before:
+        return
+    tmp = p + ".takt-%d.tmp" % os.getpid()
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+
+claude_cfg = os.path.join(home, ".claude.json")
+before = load(claude_cfg) if os.path.exists(claude_cfg) else {}
+if isinstance(before, dict):
+    cfg = json.loads(json.dumps(before))
+    if not isinstance(cfg.get("mcpServers"), dict):
+        cfg["mcpServers"] = {}
+    cfg["mcpServers"].pop("mac-industrial-mcp", None)
+    if os.path.exists("/usr/local/bin/mac-industrial-mcp-client"):
+        cfg["mcpServers"]["mac-industrial"] = {
+            "type": "stdio",
+            "command": "/usr/local/bin/mac-industrial-mcp-client",
+            "args": [],
+            "env": {"TAKT_NODE_ID": ${JSON.stringify(String(node.id))}}
+        }
+    else:
+        cfg["mcpServers"]["mac-industrial"] = {"type": "http", "url": mcp_url}
+    if os.path.exists("/usr/local/bin/instabox-computer-use"):
+        cfg["mcpServers"]["open-computer-use"] = {
+            "type": "stdio",
+            "command": "/usr/local/bin/instabox-computer-use",
+            "args": ["mcp"]
+        }
+    save_if_changed(claude_cfg, cfg, before)
+
+auth_cache = os.path.join(home, ".claude", "mcp-needs-auth-cache.json")
+ac = load(auth_cache)
+if isinstance(ac, dict) and ("mac-industrial" in ac or "mac-industrial-mcp" in ac):
+    after = dict(ac)
+    after.pop("mac-industrial", None)
+    after.pop("mac-industrial-mcp", None)
+    save_if_changed(auth_cache, after, ac)
+`.trim();
+}
+
+/**
+ * Rebuilds the MCP reverse-tunnel ControlMaster of ONE node. Never touches another node's tunnel, the shared
+ * background connection or interactive terminals. Resolves { ok, error }.
+ */
+async function healNodeTunnel(node, { refreshConfig = false } = {}) {
+  if (nodeHealInFlight.has(node.id)) return nodeHealInFlight.get(node.id);
   const job = (async () => {
     const sock = nodeTunnelSock(node);
     const routeArgs = sshArgsFor(node);
-    nodeTunnelRoute.set(node.id, JSON.stringify(routeArgs));
     // Old versions kept the first node's tunnel on a shared socket name; nothing creates it any more, so a
     // leftover master is closed whenever one is found (it could still hold the remote MCP/EDA ports).
     const legacySock = path.join(SSH_SOCKET_DIR, 'takt-mcp-tunnel.sock');
-    await runCommand('ssh', ['-S', sock, '-O', 'exit', ...routeArgs, node.sshHost], { timeoutMs: 2000 });
+    await runCommand('ssh', ['-S', sock, '-O', 'exit', node.sshHost], { timeoutMs: 3000 });
     if (fs.existsSync(legacySock)) {
       await runCommand('ssh', ['-S', legacySock, '-O', 'exit', node.sshHost], { timeoutMs: 1500 });
       try { fs.unlinkSync(legacySock); } catch {}
@@ -2154,190 +2359,214 @@ async function healNodeTunnel(node, refreshRemoteClaudeConfig = false) {
     await runCommand('pkill', ['-f', sock], { timeoutMs: 1500 });
     try { fs.unlinkSync(sock); } catch {}
 
-    // Free the remote loopback ports in case a stale sshd child still holds them
-    const remoteRefreshPy = refreshRemoteClaudeConfig ? `
-import json, os, time, urllib.request
-
-mcp_url = "http://127.0.0.1:${PORT}/mcp?node=${encodeURIComponent(node.id)}"
-home = os.path.expanduser("~")
-claude_cfg = os.path.join(home, ".claude.json")
-try:
-    cfg = json.load(open(claude_cfg, "r", encoding="utf-8")) if os.path.exists(claude_cfg) else {}
-except Exception:
-    cfg = {}
-if not isinstance(cfg.get("mcpServers"), dict):
-    cfg["mcpServers"] = {}
-cfg["mcpServers"].pop("mac-industrial-mcp", None)
-if os.path.exists("/usr/local/bin/mac-industrial-mcp-client"):
-    cfg["mcpServers"]["mac-industrial"] = {
-        "type": "stdio",
-        "command": "/usr/local/bin/mac-industrial-mcp-client",
-        "args": [],
-        "env": {"TAKT_NODE_ID": "${node.id}", "TAKT_HEALED_AT": str(int(time.time()))}
+    let r = await startTunnelMaster(node, sock, routeArgs);
+    if (!r.ok && r.forwardFailed) {
+      console.log(`[mac-industrial-mcp] ${node.id}: the node refused the port forward (${r.error}); ending its stale sshd listener and retrying once`);
+      await freeRemoteTunnelPorts(node);
+      r = await startTunnelMaster(node, sock, routeArgs);
     }
-else:
-    cfg["mcpServers"]["mac-industrial"] = {"type": "http", "url": mcp_url}
-if os.path.exists("/usr/local/bin/instabox-computer-use"):
-    cfg["mcpServers"]["open-computer-use"] = {
-        "type": "stdio",
-        "command": "/usr/local/bin/instabox-computer-use",
-        "args": ["mcp"]
+    nodeTunnelHost.set(node.id, node.sshHost);
+    if (r.ok && refreshConfig) {
+      const b64 = Buffer.from(remoteClaudeConfigPy(node), 'utf8').toString('base64');
+      await runCommand('ssh', [...sshArgsFor(node, { mux: true }), '-o', 'BatchMode=yes', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 10000 });
     }
-try:
-    with open(claude_cfg, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-except Exception:
-    pass
-
-auth_cache = os.path.join(home, ".claude", "mcp-needs-auth-cache.json")
-if os.path.exists(auth_cache):
-    try:
-        ac = json.load(open(auth_cache, "r", encoding="utf-8"))
-        ac.pop("mac-industrial", None)
-        ac.pop("mac-industrial-mcp", None)
-        json.dump(ac, open(auth_cache, "w", encoding="utf-8"))
-    except Exception:
-        pass
-`.trim() : '';
-
-    await runCommand('ssh', [
-      '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none',
-      ...routeArgs,
-      node.sshHost,
-      `SUDO=""; if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi; $SUDO ss -tlnp '( sport = :${PORT} or sport = :${EDA_PORT} )' 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | xargs -r $SUDO kill -9 2>/dev/null || true; $SUDO fuser -k -9 ${PORT}/tcp ${EDA_PORT}/tcp >/dev/null 2>&1 || true`,
-    ], { timeoutMs: 9000 });
-
-    await runCommand('ssh', [
-      '-M', '-S', sock, '-Nf',
-      '-o', 'ExitOnForwardFailure=yes',
-      '-o', 'ConnectTimeout=8',
-      '-o', 'ServerAliveInterval=15',
-      '-o', 'ServerAliveCountMax=4',
-      '-o', 'TCPKeepAlive=yes',
-      '-o', 'IPQoS=none',
-      '-R', `${PORT}:127.0.0.1:${PORT}`,
-      '-R', `${EDA_PORT}:127.0.0.1:${EDA_PORT}`,
-      ...(node.syncthingTunnelPort ? ['-L', `127.0.0.1:${node.syncthingTunnelPort}:127.0.0.1:22000`] : []),
-      ...(node.desktopWebPort ? ['-L', `127.0.0.1:${node.desktopWebPort}:127.0.0.1:6080`] : []),
-      ...(node.desktopVncPort ? ['-L', `127.0.0.1:${node.desktopVncPort}:127.0.0.1:5901`] : []),
-      ...routeArgs,
-      node.sshHost,
-    ], { timeoutMs: 10000 });
-
-    if (remoteRefreshPy) {
-      const b64 = Buffer.from(remoteRefreshPy, 'utf8').toString('base64');
-      await runCommand('ssh', ['-S', sock, ...routeArgs, '-o', 'ConnectTimeout=8', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 8000 });
-    }
-  })().finally(() => {
+    return r;
+  })().catch((err) => ({ ok: false, error: String((err && err.message) || err) })).finally(() => {
     nodeHealInFlight.delete(node.id);
   });
   nodeHealInFlight.set(node.id, job);
   return job;
 }
 
-async function runSystemWatchdogCycle(forceHeal = false) {
-  if (watchdogRunning && !forceHeal) return;
-  watchdogRunning = true;
-  try {
-    const nodes = loadConfiguredNodes().filter((n) => n.enabled && n.sshHost);
-    const [edaInfo] = await Promise.all([ensureEasyEdaBridgeDetailed(), checkSyncthingStatus(nodes)]);
+// ----------------------------------------------------------------------------
+// Watchdog: one cycle at a time, every WATCHDOG_INTERVAL_MS. Per node it checks the tunnel master locally,
+// probes the node (every PROBE_HEALTHY_MS while healthy, every cycle otherwise) and heals only that node, only
+// when its own tunnel failed (server/heal-policy.js): a dead master at once, a live master whose MCP ping keeps
+// failing after about a minute, then backing off (30 s, 1 min, 2 min ... 10 min). Heal requests
+// (/system-heal?nodes=) skip the settle time and the backoff but never touch a healthy tunnel.
+// ----------------------------------------------------------------------------
+const WATCHDOG_INTERVAL_MS = 15000;
+const PROBE_HEALTHY_MS = 30000;
+const PROBE_FULL_MS = 5 * 60000;
+const SYNCTHING_CHECK_MS = 30000;
 
-    const nodesStatus = {};
-    const probeData = {};
-    await Promise.all(nodes.map(async (node) => {
-      let data = null;
-      let pingMs = null;
-      if (!forceHeal) {
-        ({ data, pingMs } = await probeNode(node));
-      }
-      const needHeal = forceHeal || !data || !data.mcpOk;
-      if (!needHeal) {
-        nodeConsecFails.set(node.id, 0);
-      } else {
-        nodeConsecFails.set(node.id, (nodeConsecFails.get(node.id) || 0) + 1);
-      }
-      const fails = nodeConsecFails.get(node.id) || 0;
-      const hasSock = fs.existsSync(nodeTunnelSock(node));
-      const sinceHeal = Date.now() - (lastNodeHealAt.get(node.id) || 0);
-      // the workbench switched this node's SSH route: move the tunnel over once (same throttle as a failure)
-      const routeKey = JSON.stringify(sshArgsFor(node));
-      if (!nodeTunnelRoute.has(node.id)) nodeTunnelRoute.set(node.id, routeKey);
-      const routeChanged = nodeTunnelRoute.get(node.id) !== routeKey;
-      const shouldHeal = forceHeal
-        || (!hasSock && needHeal && sinceHeal > 15000)
-        || (fails >= 2 && sinceHeal > 30000)
-        || (routeChanged && sinceHeal > 30000);
-      if (shouldHeal) {
-        systemStatusState.healing = true;
-        lastNodeHealAt.set(node.id, Date.now());
-        await healNodeTunnel(node, forceHeal);
-        ({ data, pingMs } = await probeNode(node));
-        if (data && data.mcpOk) nodeConsecFails.set(node.id, 0);
-        systemStatusState.healCount += 1;
-        systemStatusState.lastHealAt = Date.now();
-      }
-      probeData[node.id] = data;
-      nodesStatus[node.id] = {
-        id: node.id,
-        name: node.name || node.id,
-        badge: node.badge || node.id,
-        sshHost: node.sshHost,
-        online: Boolean(data),
-        mcpOk: Boolean(data && data.mcpOk),
-        edaOk: Boolean(data && data.edaOk),
-        egressIp: (data && data.egressIp) || '',
-        processCount: Number((data && data.count) || 0),
-        pingMs,
-        tailscaleOk: Boolean(data && data.tailscaleOk),
-        tailscaleIp: (data && data.tailscaleIp) || '',
-      };
-    }));
-    systemStatusState.healing = false;
-    systemStatusState.nodesStatus = nodesStatus;
+const nodeHealth = new Map(); // node id -> heal-policy state + { data, full, pingMs, fullAt }
+const nodeTunnelHost = new Map(); // node id -> ssh host its tunnel was built for
+const healingNodes = new Set();
+const requestedHeals = new Set();
+let cycleRunning = null;
+let cycleFollowUp = null;
+let lastSyncthingCheckAt = 0;
 
-    const onlineIds = Object.keys(nodesStatus).filter((id) => nodesStatus[id].online);
-    const first = onlineIds.length ? nodesStatus[onlineIds[0]] : null;
-    const firstData = first ? probeData[first.id] : null;
-    const allOnlineMcpOk = onlineIds.length > 0 && onlineIds.every((id) => nodesStatus[id].mcpOk);
-    const anyEdaOk = onlineIds.some((id) => nodesStatus[id].edaOk);
-    const bestPing = onlineIds.length ? Math.min(...onlineIds.map((id) => nodesStatus[id].pingMs || 999)) : null;
+function nodeHealthFor(id) {
+  let h = nodeHealth.get(id);
+  if (!h) {
+    h = { ...healPolicy.blankNodeHealth(), data: null, full: null, pingMs: null, fullAt: 0 };
+    nodeHealth.set(id, h);
+  }
+  return h;
+}
 
-    systemStatusState.remoteCli = firstData
-      ? {
-          online: true,
-          processCount: onlineIds.reduce((a, id) => a + nodesStatus[id].processCount, 0),
-          uptimeSec: Number(firstData.uptimeSec || 0),
-          pids: Array.isArray(firstData.pids) ? firstData.pids : [],
-          egressIp: firstData.egressIp || '',
-          tailscaleOk: Boolean(firstData.tailscaleOk),
-          tailscaleIp: firstData.tailscaleIp || '',
-        }
-      : { online: false, processCount: 0, uptimeSec: 0, pids: [], egressIp: '' };
-    systemStatusState.mcpStatus = {
-      ok: allOnlineMcpOk,
-      localMcpOk: true,
-      remoteTunnelOk: allOnlineMcpOk,
-      edaBridgeOk: Boolean(edaInfo.ok && anyEdaOk),
-      edaClientConnected: Boolean(edaInfo.edaConnected),
-      tools: TOOLS.length,
-      pingMs: bestPing,
-    };
-    if (firstData && firstData.usage) systemStatusState.claudeUsage = firstData.usage;
-
-    systemStatusState.ok = Boolean(onlineIds.length && allOnlineMcpOk);
-    systemStatusState.updatedAt = Date.now();
-  } catch {
-    systemStatusState.healing = false;
-  } finally {
-    watchdogRunning = false;
+async function probeAndNote(node, h, masterAlive) {
+  const now = Date.now();
+  const full = now - h.fullAt >= PROBE_FULL_MS;
+  const { data, pingMs } = await probeNode(node, { full });
+  const next = healPolicy.noteProbe(h, { masterAlive, reachable: Boolean(data), pingOk: Boolean(data && data.mcpOk) }, Date.now());
+  Object.assign(h, next);
+  h.data = data;
+  h.pingMs = pingMs;
+  if (full) {
+    // the master keeps logging into its -E file (e.g. a refused EDA forward): keep it small
+    try {
+      const lf = tunnelLogFile(node);
+      if (fs.statSync(lf).size > 1024 * 1024) fs.writeFileSync(lf, '');
+    } catch {}
+  }
+  if (data && data.full) {
+    h.full = { egressIp: data.egressIp || '', tailscaleOk: Boolean(data.tailscaleOk), tailscaleIp: data.tailscaleIp || '' };
+    h.fullAt = now;
   }
 }
 
-function startBridgeAndTunnelWatchdog() {
-  runSystemWatchdogCycle(false).catch(() => {});
-  setInterval(() => {
-    runSystemWatchdogCycle(false).catch(() => {});
-  }, 8000);
+function nodeStatusEntry(node, h, now = Date.now()) {
+  const tunnel = healPolicy.tunnelStatus(h, now);
+  const data = h.data;
+  const full = h.full || {};
+  return {
+    id: node.id,
+    name: node.name || node.id,
+    badge: node.badge || node.id,
+    sshHost: node.sshHost,
+    online: Boolean(h.reachable),
+    // the tunnel works, or failed only briefly so far (not settled): null = not probed yet
+    mcpOk: tunnel === 'unknown' ? null : tunnel === 'ok' || tunnel === 'degraded',
+    tunnel,
+    needsHeal: healPolicy.needsHeal(h, now) && !healingNodes.has(node.id),
+    healing: healingNodes.has(node.id),
+    masterAlive: h.masterAlive,
+    fails: h.fails,
+    lastHealAt: h.lastHealAt || 0,
+    lastHealOk: h.lastHealOk,
+    lastHealError: h.lastHealError || '',
+    nextAutoHealAt: h.nextAutoHealAt || 0,
+    probedAt: h.lastProbeAt || 0,
+    edaOk: Boolean(data && data.edaOk),
+    egressIp: full.egressIp || '',
+    processCount: Number((data && data.count) || 0),
+    pingMs: h.pingMs,
+    tailscaleOk: Boolean(full.tailscaleOk),
+    tailscaleIp: full.tailscaleIp || '',
+  };
 }
 
+async function watchNode(node, requested) {
+  const h = nodeHealthFor(node.id);
+  const masterAlive = await tunnelMasterAlive(node);
+  const now = Date.now();
+  const status = healPolicy.tunnelStatus(h, now);
+  const probeDue = requested || !masterAlive || status !== 'ok' || now - h.lastProbeAt >= PROBE_HEALTHY_MS;
+  if (probeDue) await probeAndNote(node, h, masterAlive);
 
+  // the node now points at another host (edited in the node dialog): its tunnel goes to the old one
+  if (!nodeTunnelHost.has(node.id) && masterAlive) nodeTunnelHost.set(node.id, node.sshHost);
+  const hostChanged = nodeTunnelHost.has(node.id) && nodeTunnelHost.get(node.id) !== node.sshHost;
+
+  let decision = requested ? healPolicy.shouldHealOnRequest(h, Date.now()) : healPolicy.shouldAutoHeal(h, Date.now());
+  if (!decision.heal && hostChanged && !(h.lastHealAt && Date.now() - h.lastHealAt < healPolicy.HEAL_DEFAULTS.minHealGapMs)) {
+    decision = { heal: true, reason: 'ssh host changed' };
+  }
+  if (!decision.heal) return;
+
+  console.log(`[mac-industrial-mcp] healing the MCP tunnel of ${node.id} (${node.sshHost}): ${decision.reason}`);
+  healingNodes.add(node.id);
+  systemStatusState.healing = true;
+  if (systemStatusState.nodesStatus[node.id]) systemStatusState.nodesStatus[node.id].healing = true;
+  try {
+    const r = await healNodeTunnel(node, { refreshConfig: requested });
+    Object.assign(h, healPolicy.noteHeal(h, Date.now(), r));
+    systemStatusState.healCount += 1;
+    systemStatusState.lastHealAt = Date.now();
+    if (!r.ok) console.log(`[mac-industrial-mcp] heal of ${node.id} failed: ${r.error}`);
+    await probeAndNote(node, h, await tunnelMasterAlive(node));
+  } finally {
+    healingNodes.delete(node.id);
+    systemStatusState.healing = healingNodes.size > 0;
+  }
+}
+
+async function doWatchdogCycle() {
+  const nodes = loadConfiguredNodes().filter((n) => n.enabled && n.sshHost);
+  const requested = new Set(requestedHeals);
+  requestedHeals.clear();
+  const syncthingDue = Date.now() - lastSyncthingCheckAt >= SYNCTHING_CHECK_MS;
+  if (syncthingDue) lastSyncthingCheckAt = Date.now();
+  const [edaInfo] = await Promise.all([
+    checkEdaBridgeForWatchdog(),
+    syncthingDue ? checkSyncthingStatus(nodes) : Promise.resolve(),
+    ...nodes.map((node) => watchNode(node, requested.has(node.id)).catch((err) => logMcpError(`watchdog ${node.id}`, err))),
+  ]);
+
+  const now = Date.now();
+  const nodesStatus = {};
+  for (const node of nodes) nodesStatus[node.id] = nodeStatusEntry(node, nodeHealthFor(node.id), now);
+  systemStatusState.nodesStatus = nodesStatus;
+
+  const onlineIds = Object.keys(nodesStatus).filter((id) => nodesStatus[id].online);
+  const first = onlineIds.length ? nodesStatus[onlineIds[0]] : null;
+  const firstData = first ? nodeHealthFor(first.id).data : null;
+  const allOnlineMcpOk = onlineIds.length > 0 && onlineIds.every((id) => nodesStatus[id].mcpOk === true);
+  const anyEdaOk = onlineIds.some((id) => nodesStatus[id].edaOk);
+  const pings = onlineIds.map((id) => nodesStatus[id].pingMs).filter((v) => Number.isFinite(v));
+
+  systemStatusState.remoteCli = firstData
+    ? {
+        online: true,
+        processCount: onlineIds.reduce((a, id) => a + nodesStatus[id].processCount, 0),
+        uptimeSec: Number(firstData.uptimeSec || 0),
+        pids: Array.isArray(firstData.pids) ? firstData.pids : [],
+        egressIp: first.egressIp || '',
+        tailscaleOk: Boolean(first.tailscaleOk),
+        tailscaleIp: first.tailscaleIp || '',
+      }
+    : { online: false, processCount: 0, uptimeSec: 0, pids: [], egressIp: '' };
+  systemStatusState.mcpStatus = {
+    ok: allOnlineMcpOk,
+    localMcpOk: true,
+    remoteTunnelOk: allOnlineMcpOk,
+    edaBridgeOk: Boolean(edaInfo && edaInfo.ok && anyEdaOk),
+    edaClientConnected: Boolean(edaInfo && edaInfo.edaConnected),
+    tools: TOOLS.length,
+    pingMs: pings.length ? Math.min(...pings) : null,
+  };
+  systemStatusState.healing = healingNodes.size > 0;
+  systemStatusState.ok = Boolean(onlineIds.length && allOnlineMcpOk);
+  systemStatusState.updatedAt = now;
+}
+
+/** One cycle at a time. Heal requests for nodes join: they are handled by the next cycle (started at once). */
+function runSystemWatchdogCycle({ healNodes = [] } = {}) {
+  const ids = healPolicy.parseNodeList(healNodes);
+  for (const id of ids) requestedHeals.add(id);
+  if (!cycleRunning) {
+    cycleRunning = doWatchdogCycle()
+      .catch((err) => logMcpError('watchdog', err))
+      .finally(() => { cycleRunning = null; });
+    return cycleRunning;
+  }
+  if (!ids.length) return cycleRunning;
+  if (!cycleFollowUp) {
+    cycleFollowUp = cycleRunning.then(() => {
+      cycleFollowUp = null;
+      return runSystemWatchdogCycle();
+    });
+  }
+  return cycleFollowUp;
+}
+
+function startBridgeAndTunnelWatchdog() {
+  const loop = async () => {
+    try { await runSystemWatchdogCycle(); } catch {}
+    setTimeout(loop, WATCHDOG_INTERVAL_MS);
+  };
+  loop();
+}
