@@ -40,7 +40,7 @@ function normPrompt(t) {
 function createChatHub({
   getNodeById,
   runCmd,
-  sshOpts,
+  sshOpts = [],
   sanitizeTmuxSessionId,
   activePtyTabs = null,
   onSessionActivity,
@@ -48,6 +48,8 @@ function createChatHub({
   // launches in the same remote command (session-life.js); null/handled:false = launch the usual way
   launchGuard = null,
 } = {}) {
+  // Every send, stop, answer and launch spreads this list; a function here made all of them throw
+  if (!Array.isArray(sshOpts)) throw new TypeError('createChatHub: sshOpts must be an array');
   const sessions = new Map(); // `${nodeId}::${tabId}` -> session state
   let processHooksInstalled = false;
 
@@ -871,9 +873,10 @@ function createChatHub({
         text: fullText,
         claudeRunning: s.claudeRunning,
         isAsk: Boolean(s.ask),
+        shell: msg.shell === true,
         runCmd,
         sshOpts,
-      }));
+      })).catch((err) => ({ ok: false, error: `发送失败：${(err && err.message) || err}` })); // never left on 发送中…
 
       pendingEntry.inflight = false;
       pendingEntry.sentAt = Date.now();

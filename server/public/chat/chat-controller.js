@@ -393,12 +393,13 @@
         mountEl: compSlot,
         actions: {
           // true when the message was sent or queued; the composer only clears its text then
-          onSend: ({ text, attachments }) => {
+          onSend: ({ text, attachments, shell }) => {
             const tv = activeView();
             if (!tv) return false;
             const sent = sendWs(tv, {
               type: 'send',
               text,
+              ...(shell ? { shell: true } : {}),
               attachments: (attachments || []).map((a) => ({ name: a.name, remotePath: a.remotePath })),
               clientId: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
             }, { queue: true });

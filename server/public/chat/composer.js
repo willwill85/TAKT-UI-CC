@@ -323,13 +323,15 @@
       const readyAtts = currentTab.attachments.filter((a) => !a.uploading && !a.error && a.remotePath);
       if (!text && !readyAtts.length) return;
       const st0 = currentTab.state || {};
+      let shell = false;
       if (st0.claudeRunning === false && st0.tmuxAlive && !st0.stale) {
         // without Claude the text would be run by the shell
         if (!confirm('这个标签页的终端里没有运行 Claude，消息会直接输入到 shell。\n\n仍然发送吗？（建议先点「启动 Claude」）')) return;
+        shell = true;
       }
 
       // the text and attachments are only cleared once the message was sent or queued
-      if (actions.onSend({ text, attachments: readyAtts }) === false) return;
+      if (actions.onSend({ text, attachments: readyAtts, shell }) === false) return;
 
       if (text) {
         currentTab.promptHistory.push(text);

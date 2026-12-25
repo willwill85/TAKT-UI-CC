@@ -100,6 +100,13 @@ if tm("display-message", "-p", "-t", sess, "#{pane_in_mode}").stdout.strip() not
 
 raw, p = screen()
 closed = 0
+if not cfg.get("claude"):
+    # the workbench's view may be a few seconds old; the screen decides. Without Claude the text would run in the shell
+    if find_box(p) is None and not has_panel(p):
+        if not cfg.get("shell"):                       # the user agreed to run it in the shell
+            done(False, "not_running")
+    else:
+        cfg["claude"] = True
 while cfg.get("claude") and has_panel(p) and closed < 4:
     if cfg.get("isAsk"):
         done(False, "asking")
@@ -180,6 +187,7 @@ done(False, "not_submitted")
 
 const COMPOSE_ERRORS = {
   no_session: '这个标签页的终端会话已经不在了，请先点「启动 Claude」',
+  not_running: 'Claude 还没有启动，请先点「启动 Claude」再发',
   asking: 'Claude 正在等你确认，请先回答上面的问题再发消息',
   panel: '终端里开着的面板关不掉，请切到终端处理后再发',
   draft: '终端输入框里有没发完的内容，请先切到终端处理',

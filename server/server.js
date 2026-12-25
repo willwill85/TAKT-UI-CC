@@ -2048,7 +2048,7 @@ async function runDocktermRemotePy(host, cfg, timeoutMs) {
 const chatHub = createChatHub({
   getNodeById,
   runCmd,
-  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
+  sshOpts: DOCKTERM_SSH_OPTS, // a list: the chat code adds sshArgsFor(host) itself
   sanitizeTmuxSessionId,
   activePtyTabs,
   launchGuard: (args) => sessionLife.launchGuard(args),
