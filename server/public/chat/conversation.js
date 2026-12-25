@@ -1236,6 +1236,7 @@
           <button type="button" class="cc-todo-dock-bar" data-todo-dock-toggle aria-expanded="${open ? 'true' : 'false'}">
             <span class="cc-todo-dock-icon" aria-hidden="true">${TOOL_CAT_SVGS.plan}</span>
             <span class="cc-todo-dock-title">${Md.escapeHtml(headTitle)}</span>
+            ${total <= 12 ? `<span class="cc-todo-takt" aria-hidden="true">${list.map((x) => `<i class="${x.status === 'completed' ? 'is-done' : x === activeItem ? 'is-active' : ''}"></i>`).join('')}</span>` : ''}
             <span class="cc-todo-dock-count">${done} / ${total}</span>
             <svg class="cc-todo-dock-chev${open ? ' is-open' : ''}" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg>
           </button>
