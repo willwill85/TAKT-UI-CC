@@ -28,6 +28,7 @@ const { createChatHub } = require('./claude-chat/chat-hub');
 const { createUsagePoller } = require('./usage-probe');
 const { createRouteSelector } = require('./route-selector');
 const { createProjectTransfer } = require('./project-transfer');
+const { createSessionLife, createTmuxAliases } = require('./session-life');
 
 // node-pty and ws come from this repo's node_modules (npm install)
 function requireDependency(name) {
@@ -70,6 +71,8 @@ const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'index.html'))
   : __dirname;
 const VENDOR_DIR = path.join(PUBLIC_DIR, 'vendor');
 const CHAT_PUBLIC_DIR = path.join(PUBLIC_DIR, 'chat');
+// tab -> tmux session overrides (a tab attached to its conversation's already running session), see session-life.js
+const tmuxAliases = createTmuxAliases(BASE_TAKT_DIR);
 
 try {
   fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
@@ -1347,6 +1350,8 @@ function getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId,
 }
 
 function sanitizeTmuxSessionId(tabId) {
+  const alias = tmuxAliases.get(tabId);
+  if (alias) return alias;
   const safe = String(tabId || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 28) || 'main';
   return `takt_${safe}`;
 }
@@ -1356,6 +1361,7 @@ function closePtyTab(tabId, explicitNodeId) {
   const node = getNodeById(explicitNodeId || (tab && tab.nodeId));
   const targetHost = (tab && tab.sshHost) || (node && node.sshHost) || '';
   const tmuxSess = sanitizeTmuxSessionId(tabId);
+  tmuxAliases.delete(tabId);
   chatHub.closeTab(tabId, (node && node.id) || explicitNodeId || '');
   if (targetHost) {
     runCmd('ssh', [
@@ -1979,9 +1985,10 @@ async function runDocktermRemotePy(host, cfg, timeoutMs) {
 const chatHub = createChatHub({
   getNodeById,
   runCmd,
-  sshOpts: DOCKTERM_SSH_OPTS,
+  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
   sanitizeTmuxSessionId,
   activePtyTabs,
+  launchGuard: (args) => sessionLife.launchGuard(args),
   onSessionActivity: ({ nodeId, cwd, sessionId, title }) => {
     try {
       registerSessionInSqlite({ id: sessionId, nodeId, cwd, title });
@@ -1989,11 +1996,37 @@ const chatHub = createChatHub({
   },
 });
 
+// Node memory + idle takt_* sessions (session-reaper.js) and one running Claude per conversation (conversation-guard.js)
+const sessionLife = createSessionLife({
+  db: workbenchDb,
+  loadNodes,
+  getNodeById,
+  runCmd,
+  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
+  activePtyTabs,
+  getChatHub: () => chatHub,
+  sanitizeTmuxSessionId,
+  aliases: tmuxAliases,
+  isNodeOnline: (id) => {
+    try {
+      const row = workbenchDb.prepare('SELECT online FROM node_status WHERE node_id = ?').get(id);
+      return !row || Number(row.online) === 1;
+    } catch {
+      return true;
+    }
+  },
+  sendJson: (...a) => sendJson(...a),
+  readJsonBody: (...a) => readJsonBody(...a),
+});
+sessionLife.start();
+
 // Claude usage per account: Claude Code's own /usage, run in a hidden tmux on each node (see usage-probe.js)
 const usagePoller = createUsagePoller({
   loadNodes,
   runCmd,
   configFile: path.join(BASE_TAKT_DIR, 'usage.json'),
+  // no probe (it starts a Claude) while the node is short of memory
+  shouldSkipNode: (id) => sessionLife.isMemoryLow(id),
   // offline machines are skipped (unknown = try)
   isNodeOnline: (id) => {
     try {
@@ -2513,6 +2546,11 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // API: node memory / takt_* sessions / one Claude per conversation (session-life.js)
+    if (u.pathname.startsWith('/api/sessions-health') || u.pathname.startsWith('/api/nodes/')) {
+      if (await sessionLife.handleHttp(req, res, u)) return;
+    }
+
     // API: Get Multi-Node Projects & Conversations Tree + Active Tabs (Served from Local SQLite in <1ms)
     if (req.method === 'GET' && u.pathname === '/api/tree') {
       const forceSync = u.searchParams.get('sync') === '1';
@@ -2536,7 +2574,7 @@ const server = http.createServer(async (req, res) => {
         mode: t.mode,
         createdAt: t.createdAt,
       }));
-      sendJson(res, 200, { ...tree, ...readTagsFromSqlite(), openTabs });
+      sendJson(res, 200, { ...tree, ...readTagsFromSqlite(), openTabs, ...sessionLife.treeExtras() });
       return;
     }
 
@@ -3356,6 +3394,16 @@ wss.on('connection', (ws, _req, u) => {
   const mode = String(u.searchParams.get('mode') || 'claude').trim();
   const cols = Number(u.searchParams.get('cols') || 120);
   const rows = Number(u.searchParams.get('rows') || 36);
+
+  // never a second terminal on a conversation another open tab already shows
+  if (!activePtyTabs.has(tabId) && mode !== 'shell') {
+    const existing = sessionLife.findOpenTabForConversation({ nodeId, sshHost, convId: sessionId, exceptTabId: tabId });
+    if (existing) {
+      try { ws.send(JSON.stringify({ type: 'dedupe', tabId, existingTabId: existing.tabId, tab: existing })); } catch {}
+      try { ws.close(); } catch {}
+      return;
+    }
+  }
 
   const tab = getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId, sshHost });
   tab.clients.add(ws);

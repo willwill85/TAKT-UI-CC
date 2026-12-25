@@ -94,7 +94,7 @@ function loadConfiguredNodes() {
       name: 'Linux 节点 1',
       badge: 'LX-1',
       sshHost: '',
-      remoteWorkDir: LINUX_WORK_DIR,
+      remoteWorkDir: DEFAULT_REMOTE_WORK_DIR,
       localWorkDir: MAC_WORK_DIR,
       localWorkAlias: 'work',
       syncthingFolderId: 'takt-work',
@@ -1163,7 +1163,7 @@ finally:
       const fileName = args.output_filename || `screen_${Date.now()}.png`;
       const outPath = path.join(shotsDir, path.basename(fileName));
       const shotNode = getActiveNodeConfig();
-      const linuxSyncedPath = `${((shotNode && shotNode.remoteWorkDir) || LINUX_WORK_DIR).replace(/\/+$/, '')}/screenshots/${path.basename(fileName)}`;
+      const linuxSyncedPath = `${((shotNode && shotNode.remoteWorkDir) || DEFAULT_REMOTE_WORK_DIR).replace(/\/+$/, '')}/screenshots/${path.basename(fileName)}`;
 
       if (args.activate_app) {
         await runCommand('osascript', ['-e', `tell application "${args.activate_app}" to activate`], { timeoutMs: 5000 });

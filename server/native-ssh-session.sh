@@ -28,7 +28,22 @@ export LC_ALL="en_US.UTF-8"
 export TERM="xterm-256color"
 export COLORTERM="truecolor"
 
-REMOTE_SCRIPT="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; CWD='${TARGET_CWD_Q}'; if ! mkdir -p \"\$CWD\" 2>/dev/null || ! cd \"\$CWD\" 2>/dev/null; then if [ -d \"\$HOME/Documents/work\" ]; then CWD=\"\$HOME/Documents/work\"; else CWD=\"\$HOME/work\"; mkdir -p \"\$CWD\" 2>/dev/null || CWD=\"\$HOME\"; fi; cd \"\$CWD\" 2>/dev/null || cd \"\$HOME\"; fi; if command -v tmux >/dev/null 2>&1; then tmux has-session -t '${TMUX_SESS}' 2>/dev/null || tmux new-session -d -s '${TMUX_SESS}' -c \"\$CWD\" 'bash -l'; tmux set-option -t '${TMUX_SESS}' status off >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' mouse on >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' escape-time 10 >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' history-limit 50000 >/dev/null 2>&1; exec tmux attach-session -t '${TMUX_SESS}'; else exec bash -l; fi"
+# A tab can be attached to the tmux session its conversation already runs in (server/session-life.js):
+# the server leaves the session name in $TAKT_TMUX_ALIAS_DIR/<tab id>, read before every (re)connect.
+ALIAS_DIR="${TAKT_TMUX_ALIAS_DIR:-${TAKT_HOME:-$HOME/.takt-ai}/tmux-alias}"
+ALIAS_KEY="$(printf '%s' "$TAB_ID" | tr -cd 'a-zA-Z0-9_-')"
+resolve_tmux_sess() {
+  TMUX_SESS="takt_${SAFE_ID}"
+  if [ -n "$ALIAS_KEY" ] && [ -f "$ALIAS_DIR/$ALIAS_KEY" ]; then
+    local alias_name
+    alias_name="$(head -c 80 "$ALIAS_DIR/$ALIAS_KEY" 2>/dev/null | tr -cd 'a-zA-Z0-9_-')"
+    case "$alias_name" in takt_?*) TMUX_SESS="$alias_name" ;; esac
+  fi
+}
+
+build_remote_script() {
+  REMOTE_SCRIPT="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:/usr/local/bin:\$PATH\"; CWD='${TARGET_CWD_Q}'; if ! mkdir -p \"\$CWD\" 2>/dev/null || ! cd \"\$CWD\" 2>/dev/null; then if [ -d \"\$HOME/Documents/work\" ]; then CWD=\"\$HOME/Documents/work\"; else CWD=\"\$HOME/work\"; mkdir -p \"\$CWD\" 2>/dev/null || CWD=\"\$HOME\"; fi; cd \"\$CWD\" 2>/dev/null || cd \"\$HOME\"; fi; if command -v tmux >/dev/null 2>&1; then tmux has-session -t '${TMUX_SESS}' 2>/dev/null || tmux new-session -d -s '${TMUX_SESS}' -c \"\$CWD\" 'bash -l'; tmux set-option -t '${TMUX_SESS}' status off >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' mouse on >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' escape-time 10 >/dev/null 2>&1; tmux set-option -t '${TMUX_SESS}' history-limit 50000 >/dev/null 2>&1; exec tmux attach-session -t '${TMUX_SESS}'; else exec bash -l; fi"
+}
 
 # tmux runs with `mouse on`, so the local terminal has mouse reporting, focus events and
 # bracketed paste switched on. When the link drops, tmux never gets to switch them off:
@@ -87,6 +102,8 @@ while true; do
     printf "\r\n\033[38;5;244m[TAKT] 线路已切换，本次连接经由 %s\033[0m\r\n" "$ROUTE_NOW"
   fi
   LAST_ROUTE="$ROUTE_NOW"
+  resolve_tmux_sess
+  build_remote_script
   /usr/bin/ssh -tt \
     -o ControlMaster=no \
     -o ControlPath=none \
