@@ -2,9 +2,9 @@
 /**
  * TAKT AI — Multi-Linux Node SSH Terminal Workbench Server
  * ---------------------------------------------------------------------
- * 1. Multi-Linux Node Registry (/Users/will/.takt-ai/nodes.json):
+ * 1. Multi-Linux Node Registry ($TAKT_HOME/nodes.json, default ~/.takt-ai — see config.js):
  *    Each Linux server maps to its own isolated Mac local folder (work, work2, work3...),
- *    its own Syncthing folder, and its own dedicated MCP Reverse SSH Tunnel (-R 18765 & -R 49620)
+ *    its own Syncthing folder, and its own dedicated MCP Reverse SSH Tunnel (-R MCP_PORT & -R EDA_PORT)
  *    so EVERY Linux server can invoke the Mac's 21 MCP tools (Blender, FreeCAD, 嘉立创EDA, Xcode, Browser).
  * 2. Left Sidebar API: Passively scans all configured Linux servers & local work directories
  *    without touching the `claude` CLI binary, tagging every project and session with its Linux node badge.
@@ -20,21 +20,59 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
-const pty = require('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty');
-const { WebSocketServer } = require('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/ws');
+const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
 const { createUsagePoller } = require('./usage-probe');
 
-const PORT = Number(process.env.PORT || 3080);
-const BASE_TAKT_DIR = '/Users/will/.takt-ai';
-const KOREA_WORKSPACE_DIR = '/Users/will/Documents/Korea_Server';
-const NODES_FILE = path.join(BASE_TAKT_DIR, 'nodes.json');
-const SESSION_TITLES_FILE = path.join(BASE_TAKT_DIR, 'session-titles.json');
-const WORKBENCH_DB_FILE = path.join(BASE_TAKT_DIR, 'takt-workbench.sqlite');
-const LOCAL_WORK_DIR = path.join(BASE_TAKT_DIR, 'work');
-const DSH_WEB_LOG = path.join(BASE_TAKT_DIR, 'logs/workbench-web.log');
+// node-pty and ws come from this repo's node_modules (npm install). Older installs borrowed them from a global
+// dsh package; that copy is only used as a fallback when it exists.
+const LEGACY_DEPS_DIR = '/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules';
+function requireDependency(name) {
+  let firstErr = null;
+  try {
+    return require(name);
+  } catch (err) {
+    firstErr = err;
+  }
+  const legacyPath = path.join(LEGACY_DEPS_DIR, name);
+  if (fs.existsSync(legacyPath)) {
+    try {
+      return require(legacyPath);
+    } catch (err) {
+      console.error(`[fatal] Fallback ${legacyPath} failed too: ${String(err && err.message).split('\n')[0]}`);
+    }
+  }
+  console.error(
+    `[fatal] Cannot load the "${name}" module: ${String(firstErr && firstErr.message).split('\n')[0]}\n` +
+    `        Install the dependencies first: cd ${shSingleQuote(cfg.REPO_ROOT)} && npm install   (or: bash scripts/install.sh)`
+  );
+  process.exit(1);
+}
+const pty = requireDependency('node-pty');
+const { WebSocketServer } = requireDependency('ws');
+
+const PORT = cfg.PORT;
+const MCP_PORT = cfg.MCP_PORT;
+const EDA_PORT = cfg.EDA_PORT;
+const MCP_URL = `http://127.0.0.1:${MCP_PORT}`;
+const SYNCTHING_URL = cfg.SYNCTHING_URL;
+const HOME_DIR = cfg.HOME;
+const BASE_TAKT_DIR = cfg.TAKT_HOME;
+// Optional folder of "<alias> -> local work dir" convenience links ('' = feature off), see config.js
+const WORKSPACE_LINK_DIR = cfg.WORKSPACE_LINK_DIR;
+const PRIMARY_NODE_ID = cfg.PRIMARY_NODE_ID;
+const MCP_SERVER_SCRIPT = path.join(cfg.REPO_ROOT, 'mcp-server', 'server.js');
+const NODES_FILE = cfg.NODES_FILE;
+const SESSION_TITLES_FILE = cfg.SESSION_TITLES_FILE;
+const WORKBENCH_DB_FILE = cfg.DB_FILE;
+const LOCAL_WORK_DIR = cfg.DEFAULT_WORK_DIR;
+const DSH_WEB_LOG = path.join(cfg.LOG_DIR, 'workbench-web.log');
+const SSH_SOCKET_DIR = cfg.SSH_SOCKET_DIR;
+// Tunnel socket name used by old versions for the first node; nothing creates it any more, it is closed when seen
+const LEGACY_TUNNEL_SOCK = path.join(SSH_SOCKET_DIR, 'takt-mcp-tunnel.sock');
 const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'index.html'))
   ? path.join(__dirname, 'public')
   : __dirname;
@@ -48,6 +86,9 @@ try {
   console.warn(`[warn] Skipping mkdir for unavailable default work dir: ${LOCAL_WORK_DIR}`);
 }
 fs.mkdirSync(path.dirname(DSH_WEB_LOG), { recursive: true });
+try {
+  fs.mkdirSync(SSH_SOCKET_DIR, { recursive: true, mode: 0o700 });
+} catch {}
 
 // Local-only guard helpers (see SECURITY.md): loopback Host blocks DNS rebinding,
 // same-origin check blocks cross-site requests from web pages.
@@ -100,28 +141,18 @@ function runCmd(cmd, args, timeoutMs = 8000) {
 // ============================================================================
 // 0. Multi-Linux Node Registry & Auto-Provisioning (work, work2, work3...)
 // ============================================================================
+// Fresh install only: a single primary node with no SSH host bound yet (bind one from the UI, "节点" button).
+// An existing nodes.json is never replaced by these defaults.
 const DEFAULT_NODES = [
   {
-    id: 'korea-claude',
-    name: '韩国首尔主节点',
-    badge: 'KR-1',
-    sshHost: 'korea-claude',
-    remoteWorkDir: '/root/work',
-    localWorkDir: '/Users/will/.takt-ai/work',
-    localWorkAlias: 'work',
-    syncthingFolderId: 'korea-work',
-    syncthingDeviceId: 'A6U6UBG-HA5OGV6-UWMIWSH-RTW7ZJD-3HLDTB4-CNQ3WEX-HO2L5RM-SDD4UAO',
-    enabled: true,
-  },
-  {
-    id: 'linux-work2',
-    name: 'Linux 节点 2',
-    badge: 'LX-2',
+    id: PRIMARY_NODE_ID,
+    name: 'Linux 节点 1',
+    badge: 'LX-1',
     sshHost: '',
     remoteWorkDir: '/root/work',
-    localWorkDir: '/Users/will/.takt-ai/work2',
-    localWorkAlias: 'work2',
-    syncthingFolderId: 'takt-work2',
+    localWorkDir: LOCAL_WORK_DIR,
+    localWorkAlias: 'work',
+    syncthingFolderId: 'takt-work',
     syncthingDeviceId: '',
     enabled: false,
   },
@@ -147,9 +178,9 @@ function ensureNodeLocalDirAndSymlink(node) {
       try { fs.copyFileSync(srcStignore, dstStignore); } catch {}
     }
 
-    // Create convenience symlink in /Users/will/Documents/Korea_Server/<alias>
-    if (fs.existsSync(KOREA_WORKSPACE_DIR)) {
-      const linkPath = path.join(KOREA_WORKSPACE_DIR, alias);
+    // Optional convenience symlink: <WORKSPACE_LINK_DIR>/<alias> -> local work dir
+    if (WORKSPACE_LINK_DIR && fs.existsSync(WORKSPACE_LINK_DIR)) {
+      const linkPath = path.join(WORKSPACE_LINK_DIR, alias);
       if (!fs.existsSync(linkPath)) {
         try { fs.symlinkSync(localDir, linkPath); } catch {}
       }
@@ -157,19 +188,31 @@ function ensureNodeLocalDirAndSymlink(node) {
   } catch {}
 }
 
+let nodesFileWarned = false;
 function loadNodes() {
+  let fileExists = false;
   try {
-    if (fs.existsSync(NODES_FILE)) {
+    fileExists = fs.existsSync(NODES_FILE);
+    if (fileExists) {
       const raw = JSON.parse(fs.readFileSync(NODES_FILE, 'utf8'));
       if (raw && Array.isArray(raw.nodes) && raw.nodes.length > 0) {
         for (const n of raw.nodes) ensureNodeLocalDirAndSymlink(n);
+        nodesFileWarned = false;
         return raw.nodes;
       }
+      throw new Error('no nodes in file');
     }
-  } catch {}
-  for (const n of DEFAULT_NODES) ensureNodeLocalDirAndSymlink(n);
-  saveNodes(DEFAULT_NODES);
-  return DEFAULT_NODES;
+  } catch (err) {
+    if (!nodesFileWarned) {
+      nodesFileWarned = true;
+      console.warn(`[nodes] cannot use ${NODES_FILE} (${err && err.message}); using defaults in memory, the file is left untouched`);
+    }
+  }
+  const nodes = DEFAULT_NODES.map((n) => ({ ...n }));
+  for (const n of nodes) ensureNodeLocalDirAndSymlink(n);
+  // Seed nodes.json on a fresh install only; never overwrite an existing (even unreadable) file
+  if (!fileExists) saveNodes(nodes);
+  return nodes;
 }
 
 function saveNodes(nodes) {
@@ -229,10 +272,7 @@ function discoverSshConfigHosts() {
 
 function getSyncthingApiKey() {
   try {
-    const cfgXml = fs.readFileSync(
-      path.join(os.homedir(), 'Library/Application Support/Syncthing/config.xml'),
-      'utf8'
-    );
+    const cfgXml = fs.readFileSync(cfg.findSyncthingConfig(), 'utf8');
     const m = cfgXml.match(/<apikey>([^<]+)<\/apikey>/);
     return m ? m[1].trim() : null;
   } catch {
@@ -240,10 +280,23 @@ function getSyncthingApiKey() {
   }
 }
 
+// ControlMaster socket of a node's MCP reverse tunnel (same name as in mcp-server/server.js and scripts/stop.sh)
+function nodeTunnelSock(node) {
+  return path.join(SSH_SOCKET_DIR, `takt-mcp-tunnel-${String((node && node.id) || '').replace(/[^a-zA-Z0-9_-]/g, '')}.sock`);
+}
+
+// Old versions kept the first node's tunnel on a shared socket name; close such a leftover master so it
+// cannot keep holding the remote MCP/EDA ports.
+async function closeLegacyTunnelSock(sshHost) {
+  if (!sshHost || !fs.existsSync(LEGACY_TUNNEL_SOCK)) return;
+  await runCmd('ssh', ['-S', LEGACY_TUNNEL_SOCK, '-O', 'exit', sshHost], 2000);
+  try { fs.unlinkSync(LEGACY_TUNNEL_SOCK); } catch {}
+}
+
 // Automatically provision a Linux node:
 // 1. Ensure local workN folder + Syncthing folder registration on Mac
-// 2. Establish isolated Reverse SSH Tunnel (-R 18765 & -R 49620) to the Linux host
-// 3. Configure remote ~/.claude.json to point `mac-industrial-mcp` to http://127.0.0.1:18765/mcp?node=<nodeId>
+// 2. Establish isolated Reverse SSH Tunnel (-R MCP_PORT & -R EDA_PORT) to the Linux host
+// 3. Configure remote ~/.claude.json to point `mac-industrial-mcp` to http://127.0.0.1:<MCP_PORT>/mcp?node=<nodeId>
 // 4. Auto-pair Syncthing device & folder if Syncthing is installed on the remote Linux host
 async function provisionLinuxNode(node) {
   ensureNodeLocalDirAndSymlink(node);
@@ -254,7 +307,7 @@ async function provisionLinuxNode(node) {
   let macDeviceId = '';
   if (stKey && node.syncthingFolderId) {
     try {
-      const sysRes = await runCmd('curl', ['-s', '--max-time', '2', '-H', `X-API-Key: ${stKey}`, 'http://127.0.0.1:8384/rest/system/status'], 2500);
+      const sysRes = await runCmd('curl', ['-s', '--max-time', '2', '-H', `X-API-Key: ${stKey}`, `${SYNCTHING_URL}/rest/system/status`], 2500);
       if (sysRes.stdout) {
         macDeviceId = JSON.parse(sysRes.stdout).myID || '';
       }
@@ -278,7 +331,7 @@ async function provisionLinuxNode(node) {
         '-H', `X-API-Key: ${stKey}`,
         '-H', 'Content-Type: application/json',
         '-d', JSON.stringify(folderPayload),
-        `http://127.0.0.1:8384/rest/config/folders/${encodeURIComponent(node.syncthingFolderId)}`,
+        `${SYNCTHING_URL}/rest/config/folders/${encodeURIComponent(node.syncthingFolderId)}`,
       ], 3000);
       logs.push(`Mac Syncthing 同步目录已注册 (${node.syncthingFolderId})`);
     } catch {}
@@ -289,18 +342,17 @@ async function provisionLinuxNode(node) {
   }
 
   // Establish isolated MCP reverse tunnel for this node
-  const sock = node.id === 'korea-claude'
-    ? '/Users/will/.ssh/sockets/takt-mcp-tunnel.sock'
-    : `/Users/will/.ssh/sockets/takt-mcp-tunnel-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}.sock`;
+  const sock = nodeTunnelSock(node);
 
+  await closeLegacyTunnelSock(node.sshHost);
   await runCmd('ssh', ['-S', sock, '-O', 'exit', node.sshHost], 2500);
   const tunRes = await runCmd('ssh', [
     '-M', '-S', sock, '-Nf',
     '-o', 'ConnectTimeout=5',
     '-o', 'ExitOnForwardFailure=no',
     '-o', 'ServerAliveInterval=20',
-    '-R', '18765:127.0.0.1:18765',
-    '-R', '49620:127.0.0.1:49620',
+    '-R', `${MCP_PORT}:127.0.0.1:${MCP_PORT}`,
+    '-R', `${EDA_PORT}:127.0.0.1:${EDA_PORT}`,
     ...(node.syncthingTunnelPort ? ['-L', `127.0.0.1:${node.syncthingTunnelPort}:127.0.0.1:22000`] : []),
     ...(node.desktopWebPort ? ['-L', `127.0.0.1:${node.desktopWebPort}:127.0.0.1:6080`] : []),
     ...(node.desktopVncPort ? ['-L', `127.0.0.1:${node.desktopVncPort}:127.0.0.1:5901`] : []),
@@ -308,12 +360,13 @@ async function provisionLinuxNode(node) {
   ], 7000);
 
   if (tunRes.exitCode === 0) {
-    logs.push(`SSH 逆向 MCP 隧道已建立 (${node.sshHost} -> 127.0.0.1:18765)`);
+    logs.push(`SSH 逆向 MCP 隧道已建立 (${node.sshHost} -> 127.0.0.1:${MCP_PORT})`);
   }
 
   // Provision remote work directory + ~/.claude.json MCP entry + read remote Syncthing Device ID
   const remoteWork = node.remoteWorkDir || '/root/work';
-  const mcpUrl = `http://127.0.0.1:18765/mcp?node=${encodeURIComponent(node.id)}`;
+  // The node reaches the local MCP server through the reverse tunnel on the same port number
+  const mcpUrl = `${MCP_URL}/mcp?node=${encodeURIComponent(node.id)}`;
   const setupPy = `
 import json, os, subprocess
 
@@ -422,44 +475,132 @@ print(json.dumps({"ok": True, "workDir": work_dir, "mcpUrl": mcp_url, "syncthing
   return { ok: true, logs };
 }
 
-// Ensure Mac Industrial MCP Daemon (:18765) stays running in background
+// ----------------------------------------------------------------------------
+// Local MCP server supervisor (:MCP_PORT)
+// It must never start a second MCP server: a slow /system-status alone is not a reason to spawn. A new
+// process is started only when the status check failed MCP_SPAWN_AFTER_FAILURES times in a row AND nothing
+// accepts TCP connections on the MCP port. TAKT_MCP_SUPERVISOR=0 disables the supervisor entirely
+// (e.g. when the MCP server is managed by launchd or scripts/start.sh).
+// ----------------------------------------------------------------------------
+const MCP_SUPERVISOR_ENABLED = process.env.TAKT_MCP_SUPERVISOR !== '0';
+const MCP_SUPERVISOR_INTERVAL_MS = 10000;
+const MCP_STATUS_TIMEOUT_MS = 4000;
+const MCP_SPAWN_AFTER_FAILURES = 3;
+const MCP_HEAL_MIN_INTERVAL_MS = 60000;
+// Address to probe for the TCP check (the MCP server binds cfg.MCP_HOST; wildcard binds are reachable on loopback)
+const MCP_PROBE_HOST = ['', '0.0.0.0', '::'].includes(String(cfg.MCP_HOST || '')) ? '127.0.0.1' : cfg.MCP_HOST;
 let mcpSupervisorBusy = false;
-async function ensureMacMcpDaemonRunning() {
-  if (mcpSupervisorBusy) return;
+let mcpStatusFailures = 0;
+let mcpLastHealPostAt = 0;
+
+function supervisorLog(msg) {
+  console.log(`[${new Date().toISOString()}] [mcp-supervisor] ${msg}`);
+}
+
+// true when something accepts connections on host:port. Only a refused connection counts as "nothing
+// listens"; a timeout or any other error is treated as "maybe busy" so it can never lead to a second spawn.
+function isTcpPortListening(port, host = '127.0.0.1', timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const sock = net.connect({ port, host });
+    const finish = (listening) => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch {}
+      resolve(listening);
+    };
+    sock.setTimeout(timeoutMs, () => finish(true));
+    sock.once('connect', () => finish(true));
+    sock.once('error', (err) => finish(!(err && err.code === 'ECONNREFUSED')));
+  });
+}
+
+// POST /system-heal (rebuilds every node's tunnel). Fire-and-forget; also used by the UI-triggered paths.
+function postMcpSystemHeal() {
+  mcpLastHealPostAt = Date.now();
+  return fetch(`${MCP_URL}/system-heal`, { method: 'POST', signal: AbortSignal.timeout(120000) });
+}
+
+function spawnMcpServer(reason) {
+  if (!fs.existsSync(MCP_SERVER_SCRIPT)) {
+    supervisorLog(`cannot start MCP server: ${MCP_SERVER_SCRIPT} not found`);
+    return;
+  }
+  let logFd = null;
+  try {
+    fs.mkdirSync(cfg.LOG_DIR, { recursive: true });
+    logFd = fs.openSync(path.join(cfg.LOG_DIR, 'mcp-server.log'), 'a');
+  } catch {}
+  try {
+    const out = logFd === null ? 'ignore' : logFd;
+    const mcpChild = spawn(process.execPath, [MCP_SERVER_SCRIPT, '--http'], {
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: { ...process.env },
+    });
+    mcpChild.on('error', (err) => supervisorLog(`MCP server spawn failed: ${err.message}`));
+    mcpChild.unref();
+    supervisorLog(`started MCP server (pid ${mcpChild.pid || '?'}) on :${MCP_PORT}: ${reason}`);
+  } catch (err) {
+    supervisorLog(`MCP server spawn failed: ${err && err.message}`);
+  } finally {
+    if (logFd !== null) {
+      try { fs.closeSync(logFd); } catch {}
+    }
+  }
+}
+
+// immediate: skip the consecutive-failure count (user pressed "heal"); the port check still applies.
+async function ensureMacMcpDaemonRunning({ immediate = false } = {}) {
+  if (!MCP_SUPERVISOR_ENABLED || mcpSupervisorBusy) return;
   mcpSupervisorBusy = true;
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1800);
-    let ok = false;
+    let alive = false;
+    let st = null;
     try {
-      const res = await fetch('http://127.0.0.1:18765/system-status', { signal: ctrl.signal });
+      const res = await fetch(`${MCP_URL}/system-status`, { signal: AbortSignal.timeout(MCP_STATUS_TIMEOUT_MS) });
       if (res.ok) {
-        const st = await res.json();
-        ok = true;
-        if (st && st.mcpStatus && !st.mcpStatus.remoteTunnelOk && !st.healing) {
-          fetch('http://127.0.0.1:18765/system-heal', { method: 'POST' }).catch(() => {});
-        }
+        alive = true;
+        st = await res.json().catch(() => null);
       }
     } catch {}
-    clearTimeout(timer);
 
-    if (!ok) {
-      const mcpChild = spawn(process.execPath, ['/Users/will/.takt-ai/mcp-server/server.js', '--http'], {
-        detached: true,
-        stdio: 'ignore',
-        env: { ...process.env },
-      });
-      mcpChild.unref();
+    if (alive) {
+      mcpStatusFailures = 0;
+      if (
+        st && st.mcpStatus && !st.mcpStatus.remoteTunnelOk && !st.healing &&
+        Date.now() - mcpLastHealPostAt >= MCP_HEAL_MIN_INTERVAL_MS
+      ) {
+        postMcpSystemHeal().catch(() => {});
+      }
+      return;
     }
+
+    mcpStatusFailures += 1;
+    if (!immediate && mcpStatusFailures < MCP_SPAWN_AFTER_FAILURES) return;
+    if (await isTcpPortListening(MCP_PORT, MCP_PROBE_HOST)) {
+      // Up but slow (or hung): starting another copy would only fight over the port and the tunnels
+      if (mcpStatusFailures === MCP_SPAWN_AFTER_FAILURES) {
+        supervisorLog(`/system-status failed ${mcpStatusFailures}x but :${MCP_PORT} is listening; not starting another MCP server`);
+      }
+      return;
+    }
+    const failures = mcpStatusFailures;
+    mcpStatusFailures = 0;
+    spawnMcpServer(immediate ? 'requested by heal' : `/system-status failed ${failures}x and nothing listens on :${MCP_PORT}`);
   } catch {} finally {
     mcpSupervisorBusy = false;
   }
 }
 
-setInterval(() => {
+if (MCP_SUPERVISOR_ENABLED) {
+  setInterval(() => {
+    ensureMacMcpDaemonRunning().catch(() => {});
+  }, MCP_SUPERVISOR_INTERVAL_MS);
   ensureMacMcpDaemonRunning().catch(() => {});
-}, 5000);
-ensureMacMcpDaemonRunning().catch(() => {});
+} else {
+  supervisorLog('disabled (TAKT_MCP_SUPERVISOR=0)');
+}
 
 // ============================================================================
 // 1. Passive Multi-Node Project & Session Scanner (NEVER touches `claude` CLI)
@@ -625,7 +766,7 @@ print(json.dumps({"ok": True, "resolvedWorkRoot": work_root, "folders": res, "sk
 }
 
 // ============================================================================
-// 1b. Mac Local SQLite State Store (/Users/will/.takt-ai/takt-workbench.sqlite)
+// 1b. Mac Local SQLite State Store ($TAKT_HOME/takt-workbench.sqlite)
 //     Maintains projects & sessions locally so UI never flickers or loses items
 //     when SSH polls time out or are in-flight.
 // ============================================================================
@@ -1226,6 +1367,11 @@ function closePtyTab(tabId, explicitNodeId) {
 // ============================================================================
 // 3. Multi-Node Session File Browser & Preview Helpers (Mac Local Path Priority)
 // ============================================================================
+// "<WORKSPACE_LINK_DIR>/<alias>" path of a node's local work dir, or '' when no link dir is configured
+function nodeDocAliasBase(node) {
+  return WORKSPACE_LINK_DIR ? path.join(WORKSPACE_LINK_DIR, (node && node.localWorkAlias) || 'work') : '';
+}
+
 function inferNodeFromPathOrId(inputPath = '', nodeId = '') {
   const nodes = loadNodes();
   const raw = String(inputPath || '').trim();
@@ -1235,8 +1381,8 @@ function inferNodeFromPathOrId(inputPath = '', nodeId = '') {
     if (n.localWorkDir && (raw === n.localWorkDir || raw.startsWith(n.localWorkDir + '/'))) {
       return n;
     }
-    const docAliasDir = path.join(KOREA_WORKSPACE_DIR, n.localWorkAlias || 'work');
-    if (raw === docAliasDir || raw.startsWith(docAliasDir + '/')) {
+    const docAliasDir = nodeDocAliasBase(n);
+    if (docAliasDir && (raw === docAliasDir || raw.startsWith(docAliasDir + '/'))) {
       return n;
     }
   }
@@ -1251,17 +1397,17 @@ function mapRemoteCwdToLocal(remoteCwd = '/root/work', nodeId = '') {
   const node = inferNodeFromPathOrId(remoteCwd, nodeId);
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  const docAliasBase = path.join(KOREA_WORKSPACE_DIR, node.localWorkAlias || 'work');
+  const docAliasBase = nodeDocAliasBase(node);
 
   const clean = String(remoteCwd || remoteBase).trim().replace(/\/+$/, '') || remoteBase;
-  if (clean === localBase || clean === remoteBase || clean === docAliasBase) {
+  if (clean === localBase || clean === remoteBase || (docAliasBase && clean === docAliasBase)) {
     return localBase;
   }
   if (clean.startsWith(localBase + '/')) {
     const resolved = path.resolve(clean);
     if (resolved.startsWith(localBase)) return resolved;
   }
-  if (clean.startsWith(docAliasBase + '/')) {
+  if (docAliasBase && clean.startsWith(docAliasBase + '/')) {
     const rel = clean.slice(docAliasBase.length + 1);
     const resolved = path.resolve(localBase, rel);
     if (resolved.startsWith(localBase)) return resolved;
@@ -1293,8 +1439,8 @@ function cwdMapsToLocal(cwd, node) {
   if (!clean || !clean.startsWith('/')) return true;
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  const docAliasBase = path.join(KOREA_WORKSPACE_DIR, node.localWorkAlias || 'work');
-  return [localBase, remoteBase, docAliasBase, '/root/work'].some((b) => clean === b || clean.startsWith(`${b}/`));
+  const docAliasBase = nodeDocAliasBase(node);
+  return [localBase, remoteBase, docAliasBase, '/root/work'].filter(Boolean).some((b) => clean === b || clean.startsWith(`${b}/`));
 }
 
 function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work', nodeId = '') {
@@ -1310,7 +1456,7 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
   const node = inferNodeFromPathOrId(raw || sessionCwd, nodeId);
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  const docAliasBase = path.join(KOREA_WORKSPACE_DIR, node.localWorkAlias || 'work');
+  const docAliasBase = nodeDocAliasBase(node);
 
   let remotePath = '';
   let localPath = '';
@@ -1319,7 +1465,7 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
     localPath = path.resolve(raw);
     const rel = localPath.slice(localBase.length).replace(/^\/+/, '');
     remotePath = rel ? `${remoteBase}/${rel}` : remoteBase;
-  } else if (raw === docAliasBase || raw.startsWith(docAliasBase + '/')) {
+  } else if (docAliasBase && (raw === docAliasBase || raw.startsWith(docAliasBase + '/'))) {
     const rel = raw.slice(docAliasBase.length).replace(/^\/+/, '');
     localPath = path.resolve(localBase, rel);
     remotePath = rel ? `${remoteBase}/${rel}` : remoteBase;
@@ -1331,7 +1477,8 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
     const rel = raw.slice('/root/work'.length).replace(/^\/+/, '');
     localPath = path.resolve(localBase, rel);
     remotePath = rel ? `${remoteBase}/${rel}` : remoteBase;
-  } else if (raw.startsWith('/Users/will/')) {
+  } else if (raw.startsWith(`${HOME_DIR}/`) && !remoteBase.startsWith(`${HOME_DIR}/`)) {
+    // A file in this machine's home folder (unless the node's work dir uses the same home path, e.g. /root)
     localPath = path.resolve(raw);
     remotePath = localPath;
   } else if (raw.startsWith('/')) {
@@ -1504,7 +1651,7 @@ async function getCombinedSystemStatus() {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2000);
-    const res = await fetch('http://127.0.0.1:18765/system-status', { signal: ctrl.signal });
+    const res = await fetch(`${MCP_URL}/system-status`, { signal: ctrl.signal });
     clearTimeout(timer);
     if (res.ok) {
       mcpData = await res.json();
@@ -1552,7 +1699,7 @@ async function getCombinedSystemStatus() {
   const activeHostSummary = onlineNodeEntries.length > 0
     ? onlineNodeEntries.map((n) => n.sshHost).join('+')
     : ((loadNodes().find((n) => n.enabled && n.sshHost) || loadNodes()[0] || {}).sshHost || '');
-  const egressIp = onlineNodeEntries[0]?.egressIp || mcpData?.remoteCli?.egressIp || '210.121.44.96';
+  const egressIp = onlineNodeEntries[0]?.egressIp || mcpData?.remoteCli?.egressIp || '';
   const remoteTailscaleOk = Boolean(mcpData?.remoteCli?.tailscaleOk);
   const remoteTailscaleIp = mcpData?.remoteCli?.tailscaleIp || '';
 
@@ -1561,9 +1708,7 @@ async function getCombinedSystemStatus() {
     ssh: {
       online: anyNodeOnline,
       host: activeHostSummary,
-      ingressIp: '210.126.238.129',
       egressIp,
-      egressLocked: egressIp === '210.121.44.96',
       pingMs: bestPing,
       remoteCliProcesses: totalCliProcs,
       activeWorkbenchTabs: activePtyTabs.size,
@@ -1872,7 +2017,8 @@ function formatByteSize(n) {
 // Paths that already live on this Mac (never fetched from a node)
 function isLocalMacPath(p) {
   const s = String(p || '');
-  return s.startsWith('/Users/') || s === BASE_TAKT_DIR || s.startsWith(`${BASE_TAKT_DIR}/`) || s.startsWith(`${KOREA_WORKSPACE_DIR}/`);
+  return s.startsWith('/Users/') || s === BASE_TAKT_DIR || s.startsWith(`${BASE_TAKT_DIR}/`)
+    || Boolean(WORKSPACE_LINK_DIR && s.startsWith(`${WORKSPACE_LINK_DIR}/`));
 }
 
 function remoteShellPath(p) {
@@ -2459,7 +2605,7 @@ const server = http.createServer(async (req, res) => {
       const prov = await provisionLinuxNode(target);
       saveNodes(nodes);
       syncAllNodesToSqlite().catch(() => {});
-      fetch('http://127.0.0.1:18765/system-heal', { method: 'POST' }).catch(() => {});
+      postMcpSystemHeal().catch(() => {});
       sendJson(res, 200, { ok: true, node: target, nodes, logs: prov.logs });
       return;
     }
@@ -2490,18 +2636,12 @@ const server = http.createServer(async (req, res) => {
         workbenchDb.prepare('DELETE FROM node_status WHERE node_id = ?').run(id);
         workbenchDb.prepare('DELETE FROM project_tags WHERE project_key LIKE ?').run(`${id}::%`);
       } catch {}
-      const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
-      const sockDir = path.join(os.homedir(), '.ssh', 'sockets');
-      const sockPaths = [path.join(sockDir, `takt-mcp-tunnel-${safeId}.sock`)];
-      if (id === 'korea-claude') {
-        sockPaths.push(path.join(sockDir, 'takt-mcp-tunnel.sock'));
+      const sock = nodeTunnelSock({ id });
+      if (fs.existsSync(sock) && targetNode && targetNode.sshHost) {
+        await runCmd('ssh', ['-S', sock, '-O', 'exit', targetNode.sshHost], 2000).catch(() => {});
       }
-      for (const sock of sockPaths) {
-        if (fs.existsSync(sock) && targetNode && targetNode.sshHost) {
-          await runCmd('ssh', ['-S', sock, '-O', 'exit', targetNode.sshHost], 2000).catch(() => {});
-        }
-        try { fs.unlinkSync(sock); } catch {}
-      }
+      try { fs.unlinkSync(sock); } catch {}
+      if (targetNode) await closeLegacyTunnelSock(targetNode.sshHost).catch(() => {});
       sendJson(res, 200, { ok: true, nodes });
       return;
     }
@@ -2509,12 +2649,12 @@ const server = http.createServer(async (req, res) => {
     // API: Instabox Remote Desktop Plugin (noVNC Web + macOS Native Screen Sharing + AI/Human Control)
     if (u.pathname === '/api/remote-desktop' && (req.method === 'GET' || req.method === 'POST')) {
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
-      const r = await fetch('http://127.0.0.1:18765/remote-desktop', {
+      const r = await fetch(`${MCP_URL}/remote-desktop`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: body.action || u.searchParams.get('action') || 'start',
-          nodeId: body.nodeId || u.searchParams.get('nodeId') || 'linux-work4',
+          nodeId: body.nodeId || u.searchParams.get('nodeId') || '',
         }),
       });
       const data = await r.json();
@@ -3121,9 +3261,9 @@ const server = http.createServer(async (req, res) => {
     // API: One-click Heal SSH Tunnel + MCP + Syncthing across all enabled nodes
     if (req.method === 'POST' && u.pathname === '/api/heal') {
       try {
-        await fetch('http://127.0.0.1:18765/system-heal', { method: 'POST' });
+        await postMcpSystemHeal();
       } catch {
-        await ensureMacMcpDaemonRunning();
+        await ensureMacMcpDaemonRunning({ immediate: true });
       }
       const st = await getCombinedSystemStatus();
       sendJson(res, 200, st);

@@ -1,6 +1,6 @@
 # Configuration
 
-All settings are optional — defaults work out of the box. Set variables in your shell, or (recommended) put `KEY=value` lines into **`$TAKT_HOME/env`** (default `~/.takt-ai/env`); `scripts/start.sh` and the desktop app load it.
+All settings are optional — defaults work out of the box. Set variables in your shell, or (recommended) put `KEY=value` lines into **`$TAKT_HOME/env`** (default `~/.takt-ai/env`); `scripts/start.sh` and the desktop app load it. A few settings can also live in **`$TAKT_HOME/config.json`** (see below); environment variables always win over that file.
 
 ## Environment variables
 
@@ -13,7 +13,8 @@ All settings are optional — defaults work out of the box. Set variables in you
 | `TAKT_MCP_TOKEN` | *(generated)* | MCP server, provisioning | Override the bearer token instead of using `$TAKT_HOME/mcp-token`. |
 | `TAKT_EDA_PORT` | `49620` | MCP server, tunnels | First port of the optional EasyEDA bridge range (`+0…+9`); also forwarded to servers. |
 | `TAKT_AUTO_ALLOW_HOST_EXEC` | unset | provisioning | `1` → write an *allow* rule for `mac_host_exec` on servers instead of *ask*. |
-| `TAKT_WORKSPACE_LINK_DIR` | unset | workbench | If set, `<alias> → <local work dir>` symlinks are created in this folder (handy to open mirrors from an IDE workspace). |
+| `TAKT_WORKSPACE_LINK_DIR` | unset (or `workspaceLinkDir` in `config.json`) | workbench, MCP server | If set, `<alias> → <local work dir>` symlinks are created in this folder (handy to open mirrors from an IDE workspace), and paths under `<folder>/<alias>/` are mapped to that node's files. Unset = both features off. |
+| `TAKT_MCP_SUPERVISOR` | `1` | workbench | `0` → the workbench never starts the MCP server and runs no background status checks (use when launchd / `scripts/start.sh` manage it; the UI's "heal" button still works). Otherwise it checks `/system-status` every 10 s and starts `mcp-server/server.js` only after 3 failed checks in a row **and** when nothing listens on `TAKT_MCP_PORT`; it asks the MCP server to rebuild tunnels (`/system-heal`) at most once a minute. |
 | `TAKT_SYNCTHING_URL` | `http://127.0.0.1:8384` | workbench, MCP server | Local Syncthing REST endpoint. |
 | `TAKT_SYNCTHING_CONFIG` | auto-detect | workbench, MCP server | Path to Syncthing's `config.xml` (API key is read from it). Auto-detect order: `~/Library/Application Support/Syncthing`, `~/.local/state/syncthing`, `~/.config/syncthing`. |
 | `TAKT_NODE` | `node` on `PATH` | scripts | Node.js binary (≥ 22.13) used by `scripts/*.sh`. |
@@ -27,6 +28,7 @@ All settings are optional — defaults work out of the box. Set variables in you
 ```
 ~/.takt-ai/
 ├── env                        optional KEY=value overrides
+├── config.json                optional settings file (see below)
 ├── nodes.json                 machines (see ARCHITECTURE.md)
 ├── mcp-token                  bearer token for /mcp (mode 0600) — created on first start
 ├── takt-workbench.sqlite      projects, sessions, tags, node status (+ -wal/-shm files)
@@ -37,6 +39,18 @@ All settings are optional — defaults work out of the box. Set variables in you
 ```
 
 Back up `nodes.json` and `takt-workbench.sqlite` to carry your setup (tags, names) to another Mac. `work*/` are only copies of the servers' files.
+
+## `config.json`
+
+Optional JSON object in `$TAKT_HOME/config.json`. Unknown keys are ignored; an invalid file is ignored with a warning.
+
+| Key | Same as | Meaning |
+|---|---|---|
+| `workspaceLinkDir` | `TAKT_WORKSPACE_LINK_DIR` | Folder for the `<alias> → <local work dir>` convenience links (`~/` is expanded). The environment variable wins when both are set. |
+
+```json
+{ "workspaceLinkDir": "~/Documents/Servers" }
+```
 
 ## `nodes.json`
 

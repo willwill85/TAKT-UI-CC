@@ -289,7 +289,7 @@ const TOOLS = [
   {
     name: 'jlceda_bridge_status',
     description:
-      '检查本地 Mac 嘉立创EDA专业版 (EasyEDA) WebSocket Bridge (端口 49620-49629) 的健康状态与已连接的 EDA 窗口列表 (/health 与 /eda-windows)，若 Bridge 未启动会自动在 Mac 后台拉起，并支持切换当前激活的 EDA 窗口。注意：该 Bridge 端口已通过 SSH 反向隧道同步映射至韩国 Linux 的 http://localhost:49620，你也可以直接在 Bash 中 curl http://localhost:49620/health。',
+      `检查本地 Mac 嘉立创EDA专业版 (EasyEDA) WebSocket Bridge (端口 ${EDA_PORT}-${EDA_PORT + 9}) 的健康状态与已连接的 EDA 窗口列表 (/health 与 /eda-windows)，若 Bridge 未启动会自动在 Mac 后台拉起，并支持切换当前激活的 EDA 窗口。注意：该 Bridge 端口已通过 SSH 反向隧道同步映射至各 Linux 节点的 http://localhost:${EDA_PORT}，你也可以直接在 Bash 中 curl http://localhost:${EDA_PORT}/health。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -303,7 +303,7 @@ const TOOLS = [
   {
     name: 'jlceda_bridge_execute',
     description:
-      '通过本地 Mac 嘉立创EDA专业版 (EasyEDA) WebSocket Bridge (POST http://127.0.0.1:49620/execute) 在正在运行的嘉立创EDA客户端内实时执行 eda.* API JavaScript 代码并返回结果（如创建/打开工程、绘制原理图器件与连线、PCB 布局布线、DRC 检查等）。完整 API 规范请参考 ~/.claude/skills/easyeda-api/SKILL.md。',
+      `通过本地 Mac 嘉立创EDA专业版 (EasyEDA) WebSocket Bridge (POST http://127.0.0.1:${EDA_PORT}/execute) 在正在运行的嘉立创EDA客户端内实时执行 eda.* API JavaScript 代码并返回结果（如创建/打开工程、绘制原理图器件与连线、PCB 布局布线、DRC 检查等）。完整 API 规范请参考 ~/.claude/skills/easyeda-api/SKILL.md。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1601,10 +1601,9 @@ if (process.argv.includes('--stdio')) {
       let body = {};
       try { body = rawBody ? JSON.parse(rawBody) : {}; } catch {}
       const action = String(body.action || urlObj.searchParams.get('action') || 'start').trim();
-      const nodeId = String(body.nodeId || urlObj.searchParams.get('nodeId') || 'linux-work4').trim();
+      const nodeId = String(body.nodeId || urlObj.searchParams.get('nodeId') || '').trim();
       const nodes = loadConfiguredNodes();
-      const node = nodes.find((n) => n.id === nodeId || n.sshHost === nodeId)
-        || nodes.find((n) => n.id === 'linux-work4')
+      const node = (nodeId && nodes.find((n) => n.id === nodeId || n.sshHost === nodeId))
         || nodes.find((n) => n.desktopWebPort)
         || nodes[0];
       const webPort = Number((node && node.desktopWebPort) || 16080);
@@ -1768,6 +1767,14 @@ if (process.argv.includes('--stdio')) {
     res.end('Not Found');
   });
 
+  server.on('error', (err) => {
+    if (err && err.code === 'EADDRINUSE') {
+      // Another MCP server already owns the port: never run a second copy next to it
+      console.error(`[mac-industrial-mcp] ${BIND_HOST}:${PORT} is already in use (another MCP server is running); exiting`);
+      process.exit(1);
+    }
+    console.error(`[mac-industrial-mcp] HTTP server error: ${err && err.message}`);
+  });
   server.listen(PORT, BIND_HOST, () => {
     console.log(`[mac-industrial-mcp] Listening on http://${BIND_HOST}:${PORT}/mcp (3D Viewer: http://127.0.0.1:${PORT}/viewer)`);
     startBridgeAndTunnelWatchdog();
@@ -2116,9 +2123,11 @@ async function healNodeTunnel(node, refreshRemoteClaudeConfig = false) {
   }
   const job = (async () => {
     const sock = nodeTunnelSock(node);
+    // Old versions kept the first node's tunnel on a shared socket name; nothing creates it any more, so a
+    // leftover master is closed whenever one is found (it could still hold the remote MCP/EDA ports).
     const legacySock = path.join(SSH_SOCKET_DIR, 'takt-mcp-tunnel.sock');
     await runCommand('ssh', ['-S', sock, '-O', 'exit', node.sshHost], { timeoutMs: 2000 });
-    if (node.id === 'korea-claude') {
+    if (fs.existsSync(legacySock)) {
       await runCommand('ssh', ['-S', legacySock, '-O', 'exit', node.sshHost], { timeoutMs: 1500 });
       try { fs.unlinkSync(legacySock); } catch {}
     }
