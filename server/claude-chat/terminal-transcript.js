@@ -185,18 +185,58 @@ function buildContextUsage(usage, model) {
   };
 }
 
-const HIDDEN_INTERNAL_TOOLS = new Set(['ToolSearch', 'searchTools', 'describeTool', 'Poll', 'REPL']);
+// Plumbing of Code Mode / deferred tools: never shown
+const HIDDEN_INTERNAL_TOOLS = new Set(['ToolSearch', 'searchTools', 'describeTool', 'Poll']);
+// Code Mode runs all real work through REPL: shown as one light "执行脚本" row, so the turn shows that work
+// was done and the prose before and after it stays two blocks
+const COMPACT_INTERNAL_TOOLS = new Set(['REPL']);
+const COMPACT_TOOL_CHARS = 6000;
 
-function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', existingToolNames, existingSeenMsgIds } = {}) {
+function compactInternalInput(input) {
+  const inp = input && typeof input === 'object' ? input : {};
+  const out = {};
+  if (typeof inp.description === 'string') out.description = inp.description.slice(0, 300);
+  if (typeof inp.code === 'string') out.code = clipText(inp.code, COMPACT_TOOL_CHARS);
+  return out;
+}
+
+// "/model opus" typed into Claude Code is stored as <command-name>/model</command-name><command-args>opus</command-args>
+function extractSlashCommand(raw) {
+  const s = String(raw || '');
+  const nm = /<command-name>([\s\S]*?)<\/command-name>/.exec(s);
+  if (!nm) return '';
+  const name = nm[1].trim();
+  if (!name) return '';
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(s);
+  return [name.startsWith('/') ? name : `/${name}`, args ? args[1].trim() : ''].filter(Boolean).join(' ');
+}
+
+// The same prompt recorded twice in a row within this window is one message; anything else is told apart
+// by uuid, so two identical prompts sent on purpose both show
+const USER_DUP_WINDOW_MS = 2000;
+
+/**
+ * existingToolNames / existingSeenMsgIds are updated in place (incremental parsing of a live transcript);
+ * carry holds the open turn and the last user message between incremental calls, so a turn_duration
+ * line that arrives in its own chunk still closes the turn with its full token counts.
+ */
+function parseJsonlRecordsToEvents(records, {
+  startSeq = 1,
+  idPrefix = 'hist',
+  existingToolNames,
+  existingSeenMsgIds,
+  carry = null,
+} = {}) {
   const events = [];
   let seq = startSeq;
-  const toolNameById = existingToolNames ? new Map(existingToolNames) : new Map();
-  const seenMsgIds = existingSeenMsgIds ? new Set(existingSeenMsgIds) : new Set();
+  const toolNameById = existingToolNames instanceof Map ? existingToolNames : new Map();
+  const seenMsgIds = existingSeenMsgIds instanceof Set ? existingSeenMsgIds : new Set();
   const emittedByMsg = new Map();
   const emittedUserTexts = [];
+  const seenUserUuids = new Set();
 
-  let openTurn = null;
-  let lastUserText = null;
+  let openTurn = (carry && carry.openTurn) || null;
+  let lastUser = (carry && carry.lastUser) || null; // { text, ts } of the previous user record, reset by any reply
 
   const push = (type, payload, ts, suffix = '') => {
     const ev = {
@@ -299,6 +339,8 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
       const commandNotices = [];
 
       const processUserText = (rawStr) => {
+        const slash = extractSlashCommand(rawStr);
+        if (slash) textParts.push(slash);
         const env = extractSystemUserEnvelopes(rawStr);
         if (env.taskEvents.length) taskEvents.push(...env.taskEvents);
         if (env.systemNotices.length) systemNotices.push(...env.systemNotices);
@@ -321,7 +363,9 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
             const toolUseId = String(b.tool_use_id);
             const toolName = toolNameById.get(toolUseId) || '';
             if (HIDDEN_INTERNAL_TOOLS.has(toolName)) continue;
-            const { output, images } = extractToolResultContent(b.content);
+            const extracted = extractToolResultContent(b.content);
+            const output = COMPACT_INTERNAL_TOOLS.has(toolName) ? clipText(extracted.output, COMPACT_TOOL_CHARS) : extracted.output;
+            const { images } = extracted;
             push('tool.result', {
               toolUseId,
               output,
@@ -379,9 +423,13 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
 
       if (!obj.isMeta && (textParts.length > 0 || userImages.length > 0)) {
         const joined = textParts.join('\n\n');
-        if (userImages.length > 0 || joined !== lastUserText) {
+        const dupByUuid = Boolean(obj.uuid) && seenUserUuids.has(obj.uuid);
+        const dupByText = userImages.length === 0 && lastUser && lastUser.text === joined
+          && Math.abs(ts - lastUser.ts) <= USER_DUP_WINDOW_MS;
+        if (obj.uuid) seenUserUuids.add(obj.uuid);
+        if (!dupByUuid && !dupByText) {
           flushTurnStats(ts);
-          lastUserText = joined;
+          lastUser = { text: joined, ts };
           emittedUserTexts.push({ text: joined, ts });
           openTurn = { startedAt: ts, lastTs: ts, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, model: '' };
           push('message.user', {
@@ -448,7 +496,7 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
         const clean = stripNoise(content);
         if (clean && clean !== 'No response requested.' && !seen.texts.has(clean)) {
           seen.texts.add(clean);
-          lastUserText = null;
+          lastUser = null;
           push('text.delta', { text: clean, parentToolUseId: null }, ts);
         }
       } else if (Array.isArray(content)) {
@@ -458,13 +506,13 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
           if (b.type === 'thinking' && typeof b.thinking === 'string') {
             if (!b.thinking.trim() || seen.thinkings.has(b.thinking)) continue;
             seen.thinkings.add(b.thinking);
-            lastUserText = null;
+            lastUser = null;
             push('thinking.delta', { text: clipText(b.thinking, 120000), parentToolUseId: null }, ts);
           } else if (b.type === 'text' && typeof b.text === 'string') {
             const clean = stripNoise(b.text);
             if (!clean || clean === 'No response requested.' || seen.texts.has(clean)) continue;
             seen.texts.add(clean);
-            lastUserText = null;
+            lastUser = null;
             push('text.delta', { text: clean, parentToolUseId: null }, ts);
           } else if (b.type === 'tool_use' && b.name) {
             const toolUseId = String(b.id || `hist-tool-${i}-${bIdx}`);
@@ -472,7 +520,11 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
             toolNameById.set(toolUseId, toolName);
             if (HIDDEN_INTERNAL_TOOLS.has(toolName) || seen.toolIds.has(toolUseId)) continue;
             seen.toolIds.add(toolUseId);
-            lastUserText = null;
+            lastUser = null;
+            if (COMPACT_INTERNAL_TOOLS.has(toolName)) {
+              push('tool.requested', { toolUseId, toolName, input: compactInternalInput(b.input), parentToolUseId: null, compact: true }, ts);
+              continue;
+            }
             const input = b.input && typeof b.input === 'object' ? b.input : {};
             push('tool.requested', { toolUseId, toolName, input, parentToolUseId: null }, ts);
             if (Object.keys(input).length > 0) {
@@ -491,6 +543,7 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
     seenMsgIds,
     emittedUserTexts,
     meta,
+    carry: { openTurn, lastUser },
   };
 }
 

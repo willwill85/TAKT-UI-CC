@@ -588,7 +588,16 @@ initial_bytes = int(cfg.get("initialBytes", 1048576))
 
 if mode == "watch":
     SPINNER_WATCH_RE = re.compile(r"^\s*[·✢✳✶✻✽∗*]\s+\S", re.M)
+    # Spinner glyph frames, the spinner verb and its "(12s · ↓ 1.2k tokens)" counter change on every tick
+    # while Claude works; they are cosmetic, so they alone are sent at most once per second
+    SPINNER_LINE_NORM_RE = re.compile(r"^(\s*)[·✢✳✶✻✽∗*](\s+)(?:[^\s…]+ ){0,3}[^\s…]+…[^\n(]*", re.M)
+    COUNTER_NORM_RE = re.compile(r"\(\d+[smh][^)\n]*\)")
+    def norm_pane(t):
+        return COUNTER_NORM_RE.sub("()", SPINNER_LINE_NORM_RE.sub(r"\1*\2~", t))
+    COSMETIC_EMIT_S = 1.0
     last_pane_hash = ""
+    last_norm_hash = ""
+    last_pane_emit = 0.0
     last_meta_sig = None
     last_discover_ts = 0.0
     wake_requested = True
@@ -612,7 +621,10 @@ if mode == "watch":
 
             pane_text = st.get("paneText") or ""
             pane_hash = hashlib.md5(pane_text.encode("utf-8", "ignore")).hexdigest()
-            pane_changed = first_tick or (pane_hash != last_pane_hash)
+            norm_hash = hashlib.md5(norm_pane(pane_text).encode("utf-8", "ignore")).hexdigest()
+            pane_changed = first_tick or (norm_hash != last_norm_hash) or (
+                pane_hash != last_pane_hash and now - last_pane_emit >= COSMETIC_EMIT_S
+            )
             pane_busy = ("esc to interrupt" in pane_text.lower()) or bool(SPINNER_WATCH_RE.search(pane_text))
             if pane_busy or pane_hash != last_pane_hash:
                 fast_until = max(fast_until, now + 3.0)
@@ -699,11 +711,14 @@ if mode == "watch":
                     # (pane_busy also matches a finished "✻ … done" line left on screen; screen_suggestion checks idle itself)
                     evt["suggestion"] = screen_suggestion(tmux_sess, pane_text, st.get("claudeRunning"))
                 out(evt)
-                last_pane_hash = pane_hash
+                if pane_changed:
+                    last_pane_hash = pane_hash
+                    last_norm_hash = norm_hash
+                    last_pane_emit = now
                 last_meta_sig = meta_sig
                 first_tick = False
 
-            sleep_s = 0.12 if (pane_busy or now < fast_until) else 0.6
+            sleep_s = 0.25 if (pane_busy or now < fast_until) else 0.6
             rlist, _, _ = select.select([stdin_fd], [], [], sleep_s)
             if rlist:
                 chunk_in = os.read(stdin_fd, 4096)
