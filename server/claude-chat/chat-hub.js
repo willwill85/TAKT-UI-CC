@@ -3,10 +3,12 @@
 const {
   readRemoteTranscriptChunk,
   readRemoteTranscriptOlder,
+  readRemoteTurnsPage,
+  readRemoteToolOutput,
   startRemoteStreamWatcher,
 } = require('./remote-jsonl');
 const { parseJsonlRecordsToEvents } = require('./terminal-transcript');
-const { selectSnapshot, acceptIncrement, selectOlder } = require('./branch');
+const { selectSnapshot, acceptIncrement, selectOlder, stateFromPage } = require('./branch');
 const {
   classifyClaudeScreen,
   normalizeForStreamCompare,
@@ -116,6 +118,7 @@ function createChatHub({
       jsonlPath: s.jsonlPath,
       hasOlder: s.hasOlder,
       loadingOlder: s.loadingOlder,
+      turnsTotal: s.turnsTotal || 0,
       claudeRunning: s.claudeRunning,
       tmuxAlive: s.tmuxAlive,
       status: s.status,
@@ -320,11 +323,16 @@ function createChatHub({
       s.startOffset = Number(r.chunkStart || 0);
       s.endOffset = Number(r.chunkEnd || 0);
       s.histSeq = 1;
-      const sel = selectSnapshot(r.records || [], r.proc || null);
+      // indexed: the node already cut the newest turns of the tab's branch out of the whole file
+      s.indexed = Boolean(r.indexed);
+      s.turnsTotal = Number(r.turnsTotal || 0);
+      const sel = s.indexed ? stateFromPage(r.records || [], r.proc || null) : selectSnapshot(r.records || [], r.proc || null);
       s.branch = sel.state;
       s.forkAhead = Number(r.aheadBytes || 0) > 0;
       // the branch reached its first record: nothing older in this file belongs to it
-      s.hasOlder = Boolean(r.hasOlder) && !(sel.state.leaf && !sel.state.head);
+      s.hasOlder = s.indexed ? Boolean(r.hasOlder) : (Boolean(r.hasOlder) && !(sel.state.leaf && !sel.state.head));
+      // the index was not ready in time (first read of a very large file): read again once it is
+      if (r.indexPending && r.jsonlPath) scheduleIndexRetry(s);
       const parsed = parseJsonlRecordsToEvents(sel.records, {
         startSeq: s.histSeq,
         idPrefix: 'hist',
@@ -411,6 +419,43 @@ function createChatHub({
       s.needsResync = false;
       resync(s);
     }
+  }
+
+  function scheduleIndexRetry(s) {
+    if (s.indexRetryTimer || (s.indexRetries || 0) >= 6) return;
+    s.indexRetries = (s.indexRetries || 0) + 1;
+    s.indexRetryTimer = setTimeout(() => {
+      s.indexRetryTimer = null;
+      if (s.clients.size > 0 && !s.indexed) resync(s);
+    }, 1500);
+    if (typeof s.indexRetryTimer.unref === 'function') s.indexRetryTimer.unref();
+  }
+
+  function procWindow(s) {
+    const p = s.proc;
+    return p ? { runId: p.runId || '', startedAt: p.startedAt || 0, status: p.status || '', statusUpdatedAt: p.statusUpdatedAt || 0 } : null;
+  }
+
+  // An older page through the turn index: the turns before the first one shown
+  async function loadOlderIndexed(s) {
+    const r = await readRemoteTurnsPage({
+      sshHost: s.sshHost,
+      jsonlPath: s.jsonlPath,
+      before: s.startOffset,
+      proc: procWindow(s),
+      runCmd,
+      sshOpts,
+    });
+    if (!r || !r.ok) throw new Error((r && r.error) || '加载更早记录失败');
+    const parsed = parseJsonlRecordsToEvents((r.records || []).filter((x) => x && x.type !== 'link'), {
+      startSeq: 1,
+      idPrefix: `older-${r.chunkStart}`,
+      existingToolNames: new Map(s.histToolNames), // names of tools whose result sits in a newer page
+    });
+    s.startOffset = Math.min(s.startOffset, Number(r.chunkStart || 0));
+    s.hasOlder = Boolean(r.hasOlder);
+    if (r.turnsTotal) s.turnsTotal = Number(r.turnsTotal);
+    return parsed.events;
   }
 
   // The user rewound the conversation: read it again so the abandoned turns go away
@@ -599,6 +644,10 @@ function createChatHub({
         histSeenMsgIds: new Set(),
         histCarry: null,
         branch: null,
+        indexed: false,
+        turnsTotal: 0,
+        indexRetryTimer: null,
+        indexRetries: 0,
         proc: null,
         forkAhead: false,
         needsResync: false,
@@ -672,6 +721,10 @@ function createChatHub({
       try {
         const added = [];
         let attempts = 0;
+        if (s.indexed) {
+          added.push(...await loadOlderIndexed(s));
+          attempts = 3;
+        }
         while (attempts < 3 && s.startOffset > 0 && added.length < 15) {
           attempts += 1;
           const r = await readRemoteTranscriptOlder({
@@ -712,6 +765,17 @@ function createChatHub({
         s.loadingOlder = false;
         broadcast(s, { type: 'state', state: buildPublicState(s) });
       }
+      return;
+    }
+
+    // the whole output of a step whose output the page clipped
+    if (type === 'tool_full') {
+      const off = Number(msg.off);
+      const toolUseId = String(msg.toolUseId || '');
+      const r = s.jsonlPath && Number.isInteger(off) && off >= 0 && toolUseId
+        ? await readRemoteToolOutput({ sshHost: s.sshHost, jsonlPath: s.jsonlPath, off, toolUseId, runCmd, sshOpts })
+        : { ok: false, error: '没有找到这条输出' };
+      sendWs(ws, { type: 'tool.full', toolUseId, ok: Boolean(r && r.ok), output: (r && r.output) || '', error: (r && !r.ok && r.error) || '' });
       return;
     }
 

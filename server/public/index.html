@@ -3110,6 +3110,10 @@
               <svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               <span id="btnDocktermStartClaudeLabel">启动 Claude</span>
             </button>
+            <div class="chat-view-toggle" id="chatViewToggle" data-view="chat" role="group" aria-label="对话显示方式">
+              <button type="button" data-chat-view="brief" aria-pressed="true" title="只看回答，过程折叠成一行">简洁</button>
+              <button type="button" data-chat-view="full" aria-pressed="false" title="显示每一步和过程说明">详细</button>
+            </div>
             <button class="btn btn-icon" id="btnChatExpandAll" data-view="chat" title="展开 / 折叠所有过程步骤">
               <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
             </button>
@@ -7910,6 +7914,19 @@
           const on = window.TaktChat.toggleExpandAll();
           e.currentTarget.classList.toggle('is-on', Boolean(on));
         });
+        // 简洁 / 详细: how the conversation is shown (kept in localStorage, the same for every tab)
+        const chatViewToggle = document.getElementById('chatViewToggle');
+        const syncChatViewToggle = () => {
+          const mode = window.TaktChat.getViewMode();
+          chatViewToggle.querySelectorAll('[data-chat-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.chatView === mode)));
+        };
+        chatViewToggle.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-chat-view]');
+          if (!b) return;
+          window.TaktChat.setViewMode(b.dataset.chatView);
+          syncChatViewToggle();
+        });
+        syncChatViewToggle();
       }
 
       // ============================================================================

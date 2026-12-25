@@ -2041,3 +2041,178 @@ li > .cc-p:last-child { margin-bottom: 0; }
 .cc-notice--fork { color: var(--text-secondary); }
 .cc-notice--fork::before { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 /* ==== end chat fidelity ==== */
+
+
+/* ==== 简洁 view (Claude Desktop-like): the answer in full, the turn's work behind one quiet row ==== */
+.cc-turn.is-brief { gap: 10px; }
+.cc-work { border: none; padding: 0; margin: 0; }
+.cc-work-sum {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 8px 3px 7px;
+  margin-left: -7px;
+  border-radius: var(--radius-sm);
+  font-size: var(--t-ui);
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+}
+.cc-work-sum::-webkit-details-marker { display: none; }
+.cc-work-sum:hover { color: var(--text-secondary); background: var(--bg-hover); }
+.cc-work-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-work-failed { color: var(--st-error); white-space: nowrap; }
+.cc-work-failed:empty { display: none; }
+.cc-work-failed::before { content: "· "; color: var(--text-muted); }
+.cc-work[open] > .cc-work-sum .cc-process-chev { transform: rotate(180deg); }
+.cc-work.is-live > .cc-work-sum::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--st-working);
+  animation: ccBreath 1.6s ease-in-out infinite;
+}
+.cc-work-body.cc-process-body {
+  gap: 0;
+  margin: 2px 0 2px 5px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--border-hairline);
+}
+/* steps: one quiet line each (icon · verb · target), no box around them */
+.cc-tool.is-quiet > .cc-tool-head { padding: 3px 6px; }
+.cc-tool.is-quiet .cc-tool-verb { font-weight: 450; color: var(--text-secondary); }
+.cc-tool.is-quiet .cc-tool-target { font-family: inherit; color: var(--text-muted); }
+.cc-tool.is-quiet .cc-tool-target.md-file-link { color: var(--text-muted); }
+.cc-tool.is-quiet .cc-tool-target.md-file-link:hover { color: var(--cc-link-hover); }
+.cc-tool.is-quiet .cc-tool-detail,
+.cc-tool.is-quiet .cc-tool-elapsed { color: var(--text-faint); }
+.cc-tool.is-quiet .cc-tool-chev { opacity: 0; }
+.cc-tool.is-quiet > .cc-tool-head:hover .cc-tool-chev,
+.cc-tool.is-quiet[open] > .cc-tool-head .cc-tool-chev { opacity: 0.8; }
+.cc-tool.is-quiet.is-error .cc-tool-verb { color: var(--st-error); }
+.cc-tool.is-quiet > .cc-tool-body { margin-left: 22px; }
+.cc-work .cc-thinking-sum { padding: 3px 6px; }
+.cc-work .cc-think-tag { font-weight: 450; color: var(--text-muted); }
+.cc-b-note {
+  padding: 3px 6px 5px;
+  font-size: var(--t-ui);
+  line-height: 1.6;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+.cc-b-note .cc-p { margin: 0 0 4px; }
+.cc-b-note .cc-p:last-child { margin-bottom: 0; }
+.cc-b-note--out {
+  margin: 2px 0 4px 6px;
+  max-height: 140px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  white-space: pre-wrap;
+}
+.cc-b-more {
+  align-self: flex-start;
+  margin: 0 0 2px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--t-meta);
+  cursor: pointer;
+}
+.cc-b-more:hover { color: var(--text-primary); background: var(--bg-hover); }
+/* the step Claude is on: its verb shimmers */
+@keyframes ccShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.cc-work.is-live > .cc-work-sum .cc-work-label,
+.cc-tool.is-quiet.is-running .cc-tool-verb {
+  background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-primary) 45%, var(--text-muted) 90%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ccShimmer 1.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cc-work.is-live > .cc-work-sum .cc-work-label,
+  .cc-tool.is-quiet.is-running .cc-tool-verb { animation: none; color: var(--text-secondary); background: none; }
+}
+/* the answer reads like a document */
+.cc-turn.is-brief > .cc-closing { padding-top: 2px; }
+/* a run nobody typed a prompt for (cron, a background task) */
+.cc-b-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--t-meta);
+  color: var(--text-muted);
+}
+.cc-b-divider::before, .cc-b-divider::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--border-hairline); }
+/* slash command and what it printed: one line */
+.cc-b-cmd {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--t-ui);
+  color: var(--text-muted);
+}
+.cc-b-cmd-name {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  color: var(--text-secondary);
+}
+.cc-b-cmd-arrow { flex-shrink: 0; color: var(--text-faint); }
+.cc-b-cmd-out { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-b-cmd.is-error .cc-b-cmd-out { color: var(--st-error); }
+/* errors and interrupts: one line */
+.cc-b-mark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--t-ui);
+  color: var(--text-muted);
+}
+.cc-b-mark-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: currentColor; }
+.cc-b-mark-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-b-mark.is-error { color: var(--st-error); }
+.cc-b-mark.is-interrupt::before { content: ""; width: 8px; height: 2px; border-radius: 1px; background: var(--st-offline); flex-shrink: 0; }
+/* older answers keep their footer out of the way until hovered: it takes no room, it shows in the gap */
+.cc-turn.is-brief:not(:last-child) > .cc-stats-wrap { height: 0; margin-top: -6px; }
+.cc-turn.is-brief:not(:last-child) .cc-turn-foot { opacity: 0; }
+.cc-turn.is-brief:not(:last-child):hover .cc-turn-foot,
+.cc-turn.is-brief:not(:last-child):focus-within .cc-turn-foot { opacity: 1; }
+/* a page of history clips long tool output; the rest is loaded on request */
+.cc-full-row { display: flex; }
+/* 简洁 / 详细 switch in the context bar */
+.chat-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+}
+.chat-view-toggle[hidden] { display: none; }
+.chat-view-toggle button {
+  height: 20px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--t-meta);
+  cursor: pointer;
+}
+.chat-view-toggle button:hover { color: var(--text-primary); }
+.chat-view-toggle button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--inner-hi); }
+/* ==== end 简洁 view ==== */

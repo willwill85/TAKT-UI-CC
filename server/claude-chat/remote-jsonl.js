@@ -4,9 +4,10 @@ const { spawn } = require('child_process');
 const { sshArgsFor } = require('../route-selector');
 
 // Reads remote ~/.claude/projects/<slug>/<session>.jsonl bytes and captures the visible
-// tmux pane + running interactive `claude` process metadata without writing anything to the node.
+// tmux pane + running interactive `claude` process metadata. The only thing it writes on the node is its own
+// turn index cache (~/.cache/takt/turns-*.json).
 const REMOTE_JSONL_PY = String.raw`
-import os, sys, json, glob, re, time, base64, subprocess, hashlib, select
+import os, sys, json, glob, re, time, base64, subprocess, hashlib, select, bisect
 
 cfg = json.loads(base64.b64decode(CFG_B64).decode("utf-8"))
 mode = cfg.get("mode", "chunk")
@@ -38,6 +39,17 @@ def clip_str(s, limit=MAX_TEXT_STR):
     head = int(limit * 0.65)
     tail = limit - head
     return s[:head] + "\n… [已截断 %d 字符] …\n" % (len(s) - limit) + s[-tail:]
+
+# Tool output is clipped harder than prose (a page of turns stays small); the record's offset lets the
+# browser fetch the whole output when a step is opened
+def clip_tool(s):
+    if not isinstance(s, str) or len(s) <= MAX_TOOL_STR:
+        return s, False
+    head = int(MAX_TOOL_STR * 0.75)
+    tail = MAX_TOOL_STR - head
+    cut = len(s) - MAX_TOOL_STR
+    label = ("%.0f KB" % (cut / 1024.0)) if cut >= 1024 else ("%d 字符" % cut)
+    return s[:head] + "\n… [已截断 %s] …\n" % label + s[-tail:], True
 
 def img_ref(b, off, k, uuid):
     src = b.get("source") if isinstance(b.get("source"), dict) else {}
@@ -163,6 +175,27 @@ def link_stub(obj):
         return None
     return link_fields(obj, {"type": "link", "uuid": u, "timestamp": obj.get("timestamp")})
 
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+def slim_usage(u):
+    if not isinstance(u, dict):
+        return None
+    return dict((k, u[k]) for k in USAGE_KEYS if isinstance(u.get(k), (int, float)))
+
+# What the reader uses of a system record (turn_duration, compact_boundary, local_command, scheduled_task_fire,
+# away_summary, stop_hook_summary, api_error, informational); the rest (cwd, version, hook details) stays behind
+SYSTEM_KEYS = ("type", "subtype", "uuid", "timestamp", "isMeta", "durationMs", "compactMetadata", "hookErrors",
+               "preventedContinuation", "stopReason", "error", "retryInMs", "retryAttempt", "maxRetries", "level")
+
+def slim_system(obj):
+    rec = dict((k, obj[k]) for k in SYSTEM_KEYS if k in obj)
+    for k in ("content", "prompt"):
+        if isinstance(obj.get(k), str):
+            rec[k] = clip_str(obj[k], 8000)
+    if isinstance(rec.get("hookErrors"), list):
+        rec["hookErrors"] = [clip_str(e, 2000) if isinstance(e, str) else e for e in rec["hookErrors"][:10]]
+    return link_fields(obj, rec)
+
 def compact_record(obj, off=None):
     t = obj.get("type")
     uuid = obj.get("uuid") or ""
@@ -191,7 +224,7 @@ def compact_record(obj, off=None):
         return link_stub(obj)
 
     if t == "system":
-        return obj
+        return slim_system(obj)
 
     if t not in ("user", "assistant"):
         return link_stub(obj)
@@ -224,8 +257,9 @@ def compact_record(obj, off=None):
             elif bt == "tool_result":
                 r = {"type": "tool_result", "tool_use_id": b.get("tool_use_id"), "is_error": bool(b.get("is_error"))}
                 inner = b.get("content")
+                clipped = False
                 if isinstance(inner, str):
-                    r["content"] = clip_str(inner, MAX_TOOL_STR)
+                    r["content"], clipped = clip_tool(inner)
                 elif isinstance(inner, list):
                     rc = []
                     for ib in inner:
@@ -233,7 +267,9 @@ def compact_record(obj, off=None):
                             continue
                         ibt = ib.get("type")
                         if ibt == "text" and isinstance(ib.get("text"), str):
-                            rc.append({"type": "text", "text": clip_str(ib["text"], MAX_TOOL_STR)})
+                            txt, cl = clip_tool(ib["text"])
+                            clipped = clipped or cl
+                            rc.append({"type": "text", "text": txt})
                         elif ibt == "image":
                             rc.append(img_ref(ib, off, k, uuid))
                             k += 1
@@ -242,6 +278,8 @@ def compact_record(obj, off=None):
                     tur_txt = extract_tur_text(obj["toolUseResult"])
                     if tur_txt:
                         r["content"] = tur_txt
+                if clipped and off is not None:
+                    r["full"] = off
                 cc.append(r)
             elif bt == "image":
                 cc.append(img_ref(b, off, k, uuid))
@@ -258,7 +296,7 @@ def compact_record(obj, off=None):
             "id": msg.get("id"),
             "role": msg.get("role"),
             "model": msg.get("model"),
-            "usage": msg.get("usage"),
+            "usage": slim_usage(msg.get("usage")),
             "content": cc,
         },
     }
@@ -866,6 +904,446 @@ def initial_read(f, size, proc):
 def run_of(st):
     return ((st or {}).get("proc") or {}).get("runId") or ""
 
+# ---- Turn index: the conversation by prompts over the whole file ----
+# Transcripts grow to hundreds of MB, mostly records nobody reads (request blobs, tool output, attachments);
+# the last few MB often hold no prompt at all. A small index per file (~/.cache/takt/turns-<hash>.json) keeps
+# each record's place in the conversation tree (uuid, parent, run, time, kind, byte offset), so a page of
+# turns is read by seeking to its records. It is extended by the bytes appended since the last call, and
+# rebuilt when the file was replaced. Kinds: P prompt, U other user record, A assistant, S system,
+# C compaction boundary, L a record only kept for the tree; F a scheduled task firing and N a message nobody
+# typed (a background task finished) start runs of their own: pages break there too.
+IDX_V = 2
+IDX_DIR = os.path.join(home, ".cache", "takt")
+PAGE_TURNS = 15
+PAGE_BUDGET = 900 * 1024
+PAGE_MIN_TURNS = 1
+# a page clips harder than the live tail: tool output (opened on demand, then fetched whole) and tool input;
+# turns further back than the newest keep only the start of each
+PAGE_LIMITS = {"MAX_TOOL_STR": 1200, "MAX_INPUT_STR": 4000, "MAX_LARGE_INPUT_STR": 30000}
+PAGE_OLD_LIMITS = {"MAX_TOOL_STR": 400, "MAX_INPUT_STR": 1500, "MAX_LARGE_INPUT_STR": 8000}
+PAGE_FULL_TURNS = 1
+U_KEY = b'"uuid":"'
+PROMPT_SKIP_RE = re.compile(r"^\s*(?:\[Request interrupted by user|<(?:task-notification|local-command-std|bash-std|teammate-message)\b)")
+META_TYPES = ("permission-mode", "custom-title", "ai-title", "cost-state")
+META_KEYS = tuple(('"type":"%s"' % t).encode() for t in META_TYPES)
+LINK_ONLY_TYPES = ("file-history-snapshot", "file-history-delta", "progress", "queue-operation",
+                   "api-request-blob", "api-request-shape", "api-request", "data-flow-records",
+                   "atis-latch", "session-owner", "tools-used", "last-prompt")
+
+def prompt_text_ok(s):
+    return isinstance(s, str) and bool(s.strip()) and not PROMPT_SKIP_RE.match(s)
+
+# Same reading as compact_record + branch.js isHumanPrompt
+def index_kind(obj):
+    if obj.get("isSidechain"):
+        return ""
+    t = obj.get("type")
+    if t == "attachment":
+        p = queued_prompt(obj)
+        return "P" if (p is not None and (not isinstance(p, str) or prompt_text_ok(p))) else "L"
+    if t in LINK_ONLY_TYPES or obj.get("isCompactSummary") or obj.get("isVisibleInTranscriptOnly"):
+        return "L"
+    if t == "system":
+        st_ = obj.get("subtype")
+        return "C" if st_ == "compact_boundary" else ("F" if st_ == "scheduled_task_fire" else "S")
+    if t not in ("user", "assistant") or not isinstance(obj.get("message"), dict):
+        return "L"
+    if t == "assistant":
+        return "A"
+    if obj.get("isMeta"):
+        return "U"
+    c = obj["message"].get("content")
+    o = obj.get("origin")
+    if isinstance(o, dict) and o.get("kind") and o.get("kind") != "human":
+        if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+            return "U"
+        return "N"
+    if isinstance(c, str):
+        return "P" if prompt_text_ok(c) else "U"
+    if not isinstance(c, list):
+        return "U"
+    text = False
+    for b in c:
+        if not isinstance(b, dict):
+            continue
+        bt = b.get("type")
+        if bt == "tool_result":
+            return "U"
+        if bt == "text" and isinstance(b.get("text"), str) and b["text"].strip():
+            if PROMPT_SKIP_RE.match(b["text"]):
+                return "U"
+            text = True
+        elif bt == "image":
+            text = True
+    return "P" if text else "U"
+
+def idx_file(fp):
+    return os.path.join(IDX_DIR, "turns-%s.json" % hashlib.sha1(fp.encode("utf-8")).hexdigest()[:16])
+
+def tail_sig(f, end):
+    if end <= 0:
+        return ""
+    f.seek(max(0, end - 256))
+    return hashlib.md5(f.read(min(256, end))).hexdigest()
+
+def blank_index(fp, ino):
+    return {"v": IDX_V, "path": fp, "ino": ino, "end": 0, "sig": "", "u": [], "p": [], "o": [], "n": [],
+            "k": "", "s": [], "t": [], "sids": [], "meta": {}}
+
+def load_index(fp, f, ino, size):
+    try:
+        with open(idx_file(fp), "r", encoding="utf-8") as g:
+            ix = json.load(g)
+        end = int(ix.get("end", -1))
+        if (ix.get("v") == IDX_V and ix.get("path") == fp and ix.get("ino") == ino and 0 <= end <= size
+                and ix.get("sig") == tail_sig(f, end) and len(ix["k"]) == len(ix["u"])):
+            return ix
+    except Exception:
+        pass
+    return blank_index(fp, ino)
+
+def save_index(ix):
+    path = idx_file(ix["path"])
+    tmp = path + ".%d.tmp" % os.getpid()
+    try:
+        if not os.path.isdir(IDX_DIR):
+            os.makedirs(IDX_DIR)
+        with open(tmp, "w", encoding="utf-8") as g:
+            json.dump(ix, g, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+
+def update_index(ix, f, size, deadline):
+    """Indexes the complete lines appended since the last call; False: stopped at the deadline (what was read
+    is kept, the next call goes on from there)."""
+    pos = int(ix["end"])
+    if pos >= size:
+        return True
+    U, P, O, N, S, T = ix["u"], ix["p"], ix["o"], ix["n"], ix["s"], ix["t"]
+    sids = ix["sids"]
+    sid_at = dict((x, i) for i, x in enumerate(sids))
+    meta = ix["meta"]
+    kinds = []
+    done = True
+    k = 0
+    f.seek(pos)
+    while pos < size:
+        k += 1
+        if (k & 63) == 0 and time.time() > deadline:
+            done = False
+            break
+        line = f.readline()
+        if not line or not line.endswith(b"\n"):
+            break  # still being written
+        off = pos
+        pos += len(line)
+        if U_KEY not in line:
+            if len(line) < 8192:
+                for mt, mk in zip(META_TYPES, META_KEYS):
+                    if mk in line:
+                        meta[mt] = off
+                        break
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8", "ignore"))
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        u = obj.get("uuid")
+        if not isinstance(u, str) or not u:
+            continue
+        kd = index_kind(obj)
+        if not kd:
+            continue
+        sid = obj.get("session_id")
+        si = -1
+        if isinstance(sid, str) and sid:
+            si = sid_at.get(sid, -1)
+            if si < 0:
+                si = len(sids)
+                sids.append(sid)
+                sid_at[sid] = si
+        ts = obj.get("timestamp")
+        U.append(u)
+        P.append(obj.get("parentUuid") or obj.get("logicalParentUuid") or "")
+        O.append(off)
+        N.append(len(line))
+        S.append(si)
+        T.append(ts[:23] if isinstance(ts, str) else "")
+        kinds.append(kd)
+    ix["k"] += "".join(kinds)
+    ix["end"] = pos
+    ix["sig"] = tail_sig(f, pos)
+    return done
+
+def open_index(f, fp, size, budget_s):
+    """The index, brought up to date; None when the deadline came first."""
+    st_ = os.fstat(f.fileno())
+    ix = load_index(fp, f, st_.st_ino, size)
+    before = ix["end"]
+    done = update_index(ix, f, size, time.time() + budget_s)
+    if ix["end"] != before:
+        save_index(ix)
+    return ix if done else None
+
+def run_window(proc):
+    run = (proc or {}).get("runId") or ""
+    started = int((proc or {}).get("startedAt") or 0)
+    since = iso_ms(started - 5000) if (run and started) else ""
+    upd = int((proc or {}).get("statusUpdatedAt") or 0)
+    until = iso_ms(upd + 120000) if ((proc or {}).get("status") == "idle" and upd) else "9999"
+    return run, since, until
+
+def branch_view(ix, f, size, proc):
+    """(leaf, view end): the newest record of the tab's own process run (see find_view_end) and where the
+    conversation it shows ends in the file; leaf -1: nothing indexed."""
+    U, O, N, S, T = ix["u"], ix["o"], ix["n"], ix["s"], ix["t"]
+    n = len(U)
+    if not n:
+        return -1, int(ix["end"])
+    run, since, until = run_window(proc)
+    if run:
+        rid = ix["sids"].index(run) if run in ix["sids"] else -2
+        if rid >= 0:
+            for i in range(n - 1, -1, -1):
+                if S[i] == rid and (not T[i] or since <= T[i] <= until):
+                    needle = b'"session_id":"' + run.encode() + b'"'
+                    return i, extend_view_end(f, O[i] + N[i], size, needle, T[i])
+        if since:
+            for i in range(n - 1, -1, -1):
+                if T[i] and T[i] < since:
+                    return i, O[i] + N[i]  # resumed, and has not written anything yet
+    return n - 1, int(ix["end"])
+
+def branch_accept(ix, leaf, last, proc):
+    """Records [0, last] on the branch ending at leaf (bytearray of 0/1), as branch.js selects them: the chain
+    from the leaf up through parentUuid / logicalParentUuid, plus side records hanging off it (parallel tool
+    results, hook output); prompts off the chain start other branches, other runs belong to other windows."""
+    U, P, S, T, K = ix["u"], ix["p"], ix["s"], ix["t"], ix["k"]
+    pos = {}
+    for i in range(last + 1):
+        pos[U[i]] = i
+    chain = set()
+    i = leaf
+    while i is not None and i not in chain:
+        chain.add(i)
+        p = P[i]
+        i = pos.get(p) if p else None
+    run, since, _ = run_window(proc)
+    rid = (ix["sids"].index(run) if run in ix["sids"] else -2) if run else -3
+    acc = bytearray(last + 1)
+    for i in range(last + 1):
+        if i in chain:
+            acc[i] = 1
+            continue
+        if K[i] == "P":
+            continue
+        s = S[i]
+        if run and s >= 0 and s != rid and not (since and T[i] and T[i] < since):
+            continue
+        p = P[i]
+        if not p:
+            continue
+        j = pos.get(p)
+        if j is None or acc[j]:
+            acc[i] = 1
+    return acc
+
+def read_record(f, off, n):
+    f.seek(off)
+    try:
+        obj = json.loads(f.read(n).decode("utf-8", "ignore"))
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+def link_of(ix, i):
+    r = {"type": "link", "uuid": ix["u"][i], "timestamp": ix["t"][i]}
+    if ix["p"][i]:
+        r["parentUuid"] = ix["p"][i]
+    if ix["s"][i] >= 0:
+        r["sid"] = ix["sids"][ix["s"][i]]
+    return r
+
+# Page records need no tree links (the page is the branch already; uuids keep the order). The blocks of one
+# API message repeat its usage, model and effort: kept on the first only.
+def slim_page_record(r, last_msg):
+    for key in ("parentUuid", "logicalParentUuid", "lp", "sid", "session_id"):
+        r.pop(key, None)
+    if not r.get("isMeta"):
+        r.pop("isMeta", None)
+    m = r.get("message")
+    if isinstance(m, dict):
+        m.pop("role", None)
+        if isinstance(m.get("content"), list):
+            m["content"] = [b for b in m["content"] if not (isinstance(b, dict) and b.get("type") == "thinking" and not str(b.get("thinking") or "").strip())]
+        mid = m.get("id")
+        if mid and mid == last_msg.get("id"):
+            for key in ("usage", "model"):
+                m.pop(key, None)
+            for key in ("requestedModel", "effort", "perTurnEffort"):
+                r.pop(key, None)
+        else:
+            if not m.get("usage"):
+                m.pop("usage", None)
+            if r.get("requestedModel") and r.get("requestedModel") == m.get("model"):
+                r.pop("requestedModel", None)
+            if r.get("perTurnEffort") and r.get("perTurnEffort") == r.get("effort"):
+                r.pop("perTurnEffort", None)
+        last_msg["id"] = mid
+        if r.get("type") == "assistant" and not m.get("content"):
+            return {"type": "link", "uuid": r.get("uuid"), "timestamp": r.get("timestamp")}
+    return r
+
+def emit_range(f, ix, acc, lo, hi, stub_from, prompt_parents):
+    U, O, N, K = ix["u"], ix["o"], ix["n"], ix["k"]
+    recs = []
+    last_msg = {}
+    for i in range(lo, hi + 1):
+        if not acc[i]:
+            continue
+        if K[i] == "L":
+            # the tree only needs these where a rewind could hang a new prompt: before each prompt, and in the
+            # newest turn
+            if i >= stub_from or U[i] in prompt_parents:
+                recs.append(link_of(ix, i))
+            continue
+        obj = read_record(f, O[i], N[i])
+        r = compact_record(obj, O[i]) if obj else None
+        if r:
+            recs.append(slim_page_record(r, last_msg))
+    return recs
+
+def turn_page(f, ix, acc, last, before_i, newest):
+    """Records of the newest turns that start before index before_i: at most PAGE_TURNS, and no more than
+    PAGE_BUDGET bytes once PAGE_MIN_TURNS are in. Returns (records, first index, has older, turns)."""
+    K, P = ix["k"], ix["p"]
+    prompts = [i for i in range(min(before_i, last + 1)) if acc[i] and K[i] in "PFN"]
+    parents = set(P[i] for i in prompts[-PAGE_TURNS - 1:])
+    hi = min(before_i, last + 1) - 1
+    out = []
+    total = 0
+    turns = 0
+    lo = hi + 1
+    k = len(prompts) - 1
+    while hi >= 0:
+        lo = prompts[k] if k >= 0 else 0
+        globals().update(PAGE_LIMITS if (newest and turns < PAGE_FULL_TURNS) else PAGE_OLD_LIMITS)
+        recs = emit_range(f, ix, acc, lo, hi, prompts[-1] if (newest and prompts) else hi + 1, parents)
+        size = len(json.dumps(recs, ensure_ascii=False))
+        if turns >= PAGE_MIN_TURNS and total + size > PAGE_BUDGET:
+            lo = hi + 1
+            break
+        out = recs + out
+        total += size
+        if recs:
+            turns += 1
+        hi = lo - 1
+        k -= 1
+        if turns >= PAGE_TURNS or k < -1:
+            break
+    has_older = lo > 0 and acc.find(1, 0, lo) >= 0
+    return out, lo, has_older, turns
+
+def meta_records(f, ix, view_end):
+    recs = []
+    for mt in META_TYPES:
+        off = ix["meta"].get(mt)
+        if isinstance(off, int) and off < view_end:
+            f.seek(off)
+            obj = read_record(f, off, len(f.readline()))
+            if obj:
+                recs.append(obj)
+    return recs
+
+def indexed_page(f, fp, size, proc, budget_s, before=None):
+    """A page of turns read through the index, or None (index not ready within budget_s)."""
+    ix = open_index(f, fp, size, budget_s)
+    if ix is None:
+        return None
+    leaf, view_end = branch_view(ix, f, size, proc)
+    if leaf < 0:
+        return {"records": [], "start": view_end, "end": view_end, "ahead": 0, "hasOlder": False, "turns": 0, "turnsTotal": 0}
+    O = ix["o"]
+    last = bisect.bisect_left(O, view_end) - 1
+    acc = branch_accept(ix, leaf, last, proc)
+    before_i = last + 1 if before is None else bisect.bisect_left(O, before)
+    keep = dict((k, globals()[k]) for k in PAGE_LIMITS)
+    globals().update(PAGE_LIMITS)
+    try:
+        recs, lo, has_older, turns = turn_page(f, ix, acc, last, before_i, before is None)
+    finally:
+        globals().update(keep)
+    if before is None:
+        recs = meta_records(f, ix, view_end) + recs
+    total = sum(1 for i in range(last + 1) if acc[i] and ix["k"][i] == "P")
+    start = O[lo] if lo <= last else view_end
+    return {"records": recs, "start": start, "end": view_end if before is None else before,
+            "ahead": max(0, size - view_end) if before is None else 0, "hasOlder": has_older,
+            "turns": turns, "turnsTotal": total}
+
+if mode == "turns":
+    fp = safe_jsonl(cfg.get("path", ""))
+    if not fp:
+        out({"ok": False, "error": "会话记录路径无效"})
+        sys.exit(0)
+    with open(fp, "rb") as f:
+        size = aligned_end(f, os.path.getsize(fp))
+        pg = indexed_page(f, fp, size, cfg.get("proc"), float(cfg.get("budgetS", 10)), int(cfg.get("before", 0)))
+    if pg is None:
+        out({"ok": False, "error": "会话索引尚未建好", "indexPending": True})
+        sys.exit(0)
+    out({"ok": True, "indexed": True, "jsonlPath": fp, "chunkStart": pg["start"], "chunkEnd": pg["end"],
+         "hasOlder": pg["hasOlder"], "turns": pg["turns"], "turnsTotal": pg["turnsTotal"], "records": pg["records"]})
+    sys.exit(0)
+
+# One tool's whole output (a page clips them): the record at a byte offset the page reported
+if mode == "record":
+    fp = safe_jsonl(cfg.get("path", ""))
+    off = int(cfg.get("off", -1))
+    want = str(cfg.get("toolUseId") or "")
+    res = {"ok": False, "error": "没有找到这条输出"}
+    if fp and off >= 0:
+        with open(fp, "rb") as f:
+            at_line = off == 0
+            if not at_line:
+                f.seek(off - 1)
+                at_line = f.read(1) == b"\n"
+            if at_line:
+                f.seek(off)
+                obj = read_record(f, off, len(f.readline()))
+                MAX_TOOL_STR = 400000
+                r = compact_record(obj, off) if obj else None
+                for b in ((r or {}).get("message") or {}).get("content") or []:
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") == want:
+                        c = b.get("content")
+                        if isinstance(c, list):
+                            c = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+                        res = {"ok": True, "toolUseId": want, "output": c if isinstance(c, str) else ""}
+                        break
+    out(res)
+    sys.exit(0)
+
+def initial_records(f, fp, size, proc, budget_s):
+    """The first read of a transcript: a page of turns through the index, else (index not ready in time)
+    the last initialBytes of the file. Returns (records, start, end, ahead, has_older, extra)."""
+    al = aligned_end(f, size)
+    pg = None
+    try:
+        pg = indexed_page(f, fp, al, proc, budget_s)
+    except Exception:
+        pg = None
+    if pg is not None:
+        return (pg["records"], pg["start"], max(pg["end"], al), pg["ahead"], pg["hasOlder"],
+                {"indexed": True, "turns": pg["turns"], "turnsTotal": pg["turnsTotal"]})
+    data, start, end, ahead = initial_read(f, size, proc)
+    return records_from(data, start), start, end, ahead, start > 0, {"indexPending": True}
+
 tmux_sess = cfg.get("tmuxSess", "")
 tab_cwd = (cfg.get("cwd") or "").rstrip("/") or home
 sid = (cfg.get("sessionId") or "").strip()
@@ -875,6 +1353,7 @@ claimed_paths = set(os.path.realpath(p) for p in (cfg.get("claimedPaths") or [])
 max_bytes = int(cfg.get("maxBytes", 8388608))
 initial_bytes = int(cfg.get("initialBytes", 1048576))
 known_run = str(cfg.get("knownRun") or "")
+index_budget = float(cfg.get("indexBudgetS", 20 if mode == "watch" else 5))
 
 if mode == "watch":
     SPINNER_WATCH_RE = re.compile(r"^\s*[·✢✳✶✻✽∗*]\s+\S", re.M)
@@ -928,6 +1407,7 @@ if mode == "watch":
             size = 0
             jsonl_changed = False
             ahead = 0
+            page_extra = {}
 
             if chosen:
                 try:
@@ -937,13 +1417,11 @@ if mode == "watch":
                 run_now = run_of(st)
                 if chosen != known_path or size < known_end or (first_tick and known_end == 0) or (run_now and run_now != known_run):
                     with open(chosen, "rb") as f:
-                        data, start, end, ahead = initial_read(f, size, st.get("proc"))
+                        records, start, end, ahead, has_older, page_extra = initial_records(f, chosen, size, st.get("proc"), index_budget)
                     known_run = run_now
                     reset = True
                     chunk_start = start
                     chunk_end = end
-                    has_older = start > 0
-                    records = records_from(data, start)
                     known_path = chosen
                     known_end = end
                     jsonl_changed = True
@@ -1000,6 +1478,7 @@ if mode == "watch":
                 }
                 if reset:
                     evt["aheadBytes"] = ahead
+                    evt.update(page_extra)
                 if pane_changed:
                     evt["paneText"] = pane_text
                     # (pane_busy also matches a finished "✻ … done" line left on screen; screen_suggestion checks idle itself)
@@ -1065,15 +1544,16 @@ if chosen:
                 "records": records_from(data, known_end),
             })
         else:
-            data, start, end, ahead = initial_read(f, size, st.get("proc"))
+            records, start, end, ahead, has_older, page_extra = initial_records(f, chosen, size, st.get("proc"), index_budget)
             res.update({
                 "reset": True,
                 "chunkStart": start,
                 "chunkEnd": end,
-                "hasOlder": start > 0,
+                "hasOlder": has_older,
                 "aheadBytes": ahead,
-                "records": records_from(data, start),
+                "records": records,
             })
+            res.update(page_extra)
 
 out(res)
 `.trim();
@@ -1155,6 +1635,34 @@ async function readRemoteTranscriptOlder({
     runCmd,
     sshOpts,
     timeoutMs: 15000,
+  });
+}
+
+const JSONL_PATH_RE = /\/\.claude\/projects\/[^/]+\/[^/]+\.jsonl$/;
+
+// The page of turns before byte offset `before` on the branch the tab's process shows (proc: { runId,
+// startedAt, status, statusUpdatedAt } or null)
+async function readRemoteTurnsPage({ sshHost, jsonlPath, before, proc = null, runCmd, sshOpts }) {
+  if (!JSONL_PATH_RE.test(String(jsonlPath || ''))) return { ok: false, error: '会话记录路径无效' };
+  return runRemoteJsonlPy({
+    sshHost,
+    cfg: { mode: 'turns', path: jsonlPath, before: Number(before) || 0, proc: proc || null, budgetS: 10 },
+    runCmd,
+    sshOpts,
+    timeoutMs: 20000,
+  });
+}
+
+// One tool output in full (pages clip them): the record at byte offset `off`
+async function readRemoteToolOutput({ sshHost, jsonlPath, off, toolUseId, runCmd, sshOpts }) {
+  if (!JSONL_PATH_RE.test(String(jsonlPath || ''))) return { ok: false, error: '会话记录路径无效' };
+  if (!Number.isInteger(off) || off < 0 || !toolUseId) return { ok: false, error: '参数无效' };
+  return runRemoteJsonlPy({
+    sshHost,
+    cfg: { mode: 'record', path: jsonlPath, off, toolUseId: String(toolUseId) },
+    runCmd,
+    sshOpts,
+    timeoutMs: 12000,
   });
 }
 
@@ -1285,6 +1793,8 @@ function startRemoteStreamWatcher({
 module.exports = {
   readRemoteTranscriptChunk,
   readRemoteTranscriptOlder,
+  readRemoteTurnsPage,
+  readRemoteToolOutput,
   startRemoteStreamWatcher,
   REMOTE_JSONL_PY,
 };

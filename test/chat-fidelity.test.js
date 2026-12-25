@@ -14,7 +14,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const { REMOTE_JSONL_PY } = require('../server/claude-chat/remote-jsonl');
 const { parseJsonlRecordsToEvents } = require('../server/claude-chat/terminal-transcript');
-const { selectSnapshot, acceptIncrement, selectOlder } = require('../server/claude-chat/branch');
+const { selectSnapshot, acceptIncrement, selectOlder, stateFromPage } = require('../server/claude-chat/branch');
 const { classifyClaudeScreen } = require('../server/claude-chat/tmux-bridge');
 
 const FIX = path.join(__dirname, 'fixtures', 'chat');
@@ -57,8 +57,8 @@ function readFixture(name, sessionId = 'fixture-session') {
   }
 }
 
-function conv(records, run = null) {
-  const sel = selectSnapshot(records, run);
+function conv(records, run = null, indexed = false) {
+  const sel = indexed ? stateFromPage(records, run) : selectSnapshot(records, run);
   const parsed = parseJsonlRecordsToEvents(sel.records);
   return { conv: plain(Tr.conversation(parsed.events)), parsed, sel };
 }
@@ -249,7 +249,8 @@ test('the tab follows ~/.claude/sessions/<pid>.json and the newest line of its o
     assert.equal(r.proc.sessionId, sid);
     assert.deepEqual(Object.keys(r.proc).sort(), ['name', 'pid', 'runId', 'sessionId', 'startedAt', 'status', 'statusUpdatedAt']);
     assert.ok(r.aheadBytes > 0, 'window B wrote after window A');
-    const c = conv(r.records, r.proc).conv;
+    assert.equal(r.indexed, true, 'read through the turn index');
+    const c = conv(r.records, r.proc, true).conv;
     assert.deepEqual(c.turns.map((t) => t.user.text), ['shared history prompt', 'question in window A']);
     assert.equal(c.turns[1].stats.durationMs, 1000, 'its turn_duration line (no run id) still belongs to it');
     const all = JSON.stringify(r);

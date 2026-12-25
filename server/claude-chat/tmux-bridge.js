@@ -266,6 +266,7 @@ const CLAUDE_CODE_MODE_SUMMARY_RE = /^\s{2}(?:(?:Called|Ran|Read|Edited|Wrote|Se
 // the user scrolled Claude Code's full-screen view up: what is on screen is older output
 const CLAUDE_SCROLLED_RE = /Jump to bottom|ctrl\+end/i;
 const SUMMARY_TAG_RE = /\s+·\s*summary\s*$/i;
+const LIVE_PROGRESS_RE = /^\s*(?:Working|Running|Waiting|Polling|Thinking)\b[^\n]{0,40}…/i;
 
 function normalizeForStreamCompare(str) {
   return String(str || '')
@@ -404,6 +405,9 @@ function extractLiveStreamText(rawScreen) {
   }
   while (rawBlock.length && !rawBlock[rawBlock.length - 1].trim()) rawBlock.pop();
   if (!rawBlock.length) return '';
+
+  // a running tool's progress line ("Working · 34s… (ctrl+b twice to run in background)") is not prose
+  if (LIVE_PROGRESS_RE.test(rawBlock[0]) || /\(ctrl\+b\b/i.test(rawBlock.join(' '))) return '';
 
   const outLines = [rawBlock[0]];
   for (let i = 1; i < rawBlock.length; i++) {
