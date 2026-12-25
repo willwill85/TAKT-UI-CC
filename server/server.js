@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
+const { createUtf8Collector } = require('./utf8-text');
 const { createUsagePoller } = require('./usage-probe');
 const { createRouteSelector } = require('./route-selector');
 const { createProjectTransfer } = require('./project-transfer');
@@ -133,20 +134,20 @@ function spawnCmd(cmd, args, timeoutMs = 8000) {
       },
       stdio: isBgSsh ? 'ignore' : ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
+    const stdout = createUtf8Collector();
+    const stderr = createUtf8Collector();
     const timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch {}
     }, timeoutMs);
-    if (child.stdout) child.stdout.on('data', (d) => { stdout += d.toString(); });
-    if (child.stderr) child.stderr.on('data', (d) => { stderr += d.toString(); });
+    if (child.stdout) child.stdout.on('data', (d) => stdout.push(d));
+    if (child.stderr) child.stderr.on('data', (d) => stderr.push(d));
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolve({ exitCode: -1, stdout, stderr: err.message });
+      resolve({ exitCode: -1, stdout: stdout.end(), stderr: err.message });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ exitCode: code ?? 0, stdout, stderr });
+      resolve({ exitCode: code ?? 0, stdout: stdout.end(), stderr: stderr.end() });
     });
   });
 }
@@ -2439,11 +2440,12 @@ async function fetchClaudeMeta({ nodeId, cwd, parts, force }) {
 // ============================================================================
 function readJsonBody(req) {
   return new Promise((resolve) => {
-    let body = '';
-    req.on('data', (c) => { body += c.toString(); });
+    const body = createUtf8Collector();
+    req.on('data', (c) => body.push(c));
     req.on('end', () => {
-      try { resolve(JSON.parse(body || '{}')); } catch { resolve({}); }
+      try { resolve(JSON.parse(body.end() || '{}')); } catch { resolve({}); }
     });
+    req.on('error', () => resolve({}));
   });
 }
 

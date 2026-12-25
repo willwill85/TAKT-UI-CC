@@ -7,337 +7,408 @@
     return { ...prev, ...next };
   }
 
-  function transcript(events) {
-    const items = [];
-    const toolsById = new Map();
-    const pendingApprovals = new Map();
-    const deliveryByClientId = new Map();
-    const activeTasksMap = new Map();
-    let runState = 'idle';
-    let contextUsage = null;
-    const sessionMeta = {
-      claudeSessionId: '',
-      model: '',
-      cwd: '',
-      permissionMode: '',
-      tools: [],
-      slashCommands: [],
-      totalCostUsd: null,
+  function isTodoTool(name) {
+    const n = String(name || '');
+    return n === 'TodoWrite' || n === 'TaskCreate' || n === 'TaskUpdate' || /(?:^|_)update_plan$/i.test(n);
+  }
+
+  function newToolObj(id, p, ts) {
+    return {
+      kind: 'tool',
+      id,
+      toolName: String(p.toolName || 'Tool'),
+      input: p.input && typeof p.input === 'object' ? { ...p.input } : {},
+      rawInputJson: '',
+      status: 'running',
+      output: '',
+      images: [],
+      isError: false,
+      elapsedSeconds: 0,
+      task: null,
+      subtools: [],
+      approval: null,
+      startedAt: ts,
+      finishedAt: null,
+      parentToolUseId: p.parentToolUseId || null,
+      compact: Boolean(p.compact),
     };
+  }
 
-    const appendText = (kind, text, ts, id) => {
-      if (!text) return;
-      const last = items[items.length - 1];
-      if (last && last.kind === kind) {
-        last.text += text;
-        last.ts = ts || last.ts;
-        return;
-      }
-      items.push({
-        kind,
-        id: id || `${kind}-${items.length}`,
-        text,
-        ts: ts || 0,
-        active: kind === 'thinking',
-      });
+  // Transcript state that can be fed more events later (events are append-only between snapshots).
+  // dirtyMin is the lowest item index added or changed since the turns were last built.
+  function newState() {
+    return {
+      items: [],
+      toolsById: new Map(),
+      pendingApprovals: new Map(),
+      deliveryByClientId: new Map(),
+      userIdxByClientId: new Map(),
+      activeTasksMap: new Map(),
+      orphansByParent: new Map(),
+      todoTools: [],
+      runState: 'idle',
+      contextUsage: null,
+      sessionMeta: {
+        claudeSessionId: '',
+        model: '',
+        cwd: '',
+        permissionMode: '',
+        tools: [],
+        slashCommands: [],
+        totalCostUsd: null,
+      },
+      fed: 0,
+      dirtyMin: Infinity,
     };
+  }
 
-    const closeActiveThinking = () => {
-      for (let i = items.length - 1; i >= 0; i--) {
-        if (items[i].kind === 'thinking') {
-          if (items[i].active) items[i].active = false;
-          else break;
-        }
-      }
-    };
+  function markDirty(st, idx) {
+    if (typeof idx === 'number' && idx < st.dirtyMin) st.dirtyMin = idx;
+  }
 
-    const list = Array.isArray(events) ? events : [];
-    for (let i = 0; i < list.length; i++) {
-      const ev = list[i];
-      if (!ev || typeof ev !== 'object') continue;
-      const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
-      const ts = Number(ev.ts || 0);
+  function pushItem(st, item) {
+    item._idx = st.items.length;
+    st.items.push(item);
+    markDirty(st, item._idx);
+    return item;
+  }
 
-      switch (ev.type) {
-        case 'message.user': {
-          closeActiveThinking();
-          items.push({
-            kind: 'user',
-            id: p.uuid || p.clientId || ev.id || `u-${i}`,
-            clientId: p.clientId || '',
-            text: String(p.text || ''),
-            attachments: Array.isArray(p.attachments) ? p.attachments : [],
-            images: Array.isArray(p.images) ? p.images : [],
-            ts,
-          });
-          break;
-        }
-        case 'message.delivery': {
-          if (p.clientId) {
-            deliveryByClientId.set(p.clientId, { state: p.state || '', error: p.error || '' });
-          }
-          break;
-        }
-        case 'thinking.delta': {
-          if (p.parentToolUseId) break;
-          appendText('thinking', String(p.text || ''), ts, ev.id);
-          break;
-        }
-        case 'text.delta': {
-          if (p.parentToolUseId) break;
-          closeActiveThinking();
-          appendText('text', String(p.text || ''), ts, ev.id);
-          break;
-        }
-        case 'tool.requested': {
-          const id = String(p.toolUseId || ev.id || `tool-${i}`);
-          const toolObj = {
-            kind: 'tool',
-            id,
-            toolName: String(p.toolName || 'Tool'),
-            input: p.input && typeof p.input === 'object' ? { ...p.input } : {},
-            rawInputJson: '',
-            status: 'running',
-            output: '',
-            images: [],
-            isError: false,
-            elapsedSeconds: 0,
-            task: null,
-            subtools: [],
-            approval: null,
-            startedAt: ts,
-            finishedAt: null,
-            parentToolUseId: p.parentToolUseId || null,
-          };
-          toolsById.set(id, toolObj);
-          if (p.parentToolUseId && toolsById.has(p.parentToolUseId)) {
-            toolsById.get(p.parentToolUseId).subtools.push(toolObj);
-          } else {
-            closeActiveThinking();
-            items.push(toolObj);
-          }
-          break;
-        }
-        case 'tool.input.delta': {
-          const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
-          if (tool && typeof p.partialJson === 'string') {
-            tool.rawInputJson += p.partialJson;
-          }
-          break;
-        }
-        case 'tool.input': {
-          const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
-          if (tool && p.input && typeof p.input === 'object') {
-            tool.input = mergeInput(tool.input, p.input);
-          }
-          break;
-        }
-        case 'tool.progress': {
-          const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
-          if (tool && Number.isFinite(Number(p.elapsedSeconds))) {
-            tool.elapsedSeconds = Number(p.elapsedSeconds);
-          }
-          break;
-        }
-        case 'tool.task': {
-          const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
-          if (tool) {
-            tool.task = {
-              ...(tool.task || {}),
-              taskId: p.taskId || (tool.task && tool.task.taskId) || '',
-              status: p.status || '',
-              description: p.description || (tool.task && tool.task.description) || '',
-              summary: p.summary || (tool.task && tool.task.summary) || '',
-              lastToolName: p.lastToolName || (tool.task && tool.task.lastToolName) || '',
-              outputFile: p.outputFile || (tool.task && tool.task.outputFile) || '',
-            };
-          }
-          if (p.taskId) {
-            if (p.status === 'started' || p.status === 'progress') {
-              activeTasksMap.set(p.taskId, {
-                taskId: p.taskId,
-                toolUseId: p.toolUseId || null,
-                description: p.description || p.summary || '',
-                summary: p.summary || '',
-                lastToolName: p.lastToolName || '',
-                status: 'running',
-              });
-            } else {
-              activeTasksMap.delete(p.taskId);
-            }
-          }
-          break;
-        }
-        case 'tool.result': {
-          const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
-          if (tool) {
-            tool.output = String(p.output || '');
-            tool.isError = Boolean(p.isError);
-            tool.status = tool.isError ? 'error' : 'done';
-            tool.images = Array.isArray(p.images) ? p.images : [];
-            tool.finishedAt = ts || tool.finishedAt;
-          }
-          break;
-        }
-        case 'approval.requested': {
-          const aid = String(p.approvalId || ev.id);
-          let tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
-          if (!tool) {
-            tool = {
-              kind: 'tool',
-              id: String(p.toolUseId || aid),
-              toolName: String(p.toolName || 'Tool'),
-              input: p.input && typeof p.input === 'object' ? { ...p.input } : {},
-              rawInputJson: '',
-              status: 'running',
-              output: '',
-              images: [],
-              isError: false,
-              elapsedSeconds: 0,
-              task: null,
-              subtools: [],
-              approval: null,
-              startedAt: ts,
-              finishedAt: null,
-              parentToolUseId: null,
-            };
-            toolsById.set(tool.id, tool);
-            items.push(tool);
-          } else if (p.input && typeof p.input === 'object' && Object.keys(p.input).length) {
-            tool.input = mergeInput(tool.input, p.input);
-          }
-          tool.approval = {
-            approvalId: aid,
-            toolUseId: tool.id,
-            toolName: tool.toolName,
-            reason: p.reason || '',
-            reasonType: p.reasonType || '',
-            suggestions: Array.isArray(p.suggestions) ? p.suggestions : [],
-            status: 'pending',
-          };
-          pendingApprovals.set(aid, tool);
-          break;
-        }
-        case 'approval.resolved': {
-          const aid = String(p.approvalId || '');
-          let tool = aid && pendingApprovals.get(aid);
-          if (!tool && p.toolUseId) tool = toolsById.get(p.toolUseId);
-          if (aid) pendingApprovals.delete(aid);
-          if (tool) {
-            tool.approval = {
-              ...(tool.approval || {}),
-              approvalId: aid || (tool.approval && tool.approval.approvalId) || '',
-              status: 'resolved',
-              decision: p.decision || 'allow',
-              answers: p.answers,
-              targetMode: p.targetMode,
-              feedback: p.feedback,
-              plan: p.plan,
-            };
-            if (typeof p.plan === 'string' && p.plan.trim() && tool.input) {
-              tool.input.plan = p.plan;
-            }
-          }
-          break;
-        }
-        case 'native.compact': {
-          closeActiveThinking();
-          const last = items[items.length - 1];
-          if (last && last.kind === 'compact' && last.status === 'compacting' && p.status === 'completed') {
-            last.status = 'completed';
-            last.trigger = p.trigger || last.trigger;
-            last.preTokens = Number(p.preTokens || last.preTokens || 0);
-            last.ts = ts || last.ts;
-          } else {
-            items.push({
-              kind: 'compact',
-              id: ev.id || `cmp-${i}`,
-              status: p.status || 'completed',
-              trigger: p.trigger || 'auto',
-              preTokens: Number(p.preTokens || 0),
-              ts,
-            });
-          }
-          break;
-        }
-        case 'native.notice': {
-          const ntext = String(p.text || '').trim();
-          // "(no content)" is what an empty command output looks like; the same notice twice in a row is noise
-          if (!ntext || /^\(no content\)$/i.test(ntext)) break;
-          const prevItem = items[items.length - 1];
-          if (prevItem && prevItem.kind === 'notice' && prevItem.text.trim() === ntext) break;
-          items.push({
-            kind: 'notice',
-            id: ev.id || `notice-${i}`,
-            noticeKind: p.kind || 'info',
-            text: String(p.text || ''),
-            detail: String(p.detail || ''),
-            ts,
-          });
-          break;
-        }
-        case 'native.tasks': {
-          activeTasksMap.clear();
-          for (const t of (Array.isArray(p.tasks) ? p.tasks : [])) {
-            if (t && t.taskId) activeTasksMap.set(t.taskId, t);
-          }
-          break;
-        }
-        case 'native.context': {
-          contextUsage = p;
-          break;
-        }
-        case 'native.session': {
-          if (p.claudeSessionId) sessionMeta.claudeSessionId = p.claudeSessionId;
-          if (p.model) sessionMeta.model = p.model;
-          if (p.cwd) sessionMeta.cwd = p.cwd;
-          if (p.permissionMode) sessionMeta.permissionMode = p.permissionMode;
-          if (Array.isArray(p.tools) && p.tools.length) sessionMeta.tools = p.tools;
-          if (Array.isArray(p.slashCommands) && p.slashCommands.length) sessionMeta.slashCommands = p.slashCommands;
-          break;
-        }
-        case 'native.mode': {
-          if (p.permissionMode) sessionMeta.permissionMode = p.permissionMode;
-          break;
-        }
-        case 'native.metrics': {
-          if (typeof p.totalCostUsd === 'number') sessionMeta.totalCostUsd = p.totalCostUsd;
-          break;
-        }
-        case 'turn.stats': {
-          closeActiveThinking();
-          items.push({ kind: 'stats', id: ev.id || `stats-${i}`, stats: p, ts });
-          break;
-        }
-        case 'run.status': {
-          runState = p.state || 'idle';
-          if (runState !== 'running') closeActiveThinking();
-          break;
-        }
-        case 'run.error': {
-          closeActiveThinking();
-          items.push({
-            kind: 'error',
-            id: ev.id || `err-${i}`,
-            message: String(p.message || '执行失败'),
-            ts,
-          });
-          break;
-        }
-        default:
-          break;
+  // A tool nested in a subagent card dirties the card's top-level item
+  function touchTool(st, tool) {
+    if (tool) markDirty(st, typeof tool._topIdx === 'number' ? tool._topIdx : tool._idx);
+  }
+
+  function appendText(st, kind, text, ts, id) {
+    if (!text) return;
+    const items = st.items;
+    const last = items[items.length - 1];
+    if (last && last.kind === kind) {
+      // Two blocks of the same kind (text, hidden step, text) stay two paragraphs, never glued together
+      const sep = last.lastEventId !== id ? (/\n$/.test(last.text) ? '\n' : '\n\n') : '';
+      last.text += sep + text;
+      last.lastEventId = id;
+      last.ts = ts || last.ts;
+      markDirty(st, last._idx);
+      return;
+    }
+    pushItem(st, {
+      kind,
+      id: id || `${kind}-${items.length}`,
+      lastEventId: id,
+      text,
+      ts: ts || 0,
+      active: kind === 'thinking',
+    });
+  }
+
+  function closeActiveThinking(st) {
+    const items = st.items;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].kind === 'thinking') {
+        if (items[i].active) {
+          items[i].active = false;
+          markDirty(st, i);
+        } else break;
       }
     }
+  }
 
+  function applyEvent(st, ev, i) {
+    if (!ev || typeof ev !== 'object') return;
+    const p = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
+    const ts = Number(ev.ts || 0);
+    const { items, toolsById } = st;
+
+    switch (ev.type) {
+      case 'message.user': {
+        closeActiveThinking(st);
+        const item = pushItem(st, {
+          kind: 'user',
+          id: p.uuid || p.clientId || ev.id || `u-${i}`,
+          clientId: p.clientId || '',
+          text: String(p.text || ''),
+          attachments: Array.isArray(p.attachments) ? p.attachments : [],
+          images: Array.isArray(p.images) ? p.images : [],
+          ts,
+        });
+        if (item.clientId) st.userIdxByClientId.set(item.clientId, item._idx);
+        break;
+      }
+      case 'message.delivery': {
+        if (p.clientId) {
+          st.deliveryByClientId.set(p.clientId, { state: p.state || '', error: p.error || '' });
+          markDirty(st, st.userIdxByClientId.get(p.clientId));
+        }
+        break;
+      }
+      case 'thinking.delta': {
+        if (p.parentToolUseId) break;
+        appendText(st, 'thinking', String(p.text || ''), ts, ev.id);
+        break;
+      }
+      case 'text.delta': {
+        if (p.parentToolUseId) break;
+        closeActiveThinking(st);
+        appendText(st, 'text', String(p.text || ''), ts, ev.id);
+        break;
+      }
+      case 'tool.requested': {
+        const id = String(p.toolUseId || ev.id || `tool-${i}`);
+        const toolObj = newToolObj(id, p, ts);
+        toolsById.set(id, toolObj);
+        if (isTodoTool(toolObj.toolName)) st.todoTools.push(toolObj);
+        if (p.parentToolUseId) {
+          const parent = toolsById.get(p.parentToolUseId);
+          if (parent) {
+            toolObj._topIdx = typeof parent._topIdx === 'number' ? parent._topIdx : parent._idx;
+            parent.subtools.push(toolObj);
+            touchTool(st, parent);
+          } else {
+            // the parent Task is not known yet: hold the child until it is, instead of showing it at the top level
+            if (!st.orphansByParent.has(p.parentToolUseId)) st.orphansByParent.set(p.parentToolUseId, []);
+            st.orphansByParent.get(p.parentToolUseId).push(toolObj);
+          }
+        } else {
+          closeActiveThinking(st);
+          pushItem(st, toolObj);
+          toolObj._topIdx = toolObj._idx;
+        }
+        const orphans = st.orphansByParent.get(id);
+        if (orphans) {
+          st.orphansByParent.delete(id);
+          for (const child of orphans) {
+            child._topIdx = toolObj._topIdx;
+            toolObj.subtools.push(child);
+          }
+          touchTool(st, toolObj);
+        }
+        break;
+      }
+      case 'tool.input.delta': {
+        const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (tool && typeof p.partialJson === 'string') {
+          tool.rawInputJson += p.partialJson;
+        }
+        break;
+      }
+      case 'tool.input': {
+        const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (tool && p.input && typeof p.input === 'object') {
+          tool.input = mergeInput(tool.input, p.input);
+          touchTool(st, tool);
+        }
+        break;
+      }
+      case 'tool.progress': {
+        const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (tool && Number.isFinite(Number(p.elapsedSeconds))) {
+          tool.elapsedSeconds = Number(p.elapsedSeconds);
+          touchTool(st, tool);
+        }
+        break;
+      }
+      case 'tool.task': {
+        const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (tool) {
+          tool.task = {
+            ...(tool.task || {}),
+            taskId: p.taskId || (tool.task && tool.task.taskId) || '',
+            status: p.status || '',
+            description: p.description || (tool.task && tool.task.description) || '',
+            summary: p.summary || (tool.task && tool.task.summary) || '',
+            lastToolName: p.lastToolName || (tool.task && tool.task.lastToolName) || '',
+            outputFile: p.outputFile || (tool.task && tool.task.outputFile) || '',
+          };
+          touchTool(st, tool);
+        }
+        if (p.taskId) {
+          if (p.status === 'started' || p.status === 'progress') {
+            st.activeTasksMap.set(p.taskId, {
+              taskId: p.taskId,
+              toolUseId: p.toolUseId || null,
+              description: p.description || p.summary || '',
+              summary: p.summary || '',
+              lastToolName: p.lastToolName || '',
+              status: 'running',
+            });
+          } else {
+            st.activeTasksMap.delete(p.taskId);
+          }
+        }
+        break;
+      }
+      case 'tool.result': {
+        const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (tool) {
+          tool.output = String(p.output || '');
+          tool.isError = Boolean(p.isError);
+          tool.status = tool.isError ? 'error' : 'done';
+          tool.images = Array.isArray(p.images) ? p.images : [];
+          tool.finishedAt = ts || tool.finishedAt;
+          touchTool(st, tool);
+        }
+        break;
+      }
+      case 'approval.requested': {
+        const aid = String(p.approvalId || ev.id);
+        let tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (!tool) {
+          tool = newToolObj(String(p.toolUseId || aid), { ...p, parentToolUseId: null }, ts);
+          toolsById.set(tool.id, tool);
+          if (isTodoTool(tool.toolName)) st.todoTools.push(tool);
+          pushItem(st, tool);
+          tool._topIdx = tool._idx;
+        } else if (p.input && typeof p.input === 'object' && Object.keys(p.input).length) {
+          tool.input = mergeInput(tool.input, p.input);
+        }
+        tool.approval = {
+          approvalId: aid,
+          toolUseId: tool.id,
+          toolName: tool.toolName,
+          reason: p.reason || '',
+          reasonType: p.reasonType || '',
+          suggestions: Array.isArray(p.suggestions) ? p.suggestions : [],
+          status: 'pending',
+        };
+        st.pendingApprovals.set(aid, tool);
+        touchTool(st, tool);
+        break;
+      }
+      case 'approval.resolved': {
+        const aid = String(p.approvalId || '');
+        let tool = aid && st.pendingApprovals.get(aid);
+        if (!tool && p.toolUseId) tool = toolsById.get(p.toolUseId);
+        if (aid) st.pendingApprovals.delete(aid);
+        if (tool) {
+          tool.approval = {
+            ...(tool.approval || {}),
+            approvalId: aid || (tool.approval && tool.approval.approvalId) || '',
+            status: 'resolved',
+            decision: p.decision || 'allow',
+            answers: p.answers,
+            targetMode: p.targetMode,
+            feedback: p.feedback,
+            plan: p.plan,
+          };
+          if (typeof p.plan === 'string' && p.plan.trim() && tool.input) {
+            tool.input.plan = p.plan;
+          }
+          touchTool(st, tool);
+        }
+        break;
+      }
+      case 'native.compact': {
+        closeActiveThinking(st);
+        const last = items[items.length - 1];
+        if (last && last.kind === 'compact' && last.status === 'compacting' && p.status === 'completed') {
+          last.status = 'completed';
+          last.trigger = p.trigger || last.trigger;
+          last.preTokens = Number(p.preTokens || last.preTokens || 0);
+          last.ts = ts || last.ts;
+          markDirty(st, last._idx);
+        } else {
+          pushItem(st, {
+            kind: 'compact',
+            id: ev.id || `cmp-${i}`,
+            status: p.status || 'completed',
+            trigger: p.trigger || 'auto',
+            preTokens: Number(p.preTokens || 0),
+            ts,
+          });
+        }
+        break;
+      }
+      case 'native.notice': {
+        const ntext = String(p.text || '').trim();
+        // "(no content)" is what an empty command output looks like; the same notice twice in a row is noise
+        if (!ntext || /^\(no content\)$/i.test(ntext)) break;
+        const prevItem = items[items.length - 1];
+        if (prevItem && prevItem.kind === 'notice' && prevItem.text.trim() === ntext) break;
+        pushItem(st, {
+          kind: 'notice',
+          id: ev.id || `notice-${i}`,
+          noticeKind: p.kind || 'info',
+          text: String(p.text || ''),
+          detail: String(p.detail || ''),
+          ts,
+        });
+        break;
+      }
+      case 'native.tasks': {
+        st.activeTasksMap.clear();
+        for (const t of (Array.isArray(p.tasks) ? p.tasks : [])) {
+          if (t && t.taskId) st.activeTasksMap.set(t.taskId, t);
+        }
+        break;
+      }
+      case 'native.context': {
+        st.contextUsage = p;
+        break;
+      }
+      case 'native.session': {
+        const sm = st.sessionMeta;
+        if (p.claudeSessionId) sm.claudeSessionId = p.claudeSessionId;
+        if (p.model) sm.model = p.model;
+        if (p.cwd) sm.cwd = p.cwd;
+        if (p.permissionMode) sm.permissionMode = p.permissionMode;
+        if (Array.isArray(p.tools) && p.tools.length) sm.tools = p.tools;
+        if (Array.isArray(p.slashCommands) && p.slashCommands.length) sm.slashCommands = p.slashCommands;
+        break;
+      }
+      case 'native.mode': {
+        if (p.permissionMode) st.sessionMeta.permissionMode = p.permissionMode;
+        break;
+      }
+      case 'native.metrics': {
+        if (typeof p.totalCostUsd === 'number') st.sessionMeta.totalCostUsd = p.totalCostUsd;
+        break;
+      }
+      case 'turn.stats': {
+        closeActiveThinking(st);
+        pushItem(st, { kind: 'stats', id: ev.id || `stats-${i}`, stats: p, ts });
+        break;
+      }
+      case 'run.status': {
+        st.runState = p.state || 'idle';
+        if (st.runState !== 'running') closeActiveThinking(st);
+        break;
+      }
+      case 'run.error': {
+        closeActiveThinking(st);
+        pushItem(st, {
+          kind: 'error',
+          id: ev.id || `err-${i}`,
+          message: String(p.message || '执行失败'),
+          ts,
+        });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  function feedEvents(st, list, from) {
+    for (let i = from; i < list.length; i++) applyEvent(st, list[i], i);
+    st.fed = list.length;
+  }
+
+  function transcriptView(st) {
     return {
-      items,
-      pendingApprovals,
-      deliveryByClientId,
-      activeTasks: Array.from(activeTasksMap.values()),
-      runState,
-      contextUsage,
-      sessionMeta,
+      items: st.items,
+      pendingApprovals: st.pendingApprovals,
+      deliveryByClientId: st.deliveryByClientId,
+      activeTasks: Array.from(st.activeTasksMap.values()),
+      runState: st.runState,
+      contextUsage: st.contextUsage,
+      sessionMeta: st.sessionMeta,
     };
+  }
+
+  function transcript(events) {
+    const st = newState();
+    feedEvents(st, Array.isArray(events) ? events : [], 0);
+    return transcriptView(st);
   }
 
   function isPlanFileWrite(item) {
@@ -362,13 +433,22 @@
     return 'pending';
   }
 
-  function extractTodos(items) {
+  function stepNumbers(v) {
+    return [].concat(v == null ? [] : v).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  }
+
+  // Todo list as the last todo tool left it. source: 'todo' (TodoWrite), 'task' (TaskCreate/TaskUpdate) or
+  // 'plan' (update_plan, scoped to one turn); tool: the last tool that changed it.
+  function todoState(tools) {
     let todos = [];
+    let source = '';
+    let lastTool = null;
     let taskSeq = 1;
-    for (const it of items) {
+    for (const it of tools) {
       if (!it || it.kind !== 'tool') continue;
       const inp = it.input && typeof it.input === 'object' ? it.input : {};
-      if (it.toolName === 'TodoWrite' && Array.isArray(inp.todos)) {
+      const name = String(it.toolName || '');
+      if (name === 'TodoWrite' && Array.isArray(inp.todos)) {
         todos = inp.todos
           .filter((x) => x && (x.content || x.step || x.title))
           .map((x, idx) => ({
@@ -378,27 +458,49 @@
             activeForm: String(x.activeForm || ''),
           }))
           .filter((x) => x.status !== 'deleted');
-      } else if (/(?:^|_)update_plan$/i.test(String(it.toolName || '')) && Array.isArray(inp.items)) {
-        todos = inp.items
-          .filter((x) => x && (x.content || x.step || x.title))
-          .map((x, idx) => ({
-            id: String(x.id || `plan-${idx}`),
-            content: String(x.content || x.step || x.title || ''),
-            status: normalizeTodoStatus(x.status),
-            activeForm: '',
-          }))
-          .filter((x) => x.status !== 'deleted');
-      } else if (it.toolName === 'TaskCreate') {
+        source = 'todo';
+        lastTool = it;
+      } else if (/(?:^|_)update_plan$/i.test(name)) {
+        if (Array.isArray(inp.items)) {
+          todos = inp.items
+            .filter((x) => x && (x.content || x.step || x.title))
+            .map((x, idx) => ({
+              id: String(x.id || `plan-${idx}`),
+              content: String(x.content || x.step || x.title || ''),
+              status: normalizeTodoStatus(x.status),
+              activeForm: '',
+            }))
+            .filter((x) => x.status !== 'deleted');
+          source = 'plan';
+          lastTool = it;
+        } else if (source === 'plan' && todos.length) {
+          // the short form updates steps by number: {"done": [1, 2], "start": 3}
+          let touched = false;
+          for (const n of stepNumbers(inp.done)) {
+            if (todos[n - 1]) { todos[n - 1].status = 'completed'; touched = true; }
+          }
+          for (const n of stepNumbers(inp.start)) {
+            if (todos[n - 1] && todos[n - 1].status !== 'completed') { todos[n - 1].status = 'in_progress'; touched = true; }
+          }
+          if (touched) lastTool = it;
+        }
+      } else if (name === 'TaskCreate') {
         const content = String(inp.subject || inp.description || '').trim();
         if (content) {
+          // the id the CLI assigned is in the result ("Task #4 created …"): task lists outlive a conversation,
+          // so it does not have to start at 1
+          const fromOut = /#(\d+)\b/.exec(String(it.output || ''));
           todos.push({
-            id: String(inp.taskId || taskSeq++),
+            id: String(inp.taskId || (fromOut ? fromOut[1] : taskSeq)),
             content,
             status: normalizeTodoStatus(inp.status),
             activeForm: String(inp.activeForm || ''),
           });
+          taskSeq += 1;
+          source = 'task';
+          lastTool = it;
         }
-      } else if (it.toolName === 'TaskUpdate') {
+      } else if (name === 'TaskUpdate') {
         const tid = inp.taskId != null ? String(inp.taskId) : '';
         const subj = inp.subject ? String(inp.subject) : '';
         const target = todos.find((x) => (tid && x.id === tid) || (subj && x.content === subj));
@@ -409,10 +511,15 @@
           if (target.status === 'deleted') {
             todos = todos.filter((x) => x !== target);
           }
+          lastTool = it;
         }
       }
     }
-    return todos;
+    return { todos, source, tool: lastTool };
+  }
+
+  function extractTodos(items) {
+    return todoState(items).todos;
   }
 
   function countWorkSteps(parts) {
@@ -425,182 +532,226 @@
     return { steps, notes };
   }
 
-  function conversation(events) {
-    const t = transcript(events);
-    const turns = [];
-    let current = null;
-
-    const ensureTurn = (seedItem, idx) => {
-      if (!current) {
-        current = {
-          id: `turn-${(seedItem && seedItem.id) || idx}`,
-          user: null,
-          rawItems: [],
-          startedAt: (seedItem && seedItem.ts) || 0,
-          finishedAt: 0,
-          stats: null,
-          errors: [],
-          active: false,
-          heldOpen: false,
-          hasError: false,
-        };
-        turns.push(current);
-      }
-      return current;
+  function newTurn(id, user, startedAt) {
+    return {
+      id,
+      user,
+      rawItems: [],
+      startedAt: startedAt || 0,
+      finishedAt: 0,
+      stats: null,
+      errors: [],
+      active: false,
+      heldOpen: false,
+      hasError: false,
     };
+  }
 
-    for (let i = 0; i < t.items.length; i++) {
-      const item = t.items[i];
+  // Groups items [from, items.length) into turns (a user item starts a turn)
+  function groupTurns(items, from, deliveryByClientId) {
+    const turns = [];
+    const starts = [];
+    let current = null;
+    for (let i = from; i < items.length; i++) {
+      const item = items[i];
       if (item.kind === 'user') {
-        current = {
-          id: `turn-${item.id}`,
-          user: {
-            ...item,
-            delivery: item.clientId ? (t.deliveryByClientId.get(item.clientId) || null) : null,
-          },
-          rawItems: [],
-          startedAt: item.ts || 0,
-          finishedAt: 0,
-          stats: null,
-          errors: [],
-          active: false,
-          heldOpen: false,
-          hasError: false,
-        };
+        current = newTurn(`turn-${item.id}`, {
+          ...item,
+          delivery: item.clientId ? (deliveryByClientId.get(item.clientId) || null) : null,
+        }, item.ts);
         turns.push(current);
+        starts.push(i);
         continue;
       }
-
-      const turn = ensureTurn(item, i);
+      if (!current) {
+        current = newTurn(`turn-${item.id || i}`, null, item.ts);
+        turns.push(current);
+        starts.push(i);
+      }
       if (item.kind === 'stats') {
-        turn.stats = item.stats;
-        if (item.ts) turn.finishedAt = item.ts;
+        current.stats = item.stats;
+        if (item.ts) current.finishedAt = item.ts;
       } else if (item.kind === 'error') {
-        turn.errors.push(item);
-        turn.hasError = true;
-        if (item.ts) turn.finishedAt = item.ts;
+        current.errors.push(item);
+        current.hasError = true;
+        if (item.ts) current.finishedAt = item.ts;
       } else {
-        turn.rawItems.push(item);
-        if (item.ts) turn.finishedAt = Math.max(turn.finishedAt || 0, item.ts);
+        current.rawItems.push(item);
+        if (item.ts) current.finishedAt = Math.max(current.finishedAt || 0, item.ts);
       }
     }
+    return { turns, starts };
+  }
 
-    for (let ti = 0; ti < turns.length; ti++) {
-      const turn = turns[ti];
-      const isLast = ti === turns.length - 1;
-      turn.active = Boolean(isLast && t.runState === 'running');
+  function segmentTurn(turn) {
+    const raw = turn.rawItems;
+    for (const it of raw) {
+      if (it.kind === 'tool') it._turnId = turn.id;
+    }
+    // Closing prose is the trailing text block at the end (preserving any post-reply notices after it)
+    let closing = null;
+    let bodyEnd = raw.length;
+    const trailingNotices = [];
+    while (bodyEnd > 0 && raw[bodyEnd - 1].kind === 'notice') {
+      trailingNotices.unshift(raw[bodyEnd - 1]);
+      bodyEnd -= 1;
+    }
+    if (bodyEnd > 0 && raw[bodyEnd - 1].kind === 'text') {
+      closing = raw[bodyEnd - 1];
+      bodyEnd -= 1;
+    } else {
+      bodyEnd = raw.length;
+      trailingNotices.length = 0;
+    }
+    turn.closing = closing;
+    turn.trailingNotices = trailingNotices;
 
-      const raw = turn.rawItems;
-      // Closing prose is the trailing text block at the end (preserving any post-reply notices after it)
-      let closing = null;
-      let bodyEnd = raw.length;
-      const trailingNotices = [];
-      while (bodyEnd > 0 && raw[bodyEnd - 1].kind === 'notice') {
-        trailingNotices.unshift(raw[bodyEnd - 1]);
-        bodyEnd -= 1;
+    // Segment body into process groups vs standalone QuestionCard / PlanCard / Compact / Notice
+    const segments = [];
+    let procBuf = [];
+    let workBuf = null;
+
+    const flushWork = () => {
+      if (workBuf && workBuf.tools.length) {
+        procBuf.push(workBuf);
+        workBuf = null;
       }
-      if (bodyEnd > 0 && raw[bodyEnd - 1].kind === 'text') {
-        closing = raw[bodyEnd - 1];
-        bodyEnd -= 1;
-      } else {
-        bodyEnd = raw.length;
-        trailingNotices.length = 0;
-      }
-      turn.closing = closing;
-      turn.trailingNotices = trailingNotices;
+    };
 
-      // Segment body into process groups vs standalone QuestionCard / PlanCard / Compact / Notice
-      const segments = [];
-      let procBuf = [];
-      let workBuf = null;
-
-      const flushWork = () => {
-        if (workBuf && workBuf.tools.length) {
-          procBuf.push(workBuf);
-          workBuf = null;
+    const flushProc = () => {
+      flushWork();
+      if (!procBuf.length) return;
+      const { steps, notes } = countWorkSteps(procBuf);
+      const hasPendingTool = procBuf.some((p) => {
+        if (p.kind === 'work') {
+          return p.tools.some((tl) => tl.status === 'running' || (tl.approval && tl.approval.status === 'pending'));
         }
-      };
+        return Boolean(p.active);
+      });
+      const hasPendingApproval = procBuf.some((p) =>
+        p.kind === 'work' && p.tools.some((tl) => tl.approval && tl.approval.status === 'pending')
+      );
+      if (hasPendingApproval) turn.heldOpen = true;
+      segments.push({
+        kind: 'process',
+        // keyed by its first part: stays the same while the running segment grows
+        id: `${turn.id}:proc:${procBuf[0].id}`,
+        parts: procBuf,
+        steps,
+        notes,
+        hasPendingTool,
+        hasPendingApproval,
+      });
+      procBuf = [];
+    };
 
-      const flushProc = (segIdx) => {
-        flushWork();
-        if (!procBuf.length) return;
-        const { steps, notes } = countWorkSteps(procBuf);
-        const hasPendingTool = procBuf.some((p) => {
-          if (p.kind === 'work') {
-            return p.tools.some((tl) => tl.status === 'running' || (tl.approval && tl.approval.status === 'pending'));
-          }
-          return Boolean(p.active);
-        });
-        const hasPendingApproval = procBuf.some((p) =>
-          p.kind === 'work' && p.tools.some((tl) => tl.approval && tl.approval.status === 'pending')
-        );
-        if (hasPendingApproval) turn.heldOpen = true;
+    for (let idx = 0; idx < bodyEnd; idx++) {
+      const it = raw[idx];
+      if (isInteractiveCardTool(it)) {
+        flushProc();
+        if (it.approval && it.approval.status === 'pending') {
+          turn.heldOpen = true;
+        }
         segments.push({
-          kind: 'process',
-          id: `${turn.id}:proc:${segIdx}`,
-          parts: procBuf,
-          steps,
-          notes,
-          hasPendingTool,
-          hasPendingApproval,
+          kind: it.toolName === 'AskUserQuestion' ? 'question' : 'plan',
+          id: `${turn.id}:${it.id}`,
+          tool: it,
         });
-        procBuf = [];
-      };
-
-      for (let idx = 0; idx < bodyEnd; idx++) {
-        const it = raw[idx];
-        if (isInteractiveCardTool(it)) {
-          flushProc(idx);
-          if (it.approval && it.approval.status === 'pending') {
-            turn.heldOpen = true;
-          }
-          segments.push({
-            kind: it.toolName === 'AskUserQuestion' ? 'question' : 'plan',
-            id: `${turn.id}:${it.id}`,
-            tool: it,
-          });
-        } else if (it.kind === 'compact' || it.kind === 'notice') {
-          flushProc(idx);
-          segments.push(it);
-        } else if (it.kind === 'tool') {
-          if (!workBuf) {
-            workBuf = { kind: 'work', id: `${turn.id}:work:${it.id}`, tools: [] };
-          }
-          workBuf.tools.push(it);
-          if (it.approval && it.approval.status === 'pending') {
-            turn.heldOpen = true;
-          }
-        } else {
-          flushWork();
-          procBuf.push(it);
+      } else if (it.kind === 'compact' || it.kind === 'notice') {
+        flushProc();
+        segments.push(it);
+      } else if (it.kind === 'tool') {
+        if (!workBuf) {
+          workBuf = { kind: 'work', id: `${turn.id}:work:${it.id}`, tools: [] };
         }
+        workBuf.tools.push(it);
+        if (it.approval && it.approval.status === 'pending') {
+          turn.heldOpen = true;
+        }
+      } else {
+        flushWork();
+        procBuf.push(it);
       }
-      flushProc(bodyEnd);
-
-      // Compute turn total elapsed duration for the process summary
-      const durationMs = turn.stats && Number(turn.stats.durationMs) > 0
-        ? Number(turn.stats.durationMs)
-        : (turn.startedAt && turn.finishedAt && turn.finishedAt > turn.startedAt
-          ? turn.finishedAt - turn.startedAt
-          : 0);
-      turn.durationMs = durationMs;
-      turn.segments = segments;
-      delete turn.rawItems;
     }
+    flushProc();
 
+    // Compute turn total elapsed duration for the process summary
+    const durationMs = turn.stats && Number(turn.stats.durationMs) > 0
+      ? Number(turn.stats.durationMs)
+      : (turn.startedAt && turn.finishedAt && turn.finishedAt > turn.startedAt
+        ? turn.finishedAt - turn.startedAt
+        : 0);
+    turn.durationMs = durationMs;
+    turn.segments = segments;
+    delete turn.rawItems;
+    return turn;
+  }
+
+  function finishConversation(st, turns) {
+    for (let ti = 0; ti < turns.length; ti++) {
+      turns[ti].active = Boolean(ti === turns.length - 1 && st.runState === 'running');
+    }
+    const ts = todoState(st.todoTools);
     return {
       turns,
-      todos: extractTodos(t.items),
-      pendingApprovals: t.pendingApprovals,
-      activeTasks: t.activeTasks,
-      runState: t.runState,
-      contextUsage: t.contextUsage,
-      sessionMeta: t.sessionMeta,
+      todos: ts.todos,
+      todoSource: ts.source,
+      todoTurnId: (ts.tool && ts.tool._turnId) || '',
+      pendingApprovals: st.pendingApprovals,
+      activeTasks: Array.from(st.activeTasksMap.values()),
+      runState: st.runState,
+      contextUsage: st.contextUsage,
+      sessionMeta: st.sessionMeta,
     };
+  }
+
+  function conversation(events) {
+    const st = newState();
+    feedEvents(st, Array.isArray(events) ? events : [], 0);
+    const { turns } = groupTurns(st.items, 0, st.deliveryByClientId);
+    turns.forEach(segmentTurn);
+    return finishConversation(st, turns);
+  }
+
+  // Incremental conversation for a live tab: only new events are parsed, and only turns from the first one
+  // that changed are rebuilt; finished turns keep their objects. A new events array (snapshot, older history
+  // prepended) starts over.
+  function createConversationCache() {
+    return { events: null, st: null, turns: [], starts: [], conv: null };
+  }
+
+  function conversationIncremental(cache, events) {
+    const list = Array.isArray(events) ? events : [];
+    if (!cache.st || cache.events !== list || list.length < cache.st.fed) {
+      cache.st = newState();
+      cache.events = list;
+      cache.turns = [];
+      cache.starts = [];
+      cache.conv = null;
+    }
+    const st = cache.st;
+    if (list.length > st.fed) feedEvents(st, list, st.fed);
+    if (cache.conv && st.dirtyMin === Infinity) return cache.conv;
+
+    let k = cache.starts.length - 1;
+    while (k > 0 && cache.starts[k] > st.dirtyMin) k -= 1;
+    k = Math.max(0, k);
+    const from = cache.starts.length ? cache.starts[k] : 0;
+    const rebuilt = groupTurns(st.items, from, st.deliveryByClientId);
+    rebuilt.turns.forEach(segmentTurn);
+    cache.turns = cache.turns.slice(0, k).concat(rebuilt.turns);
+    cache.starts = cache.starts.slice(0, k).concat(rebuilt.starts);
+    st.dirtyMin = Infinity;
+    cache.conv = finishConversation(st, cache.turns);
+    return cache.conv;
   }
 
   window.TaktChatTranscript = {
     transcript,
     conversation,
+    createConversationCache,
+    conversationIncremental,
+    extractTodos,
+    todoState,
   };
 })();

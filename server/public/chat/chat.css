@@ -73,6 +73,27 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+}
+/* The scroller has its own positioned box: the jump pill sits on it (not on the todo dock below), and a short
+   fade under the banners keeps a half-cut first line from looking like it runs under them */
+.cc-scroll-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cc-scroll-wrap::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 12px;
+  top: 0;
+  height: 14px;
+  background: linear-gradient(to top, transparent, var(--bg-app));
+  pointer-events: none;
+  z-index: 5;
 }
 
 /* ---- Reusable tiny buttons ---- */
@@ -322,6 +343,10 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
   cursor: pointer;
 }
 .cc-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* the image behind a thumbnail is gone (expired copy): a quiet placeholder instead of a broken icon */
+.cc-thumb.cc-thumb-missing { display: inline-flex; align-items: center; justify-content: center; background: var(--bg-elevated); }
+.cc-thumb.cc-thumb-missing img { display: none; }
+.cc-thumb.cc-thumb-missing::after { content: "图片已失效"; font-size: var(--t-micro); color: var(--text-muted); }
 
 /* ---- Process folding (thinking + work groups + intermediate text) ---- */
 .cc-segments {
@@ -433,6 +458,8 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
   list-style: none;
   display: flex;
   align-items: center;
+  min-width: 0;
+  overflow: hidden;
   gap: 0;
   padding: 4px 6px;
   border-radius: var(--radius-xs);
@@ -478,7 +505,17 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
   font-size: var(--t-micro);
 }
 
-.cc-tool-verb { font-weight: 500; color: var(--text-primary); flex-shrink: 0; }
+.cc-tool-verb {
+  font-weight: 500;
+  color: var(--text-primary);
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-tool-stopped { color: var(--text-muted); }
 .cc-tool-sep {
   width: 2.5px;
   height: 2.5px;
@@ -533,7 +570,7 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
   margin-left: 6px;
   font-size: var(--t-micro);
   color: var(--text-muted);
-  opacity: 0;
+  opacity: 0.5;
   transition: opacity .12s ease, transform .12s ease;
   flex-shrink: 0;
 }
@@ -861,16 +898,24 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat {
 .cc-plan-revise-acts { display: flex; justify-content: flex-end; gap: 7px; }
 .cc-plan-feedback-note { font-size: var(--t-ui); color: var(--text-secondary); }
 
+/* a <dialog> opened with showModal(): drawn in the top layer, above every panel of the app */
 .cc-plan-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 120;
-  background: rgba(0, 0, 0, 0.65);
+  border: none;
+  margin: 0;
+  padding: 28px;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  background: transparent;
+  color: inherit;
+}
+.cc-plan-modal[open] {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 28px;
 }
+.cc-plan-modal::backdrop { background: rgba(0, 0, 0, 0.65); }
 .cc-plan-modal-card {
   width: min(860px, 100%);
   max-height: 88vh;
@@ -936,7 +981,7 @@ details.cc-notice--long > summary::before {
   content: ""; flex-shrink: 0; width: 5px; height: 5px; border-radius: 50%;
   background: var(--border-strong); transform: translateY(-1px);
 }
-details.cc-notice--long > summary::after { content: "展开"; flex-shrink: 0; color: var(--text-faint); }
+details.cc-notice--long > summary::after { content: "展开"; flex-shrink: 0; color: var(--text-muted); }
 details.cc-notice--long[open] > summary::after { content: "收起"; }
 details.cc-notice--long > summary:hover { color: var(--text-secondary); }
 .cc-notice-full {
@@ -1084,8 +1129,10 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
 .cc-svg-preview img { max-width: 100%; max-height: 360px; }
 
 .cc-table-wrap { overflow-x: auto; margin: 10px 0; }
+/* columns take their natural width (the wrapper scrolls sideways) instead of breaking paths letter by letter */
 .cc-table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: var(--t-body);
 }
@@ -1094,6 +1141,9 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   border-bottom: 1px solid var(--border-hairline);
   padding: 7px 10px;
   text-align: left;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  max-width: 48ch;
 }
 .cc-table th {
   background: transparent;
@@ -1102,6 +1152,8 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   color: var(--text-secondary);
 }
 .cc-table tr:last-child td { border-bottom: none; }
+.cc-quote > :last-child,
+li > .cc-p:last-child { margin-bottom: 0; }
 
 /* ---- Turn Footer (Copy button + Stats) ---- */
 .cc-stats-wrap { position: relative; margin-top: 2px; }
@@ -1114,7 +1166,7 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
 }
 .cc-turn-foot-l { display: inline-flex; align-items: center; gap: 6px; }
 /* Reply footers (copy · time · tokens) only on the latest reply; older ones show on hover */
-.cc-turn:not(:last-child) .cc-turn-foot { opacity: 0; transition: opacity .15s ease; }
+.cc-turn:not(:last-child) .cc-turn-foot { opacity: 0.45; transition: opacity .15s ease; }
 .cc-turn:not(:last-child):hover .cc-turn-foot,
 .cc-turn:not(:last-child):focus-within .cc-turn-foot,
 .cc-stats-wrap:has(.cc-stats-popover) .cc-turn-foot { opacity: 1; }
@@ -1189,10 +1241,8 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   word-break: break-word;
   margin-bottom: 6px;
 }
-.cc-live-committed > *:first-child { margin-top: 0; }
-.cc-live-committed > *:last-child { margin-bottom: 11px; }
-.cc-live-tail > *:first-child { margin-top: 0; }
-.cc-live-tail > *:last-child { margin-bottom: 0; }
+/* scraped from the terminal screen, so shown as plain text until the transcript has the real reply */
+.cc-live-text { white-space: pre-wrap; }
 .cc-stream-caret {
   display: inline-block;
   width: 2px;
@@ -1208,14 +1258,6 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   50%, 100% { opacity: 0; }
 }
 
-.cc-run-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
-  font-size: var(--t-ui);
-  color: var(--text-secondary);
-}
 .cc-breath-dot {
   width: 7px;
   height: 7px;
@@ -1272,7 +1314,7 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   border-top: none;
 }
 .cc-composer-inner {
-  max-width: var(--chat-width, 780px);
+  max-width: var(--chat-width, 840px);
   margin: 0 auto;
   position: relative;
 }
@@ -1408,8 +1450,8 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   box-shadow: var(--shadow-md);
   z-index: 45;
 }
-.cc-ctx-menu { left: auto; right: 0; width: 280px; max-height: 420px; padding: 10px 12px; }
-.cc-model-menu { width: 300px; max-height: 420px; }
+.cc-ctx-menu { left: auto; right: 0; width: 280px; max-height: min(420px, calc(100vh - 160px)); padding: 10px 12px; }
+.cc-model-menu { width: 300px; max-height: min(420px, calc(100vh - 160px)); }
 .cc-menu-sec { padding: 6px 9px 4px; font-size: var(--t-meta); color: var(--text-muted); }
 .cc-menu-sep { height: 1px; margin: 6px 2px; background: var(--border-hairline); }
 .cc-menu-check { width: 14px; height: 14px; color: var(--text-primary); flex-shrink: 0; }
@@ -1567,7 +1609,7 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
   background: var(--bg-app);
 }
 .cc-todo-dock-inner {
-  max-width: var(--chat-width, 780px);
+  max-width: var(--chat-width, 840px);
   margin: 0 auto;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
@@ -1652,22 +1694,28 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
 .cc-todo-txt { flex: 1 1 auto; min-width: 0; word-break: break-word; }
 
 /* ---- Coexistence Launch Banner, Pending Users, Run Status & Live Ask Card ---- */
-.cc-launch-banner {
+.cc-launch-banner,
+.cc-conn-banner {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
   padding: 6px 14px;
-  background: transparent;
+  background: var(--bg-app);
   border-bottom: 1px solid var(--border-hairline);
   font-size: var(--t-meta);
   color: var(--text-muted);
 }
+.cc-conn-banner { color: var(--text-secondary); }
+.cc-conn-banner .cc-launch-dot { background: var(--warning); }
 
 /* ---- Empty conversation: greeting + cards, composer centered right below ---- */
 .cc-chat.is-empty { justify-content: center; padding-bottom: 10vh; }
 .cc-chat.is-empty .cc-conv-slot,
 .cc-chat.is-empty .cc-reading,
+.cc-chat.is-empty .cc-scroll-wrap,
 .cc-chat.is-empty .cc-scroll { flex: 0 1 auto; }
+.cc-chat.is-empty .cc-scroll-wrap::before { display: none; }
 .cc-chat.is-empty .cc-scroll { overflow: visible; padding-bottom: 10px; }
 .cc-chat.is-empty .cc-comp-slot::before,
 .cc-chat.is-empty .cc-jump,
@@ -1701,9 +1749,13 @@ details.cc-notice--long > summary:hover { color: var(--text-secondary); }
 .cc-hero-when { flex-shrink: 0; font-size: var(--t-meta); color: var(--text-muted); }
 
 /* ---- Prompt outline on the right edge ---- */
+/* clear of the scrollbar track; no room for it in a narrow pane */
 .cc-outline {
-  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  position: absolute; right: 14px; top: 50%; transform: translateY(-50%);
   z-index: 24; padding: 8px 4px;
+}
+@container (max-width: 560px) {
+  .cc-outline { display: none !important; }
 }
 .cc-outline-ticks { display: flex; flex-direction: column; gap: 5px; align-items: flex-end; max-height: 56vh; overflow: hidden; }
 .cc-outline-ticks i {

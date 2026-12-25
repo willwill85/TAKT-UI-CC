@@ -33,7 +33,7 @@
 
       --text-primary: #f4f4f5;
       --text-secondary: #a1a1aa;
-      --text-muted: #63636b;
+      --text-muted: #8b8b94;
       --text-soft: #d4d4d8;
       --text-dim: #71717a;
       --text-faint: #52525b;
@@ -82,7 +82,7 @@
     html[data-theme="midnight"] {
       --bg-app: #0d1324; --bg-sidebar: #080c19; --bg-surface: #151d35; --bg-elevated: #1d2744; --bg-input: #0c1224;
       --bg-media: #080c19; --bg-media-alt: #0c1224; --term-bg: #0d1324;
-      --text-primary: #e8edfb; --text-secondary: #9aa6c6; --text-muted: #5f6b8c; --text-soft: #c6cfe8; --text-dim: #6d7a9c; --text-faint: #46506d;
+      --text-primary: #e8edfb; --text-secondary: #9aa6c6; --text-muted: #7b86a5; --text-soft: #c6cfe8; --text-dim: #6d7a9c; --text-faint: #46506d;
       --accent: #8ab4ff; --accent-hover: #b0cdff; --accent-bright: #a6c4ff; --accent-ink: #0b1020;
       --shadow-md: 0 8px 24px rgba(2, 5, 16, 0.7);
     }
@@ -93,7 +93,7 @@
       --bg-media: #f1f1f3; --bg-media-alt: #e8e8eb; --term-bg: #ffffff;
       --bg-hover: rgba(var(--ov), 0.05); --bg-active: rgba(var(--ov), 0.08); --bg-active-strong: rgba(var(--ov), 0.13);
       --border-hairline: rgba(var(--ov), 0.1); --border-strong: rgba(var(--ov), 0.2); --border-accent: rgba(var(--ov), 0.38);
-      --text-primary: #18181b; --text-secondary: #52525b; --text-muted: #8a8a93; --text-soft: #3f3f46; --text-dim: #71717a; --text-faint: #b4b4bb;
+      --text-primary: #18181b; --text-secondary: #52525b; --text-muted: #6b6b74; --text-soft: #3f3f46; --text-dim: #71717a; --text-faint: #b4b4bb;
       --accent: #18181b; --accent-hover: #000000; --accent-bright: #27272a; --accent-ink: #ffffff;
       --status-online: #059669; --warning: #b45309; --danger: #dc2626; --danger-bg: rgba(220, 38, 38, 0.1);
       --shadow-sm: 0 1px 3px rgba(24, 24, 27, 0.12); --shadow-md: 0 10px 28px rgba(24, 24, 27, 0.18);
@@ -105,7 +105,7 @@
       --bg-media: #f0e9d9; --bg-media-alt: #e8dfcb; --term-bg: #fbf7ef;
       --bg-hover: rgba(var(--ov), 0.06); --bg-active: rgba(var(--ov), 0.1); --bg-active-strong: rgba(var(--ov), 0.15);
       --border-hairline: rgba(var(--ov), 0.12); --border-strong: rgba(var(--ov), 0.22); --border-accent: rgba(var(--ov), 0.4);
-      --text-primary: #2b2418; --text-secondary: #5f553f; --text-muted: #948869; --text-soft: #43392a; --text-dim: #7a6f55; --text-faint: #c2b697;
+      --text-primary: #2b2418; --text-secondary: #5f553f; --text-muted: #7a6f55; --text-soft: #43392a; --text-dim: #7a6f55; --text-faint: #c2b697;
       --accent: #b45f2a; --accent-hover: #9a4d1f; --accent-bright: #c26a32; --accent-ink: #fffaf2;
       --status-online: #4d7c0f; --warning: #b45309; --danger: #b91c1c; --danger-bg: rgba(185, 28, 28, 0.1);
       --shadow-sm: 0 1px 3px rgba(60, 46, 28, 0.14); --shadow-md: 0 10px 28px rgba(60, 46, 28, 0.2);
@@ -127,6 +127,8 @@
       animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;
       transition-duration: 0.001ms !important; scroll-behavior: auto !important;
     }
+    /* Window in the background: freeze spinners and pulses so the compositor can idle */
+    html.is-inactive *, html.is-inactive *::before, html.is-inactive *::after { animation-play-state: paused !important; }
     /* Chat area has its own text scale on top of the UI scale */
     .reading, .composer, .cc-chat { --fs: calc(var(--fs-ui) * var(--fs-chat));
       --t-micro: calc(10px * var(--fs, 1)); --t-meta: calc(11px * var(--fs, 1)); --t-ui: calc(12.5px * var(--fs, 1));
@@ -817,7 +819,7 @@
       flex-shrink: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       font-size: var(--t-meta); color: var(--text-muted);
     }
-    .session-where .sw-badge { color: var(--text-faint); margin-left: 4px; }
+    .session-where .sw-badge { color: var(--text-muted); margin-left: 4px; }
     .session-item:hover .session-where { display: none; }
     .panel-left { container-type: inline-size; container-name: sidebar; }
     @container sidebar (max-width: 270px) {
@@ -3106,6 +3108,27 @@
       const visibleProjectKeys = new Set();
       let initialVisibilityResolved = false;
       const tabs = new Map();
+      // Background refresh bookkeeping (sidebar tree, file panel, render signatures)
+      let lastTreeLoadAt = 0;
+      let lastTreeLoadOkAt = 0;
+      let treeLoadsInFlight = 0;
+      let treeStale = false;
+      let filesLoadSeq = 0;
+      let projectTreeSig = '';
+      let tabBarSig = '';
+
+      // "In front" = visible and focused: an unfocused WKWebView window never reports document.hidden. In the
+      // macOS app a native terminal tab holds keyboard focus outside the web view, so the page reports blur while
+      // the user works in it; a shown native terminal therefore counts as in front.
+      function pageInFront() {
+        if (document.visibilityState !== 'visible') return false;
+        if (document.hasFocus()) return true;
+        const t = activeTabId && tabs.get(activeTabId);
+        return Boolean(t && t.viewMode !== 'chat' && terminalEngine === 'native' && hasNativeHost);
+      }
+      function syncPageActivity() {
+        document.documentElement.classList.toggle('is-inactive', !pageInFront());
+      }
 
       // Appearance settings → live-update every xterm instance (theme, font, size, cursor)
       window.TaktAppearance.onChange((_s, o) => {
@@ -3530,9 +3553,13 @@
       }
 
       async function loadProjectTree(forceSync = false) {
+        treeLoadsInFlight += 1;
+        lastTreeLoadAt = Date.now();
         try {
           const res = await fetch(forceSync ? '/api/tree?sync=1' : '/api/tree');
           const data = await res.json();
+          lastTreeLoadOkAt = Date.now();
+          treeStale = false;
           if (data && Array.isArray(data.nodes)) {
             nodesData = data.nodes;
             renderNodeFilterBar();
@@ -3555,6 +3582,7 @@
             }
             if (Array.isArray(data.openTabs)) {
               const firstNode = nodesData[0] || {};
+              let lastRestoredTabId = '';
               for (const ot of data.openTabs) {
                 const resolvedOtNodeId = ot.nodeId || firstNode.id || '';
                 if (ot.cwd) {
@@ -3572,14 +3600,21 @@
                     localWorkAlias: ot.localWorkAlias || firstNode.localWorkAlias || 'work',
                     resume: true,
                     mode: ot.mode || 'claude',
+                    activate: false,
                   });
+                  lastRestoredTabId = ot.tabId;
                 }
               }
+              // Restored tabs open in the background and only the last one is activated (it ended up active
+              // before too): one file-panel load and one sidebar render instead of one per tab
+              if (lastRestoredTabId) activateTerminalTab(lastRestoredTabId);
             }
             renderProjectTree();
           }
         } catch (err) {
           console.error('Failed to load project tree:', err);
+        } finally {
+          treeLoadsInFlight -= 1;
         }
       }
 
@@ -3996,13 +4031,33 @@
         if (btnNew) btnNew.title = `在 ${tgt.name}（${tgt.badge || ''} ${tgt.path}）新建对话`;
       }
 
+      // Everything the session list reads. Relative times ("5m", day groups) are part of it so they still tick over.
+      function projectTreeSignature() {
+        const times = [];
+        for (const f of foldersData) for (const s of (f.sessions || [])) times.push(formatRelativeTime(s.updatedAt));
+        return JSON.stringify([
+          sidebarView, sidebarQuery, recentShowAll, showEmptyFolders, selectedNodeFilter, selectedTagFilter,
+          foldersData, nodesData, tagsData, projectTags,
+          Array.from(visibleProjectKeys), Array.from(collapsedProjects), Array.from(collapsedNodeSections),
+          Array.from(expandedSessionLists), Array.from(tabs.keys()), activeTabId,
+          new Date().toDateString(), times,
+        ]);
+      }
+
       function renderProjectTree() {
         const container = document.getElementById('projectList');
+        renderNodeFilterBar();
+        renderSidebarChrome();
+        // Polls and tab switches call this often; rebuilding an unchanged list only resets hover state
+        const sig = projectTreeSignature();
+        if (sig === projectTreeSig && container.childElementCount) {
+          updateStartDefaultLabel();
+          return;
+        }
+        projectTreeSig = sig;
         const prevScroll = container.scrollTop;
         container.innerHTML = '';
         let totalSessions = 0;
-        renderNodeFilterBar();
-        renderSidebarChrome();
         const q = sidebarQuery;
 
         const nodeScopedFolders = foldersData.filter((f) => {
@@ -4018,10 +4073,11 @@
           return visibleProjectKeys.has(getFolderKey(f));
         });
 
-        let hiddenEmptyFolders = nodeScopedFolders.filter((f) => !displayedFolders.includes(f));
+        const displayedSet = new Set(displayedFolders);
+        let hiddenEmptyFolders = nodeScopedFolders.filter((f) => !displayedSet.has(f));
 
         // Tag counts over the node-scoped visible set (tagged projects always count as visible)
-        const tagScopeFolders = nodeScopedFolders.filter((f) => displayedFolders.includes(f) || projectTags[getFolderKey(f)]);
+        const tagScopeFolders = nodeScopedFolders.filter((f) => displayedSet.has(f) || projectTags[getFolderKey(f)]);
         renderTagBar(tagScopeFolders);
         if (selectedTagFilter !== 'all') {
           const matchTag = (f) => {
@@ -4860,9 +4916,10 @@
         localWorkAlias = '',
         resume = true,
         mode = 'claude',
+        activate = true,
       }) {
         if (tabs.has(tabId)) {
-          activateTerminalTab(tabId);
+          if (activate) activateTerminalTab(tabId);
           return;
         }
 
@@ -4882,6 +4939,46 @@
         wrapEl.appendChild(mountEl);
         stage.appendChild(wrapEl);
 
+        const tabObj = {
+          tabId,
+          sessionId: sessionId || tabId,
+          title: title || `终端 ${String(tabId).slice(0, 6)}`,
+          cwd: cwd || '/root/work',
+          nodeId: resolvedNodeId,
+          nodeBadge: resolvedBadge,
+          sshHost: resolvedSshHost,
+          localWorkAlias: resolvedAlias,
+          resume: Boolean(resume),
+          mode,
+          term: null, // xterm.js, created by ensureXterm() only for the web engine
+          fitAddon: null,
+          mountEl,
+          wrapEl,
+          ws: null,
+          wsEverOpened: false,
+          exited: false,
+          seenImages: new Set(),
+          viewMode: savedViewModes[tabId] === 'chat' ? 'chat' : 'terminal',
+          chat: null,
+        };
+
+        tabs.set(tabId, tabObj);
+        if (terminalEngine === 'web') ensureXterm(tabObj);
+        if (activate) activateTerminalTab(tabId);
+
+        if (terminalEngine === 'web' || !hasNativeHost) {
+          ensureWebTerminalConnected(tabObj);
+        }
+
+        if (activate) {
+          renderTabBar();
+          renderProjectTree();
+        }
+      }
+
+      // In the macOS app terminals are native SwiftTerm views, so xterm.js is only built when the web engine needs it
+      function ensureXterm(tabObj) {
+        if (tabObj.term) return tabObj.term;
         const term = new window.Terminal({
           ...window.TaktAppearance.termOptions(),
           allowProposedApi: true,
@@ -4898,47 +4995,19 @@
           }));
         }
 
-        term.open(mountEl);
-        registerFilePathLinkProvider(term, cwd || '/root/work');
-
-        const tabObj = {
-          tabId,
-          sessionId: sessionId || tabId,
-          title: title || `终端 ${String(tabId).slice(0, 6)}`,
-          cwd: cwd || '/root/work',
-          nodeId: resolvedNodeId,
-          nodeBadge: resolvedBadge,
-          sshHost: resolvedSshHost,
-          localWorkAlias: resolvedAlias,
-          resume: Boolean(resume),
-          mode,
-          term,
-          fitAddon,
-          wrapEl,
-          ws: null,
-          wsEverOpened: false,
-          exited: false,
-          seenImages: new Set(),
-          viewMode: savedViewModes[tabId] === 'chat' ? 'chat' : 'terminal',
-          chat: null,
-        };
-
-        tabs.set(tabId, tabObj);
-        activateTerminalTab(tabId);
-
-        if (terminalEngine === 'web' || !hasNativeHost) {
-          ensureWebTerminalConnected(tabObj);
-        }
-
-        renderTabBar();
-        renderProjectTree();
-        setTimeout(() => loadProjectTree(), 2500);
+        term.open(tabObj.mountEl);
+        registerFilePathLinkProvider(term, tabObj.cwd || '/root/work');
+        tabObj.term = term;
+        tabObj.fitAddon = fitAddon;
+        return term;
       }
 
       function ensureWebTerminalConnected(tabObj) {
+        if (tabObj.closing || tabs.get(tabObj.tabId) !== tabObj) return;
         if (tabObj.ws && (tabObj.ws.readyState === WebSocket.OPEN || tabObj.ws.readyState === WebSocket.CONNECTING)) {
           return;
         }
+        ensureXterm(tabObj);
         const dims = tabObj.fitAddon.proposeDimensions() || { cols: 120, rows: 34 };
         const qs = new URLSearchParams({
           tabId: tabObj.tabId,
@@ -4958,6 +5027,12 @@
         tabObj.ws = ws;
 
         ws.addEventListener('open', () => {
+          // The tab was closed, or a newer socket took over, while this one was connecting
+          if (tabObj.closing || tabObj.ws !== ws || tabs.get(tabObj.tabId) !== tabObj) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          tabObj.wsOpenedAt = Date.now();
           // The server replays its scrollback buffer to every new connection — clear first,
           // otherwise each reconnect duplicates the whole screen history.
           if (tabObj.wsEverOpened) {
@@ -4994,12 +5069,19 @@
         ws.addEventListener('close', () => {
           renderTabBar();
           if (tabObj.exited) return; // wait for a key press (see onData)
-          if (tabs.has(tabObj.tabId) && terminalEngine === 'web') {
-            setTimeout(() => {
-              if (tabs.has(tabObj.tabId) && terminalEngine === 'web' && !tabObj.exited) {
+          if (tabObj.closing || tabObj.ws !== ws) return;
+          if (tabs.get(tabObj.tabId) === tabObj && terminalEngine === 'web') {
+            // Back off 1.2 s → 30 s while the server refuses or drops us; a connection that held for 10 s resets it
+            if (tabObj.wsOpenedAt && Date.now() - tabObj.wsOpenedAt > 10000) tabObj.reconnectDelay = 0;
+            tabObj.wsOpenedAt = 0;
+            const delay = tabObj.reconnectDelay || 1200;
+            tabObj.reconnectDelay = Math.min(delay * 2, 30000);
+            clearTimeout(tabObj.reconnectTimer);
+            tabObj.reconnectTimer = setTimeout(() => {
+              if (tabs.get(tabObj.tabId) === tabObj && terminalEngine === 'web' && !tabObj.exited) {
                 ensureWebTerminalConnected(tabObj);
               }
-            }, 1200);
+            }, delay);
           }
         });
 
@@ -5091,21 +5173,24 @@
 
       async function closeTerminalTab(tabId) {
         const tabObj = tabs.get(tabId);
-        if (!tabObj) return;
+        if (!tabObj || tabObj.closing) return;
+        tabObj.closing = true;
+        clearTimeout(tabObj.reconnectTimer);
         lifeTombstoneTab(tabId);
 
         postNativeMessage({ action: 'closeTab', tabId });
 
+        // Close in any state: a socket still connecting would open later and keep a server pty alive
         try {
-          if (tabObj.ws && tabObj.ws.readyState === WebSocket.OPEN) {
-            tabObj.ws.send(JSON.stringify({ type: 'kill' }));
+          if (tabObj.ws) {
+            if (tabObj.ws.readyState === WebSocket.OPEN) tabObj.ws.send(JSON.stringify({ type: 'kill' }));
             tabObj.ws.close();
           }
         } catch {}
         await fetch(`/api/tabs?tabId=${encodeURIComponent(tabId)}&nodeId=${encodeURIComponent(tabObj.nodeId || '')}`, { method: 'DELETE' }).catch(() => {});
 
         if (window.TaktChat) window.TaktChat.closeTab(tabId);
-        try { tabObj.term.dispose(); } catch {}
+        try { if (tabObj.term) tabObj.term.dispose(); } catch {}
         try { tabObj.wrapEl.remove(); } catch {}
         tabs.delete(tabId);
         if (savedViewModes[tabId]) {
@@ -5136,49 +5221,89 @@
         return t.cwd === root ? (t.localWorkAlias || 'work') : t.cwd.split('/').pop();
       }
 
+      // Tab dot. Chat state counts only while its socket is live: a parked or offline tab still carries its last
+      // status, which may be stale, so it shows neutral.
+      function tabStatus(t) {
+        const c = t.chat;
+        const chatLive = Boolean(c && c.connected && !c.parked && c.status !== 'offline');
+        if (t.viewMode === 'chat') {
+          if (!chatLive) return { cls: ' off', label: c && c.parked ? '对话连接已暂停，切到此标签时恢复' : '对话连接中' };
+        } else {
+          const termConnected = terminalEngine === 'native' || (t.ws && t.ws.readyState === WebSocket.OPEN);
+          if (!termConnected || t.exited) return { cls: ' off', label: t.exited ? '会话已结束' : '终端连接中' };
+        }
+        if (chatLive && c.status === 'working') return { cls: ' working', label: '执行中' };
+        if (chatLive && c.status === 'asking') return { cls: ' asking', label: '等待确认' };
+        return { cls: '', label: '' };
+      }
+
+      function applyTabStatus(el, t) {
+        const s = tabStatus(t);
+        const dot = el.querySelector('.term-tab-dot');
+        if (dot && dot.className !== `term-tab-dot${s.cls}`) dot.className = `term-tab-dot${s.cls}`;
+        const title = `${t.title}${s.label ? ` · ${s.label}` : ''}\n[${t.nodeBadge || ''} · ${t.sshHost}] ${t.cwd}\n双击重命名 · 中键关闭`;
+        if (el.title !== title) el.title = title;
+      }
+
       function renderTabBar() {
         const bar = document.getElementById('tabBarList');
-        bar.innerHTML = '';
         const multiNode = nodesData.length > 1;
+        // Chat status changes of any tab land here; they only patch the dots. The bar is rebuilt when tabs,
+        // their order, labels or the active tab change.
+        const sig = JSON.stringify([activeTabId, multiNode,
+          Array.from(tabs.values(), (t) => [t.tabId, t.title || tabProjectName(t), t.nodeBadge || '', t.viewMode === 'chat'])]);
+        if (sig === tabBarSig && bar.childElementCount === tabs.size) {
+          for (const el of bar.children) {
+            const t = tabs.get(el.dataset.tabId);
+            if (t) applyTabStatus(el, t);
+          }
+          return;
+        }
+        tabBarSig = sig;
+        bar.innerHTML = '';
 
         for (const [tabId, t] of tabs.entries()) {
           const btn = document.createElement('div');
           btn.className = `term-tab${tabId === activeTabId ? ' active' : ''}`;
           btn.dataset.tabId = tabId;
           const isChat = t.viewMode === 'chat';
-          const termConnected = terminalEngine === 'native' || (t.ws && t.ws.readyState === WebSocket.OPEN);
-          const chatConnected = Boolean(t.chat && t.chat.connected);
-          const chatStatus = t.chat && t.chat.status;
-          const isOnline = isChat ? chatConnected : (termConnected && !t.exited);
-          const dotClass = !isOnline ? ' off' : chatStatus === 'working' ? ' working' : chatStatus === 'asking' ? ' asking' : '';
-          btn.title = `${t.title}\n[${t.nodeBadge || ''} · ${t.sshHost}] ${t.cwd}\n双击重命名 · 中键关闭`;
           btn.innerHTML = `
-            <span class="term-tab-dot${dotClass}"></span>
+            <span class="term-tab-dot"></span>
             ${multiNode ? `<span class="term-tab-badge">${escapeHtml(t.nodeBadge || '')}</span>` : ''}
             <span class="term-tab-label">${escapeHtml(t.title || tabProjectName(t))}</span>
             ${isChat ? '<span class="term-tab-mode-icon" title="对话视图"><svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>' : ''}
             <button class="term-tab-close" title="关闭标签页（同时结束远端 tmux 会话）">${SVG_ICONS.close}</button>
           `;
-
-          btn.addEventListener('click', () => activateTerminalTab(tabId));
-          btn.addEventListener('auxclick', (e) => {
-            if (e.button === 1) {
-              e.preventDefault();
-              closeTerminalTab(tabId);
-            }
-          });
-          btn.addEventListener('dblclick', (e) => {
-            e.stopPropagation();
-            openRenameSessionModal(tabId, t.title, t.nodeId);
-          });
-          btn.querySelector('.term-tab-close').addEventListener('click', (e) => {
-            e.stopPropagation();
-            closeTerminalTab(tabId);
-          });
-
+          applyTabStatus(btn, t);
           bar.appendChild(btn);
         }
       }
+
+      // One set of listeners for the tab bar instead of four per tab on every rebuild
+      const tabBarListEl = document.getElementById('tabBarList');
+      tabBarListEl.addEventListener('click', (e) => {
+        const tabEl = e.target.closest('.term-tab');
+        if (!tabEl) return;
+        if (e.target.closest('.term-tab-close')) {
+          e.stopPropagation();
+          closeTerminalTab(tabEl.dataset.tabId);
+          return;
+        }
+        activateTerminalTab(tabEl.dataset.tabId);
+      });
+      tabBarListEl.addEventListener('auxclick', (e) => {
+        const tabEl = e.target.closest('.term-tab');
+        if (!tabEl || e.button !== 1) return;
+        e.preventDefault();
+        closeTerminalTab(tabEl.dataset.tabId);
+      });
+      tabBarListEl.addEventListener('dblclick', (e) => {
+        const tabEl = e.target.closest('.term-tab');
+        if (!tabEl) return;
+        e.stopPropagation();
+        const t = tabs.get(tabEl.dataset.tabId);
+        if (t) openRenameSessionModal(t.tabId, t.title, t.nodeId);
+      });
 
       // Context bar under the tabs: location + status + the actions that make sense for the view
       // Always one command (no "a || b": that showed two commands and re-launched Claude after Ctrl-C).
@@ -5241,6 +5366,7 @@
 
       async function loadSessionFiles(cwd = currentFilesCwd, nodeId = currentFilesNodeId, opts = {}) {
         const silent = !!(opts && opts.silent);
+        const seq = ++filesLoadSeq;
         currentFilesCwd = cwd || '/root/work';
         const activeNode = getNodeInfo(nodeId || currentFilesNodeId);
         currentFilesNodeId = activeNode.id || '';
@@ -5254,6 +5380,7 @@
         try {
           const res = await fetch(`/api/files?cwd=${encodeURIComponent(currentFilesCwd)}&nodeId=${encodeURIComponent(currentFilesNodeId)}`);
           const data = await res.json();
+          if (seq !== filesLoadSeq) return; // a newer request (fast tab switches) owns the panel now
           if (data && data.localRoot) {
             document.getElementById('currentSessionCwdLabel').textContent = data.localRoot;
           }
@@ -5780,6 +5907,8 @@
       function detectAndRenderInlineMediaFromOutput(tabObj, rawChunk) {
         // The conversation view shows images itself; terminal cards would cover its composer
         if (tabObj.viewMode === 'chat') return;
+        // Background tabs must not take over the preview pane
+        if (tabObj.tabId !== activeTabId) return;
         const clean = stripAnsi(rawChunk);
         if (!TERM_IMG_EXT_RE.test(clean)) return;
         for (const line of clean.split(/[\r\n]+/)) {
@@ -5790,15 +5919,17 @@
             const imgPath = m[0];
             if (tabObj.seenImages.has(imgPath)) continue;
             tabObj.seenImages.add(imgPath);
-            showInlineTerminalImageCard(imgPath, tabObj.cwd);
-            previewFileInRightPane(imgPath, tabObj.cwd, false);
+            if (tabObj.seenImages.size > 500) tabObj.seenImages.delete(tabObj.seenImages.values().next().value);
+            const imgNodeId = tabObj.nodeId || currentFilesNodeId;
+            showInlineTerminalImageCard(imgPath, tabObj.cwd, imgNodeId);
+            previewFileInRightPane(imgPath, tabObj.cwd, false, imgNodeId);
           }
         }
       }
 
-      function showInlineTerminalImageCard(filePath, cwd) {
+      function showInlineTerminalImageCard(filePath, cwd, nodeId = currentFilesNodeId) {
         const tray = document.getElementById('termInlineTray');
-        const rawUrl = `/api/raw-file?path=${encodeURIComponent(filePath)}&cwd=${encodeURIComponent(cwd)}&nodeId=${encodeURIComponent(currentFilesNodeId)}&t=${Date.now()}`;
+        const rawUrl = `/api/raw-file?path=${encodeURIComponent(filePath)}&cwd=${encodeURIComponent(cwd)}&nodeId=${encodeURIComponent(nodeId)}&t=${Date.now()}`;
         const fileName = filePath.split('/').pop();
 
         const card = document.createElement('div');
@@ -5816,7 +5947,7 @@
 
         card.querySelector('.term-tab-close').addEventListener('click', () => card.remove());
         card.querySelector('.inline-card-img').addEventListener('click', () => {
-          previewFileInRightPane(filePath, cwd, false);
+          previewFileInRightPane(filePath, cwd, false, nodeId);
         });
 
         tray.appendChild(card);
@@ -5903,7 +6034,7 @@
 
           if (data.kind === 'image') {
             if (alsoShowInlineIfImage) {
-              showInlineTerminalImageCard(localDisplayPath, cwd);
+              showInlineTerminalImageCard(localDisplayPath, cwd, nodeId);
             }
             bodyEl.innerHTML = `
               <div class="preview-image-wrap">
@@ -5965,6 +6096,7 @@
       // 10. Status Bar Polling & Controls
       // ============================================================================
       let lastAutoHealAt = 0;
+      let autoHealInFlight = false;
       async function pollStatusBar() {
         const dotSsh = document.getElementById('dotSsh');
         const textSsh = document.getElementById('textSsh');
@@ -6030,10 +6162,19 @@
           const broken = !st.ssh.online || onlineN < totalN || !st.mcp.ok || failedMcpHosts.length > 0;
           document.getElementById('btnHealLinks').hidden = !broken;
 
-          // Automatically trigger self-heal if MCP tunnel or SSH is down
-          if ((!st.mcp.ok || !st.ssh.online) && Date.now() - lastAutoHealAt > 8000) {
+          // Routine healing belongs to the MCP watchdog: a blanket heal tears down healthy tunnels too. From here
+          // only nodes the server flags are healed, at most once a minute and never while a heal is running.
+          const healIds = new Set(Array.isArray(st.healNodes) ? st.healNodes.filter(Boolean).map(String) : []);
+          for (const [key, n] of Object.entries(st.nodesStatus || {})) {
+            if (n && n.needsHeal === true) healIds.add(String(n.id || key));
+          }
+          if (healIds.size && !autoHealInFlight && !document.getElementById('btnHealLinks').disabled
+              && Date.now() - lastAutoHealAt >= 60000) {
             lastAutoHealAt = Date.now();
-            fetch('/api/heal', { method: 'POST' }).catch(() => {});
+            autoHealInFlight = true;
+            fetch(`/api/heal?nodes=${Array.from(healIds, (id) => encodeURIComponent(id)).join(',')}`, { method: 'POST', signal: AbortSignal.timeout(60000) })
+              .catch(() => {})
+              .finally(() => { autoHealInFlight = false; });
           }
 
           const enabledCount = nodesData.filter((n) => n.enabled !== false && n.sshHost).length || 1;
@@ -6050,11 +6191,6 @@
           if (textSync) textSync.textContent = 'Syncthing';
           const healBtn = document.getElementById('btnHealLinks');
           if (healBtn) healBtn.hidden = false;
-          if (window.webkit?.messageHandlers?.taktNative) {
-            try {
-              window.webkit.messageHandlers.taktNative.postMessage({ action: 'ensureServices' });
-            } catch {}
-          }
         }
       }
 
@@ -6756,20 +6892,19 @@
       function updateChatContextStatus() {
         const t = activeChatTab();
         if (!t || !dtStatusChip || !dtStatusText) return;
-        const st = t.chat && t.chat.status;
-        if (st === 'working') {
-          dtStatusChip.hidden = false;
-          dtStatusChip.className = 'status-chip working';
-          dtStatusText.textContent = '执行中';
-        } else if (st === 'asking') {
-          dtStatusChip.hidden = false;
-          dtStatusChip.className = 'status-chip asking';
-          dtStatusText.textContent = '等待确认';
-        } else {
-          dtStatusChip.hidden = false;
-          dtStatusChip.className = 'status-chip idle';
-          dtStatusText.textContent = (t.chat && t.chat.connected) ? '已就绪' : '连接中';
-        }
+        const c = t.chat || {};
+        // A closed or parked socket means the last status is unknown, so connection state comes first
+        let cls = 'idle';
+        let text;
+        if (!c.connected || c.status === 'offline' || c.parked) text = '连接中';
+        else if (c.status === 'working') { cls = 'working'; text = '执行中'; }
+        else if (c.status === 'asking') { cls = 'asking'; text = '等待确认'; }
+        else if (c.stale) { cls = 'stale'; text = '节点无响应'; }
+        else if (c.claudeRunning === false) text = '未启动 Claude';
+        else { cls = 'ready'; text = '已就绪'; }
+        dtStatusChip.hidden = false;
+        dtStatusChip.className = `status-chip ${cls}`;
+        dtStatusText.textContent = text;
       }
 
       function syncDocktermViewUI() {
@@ -6783,6 +6918,7 @@
         btnViewChat.disabled = !t;
         syncNativeTerminalGeometry();
         renderContextBar();
+        syncPageActivity();
 
         if (inChat) {
           if (window.TaktChat) window.TaktChat.activateTab(t);
@@ -6962,7 +7098,7 @@
             updateChatContextStatus();
           },
           onSwitchToTerminal: (tid) => toggleDocktermChatMode(tid, 'terminal'),
-          onSessionActivity: () => setTimeout(() => loadProjectTree(), 1500),
+          onSessionActivity: () => scheduleTreeRefreshAfterActivity(),
           // empty conversation: offer the other conversations of the same project
           getProjectSessions: (tabObj) => {
             if (!tabObj) return [];
@@ -6984,6 +7120,7 @@
       // the server in a hidden terminal on each node; this page just shows them.
       // ============================================================================
       let usageData = { accounts: [], intervalMin: 15, pending: [] };
+      let homeUsageSig = '';
       const usageListeners = [];
       const usageBtn = document.getElementById('statusUsage');
 
@@ -7166,13 +7303,17 @@
         const nodesCard = document.getElementById('homeNodes');
         if (!nodesCard) return;
         let box = document.getElementById('homeUsage');
+        const accts = usageData.accounts || [];
+        // Usage polls land here often; rebuild only when what this card shows changed
+        const sig = JSON.stringify(accts.map((a) => [acctLabel(a), a.plan || '', remainingOf(usageWin(a, 'session')), remainingOf(usageWin(a, 'week'))]));
+        if (box && sig === homeUsageSig) return;
+        homeUsageSig = sig;
         if (!box) {
           box = document.createElement('div');
           box.id = 'homeUsage';
           box.className = 'home-usage';
           nodesCard.after(box);
         }
-        const accts = usageData.accounts || [];
         box.hidden = !accts.length;
         box.innerHTML = `<div class="home-card-h">用量（余量）</div>${accts.map((a) => {
           const r5 = remainingOf(usageWin(a, 'session'));
@@ -7636,15 +7777,73 @@
 
       // Initial Boot
       loadProjectTree().then(() => {
+        // A restored tab already pointed the file panel at its own project
+        const t = activeTabId && tabs.get(activeTabId);
+        if (t) {
+          if (currentFilesCwd !== t.cwd || currentFilesNodeId !== t.nodeId) loadSessionFiles(t.cwd, t.nodeId);
+          return;
+        }
         const firstNode = nodesData[0];
         loadSessionFiles(
           (firstNode && firstNode.remoteWorkDir) || '/root/work',
           (firstNode && firstNode.id) || ''
         );
       });
-      pollStatusBar();
-      setInterval(pollStatusBar, 4000);
-      setInterval(loadProjectTree, 12000);
+
+      // Status bar: every 4 s while the window is in front, every 15 s otherwise
+      let statusPollTimer = 0;
+      let statusPollBusy = false;
+      let lastStatusPollAt = 0;
+      async function runStatusPoll() {
+        clearTimeout(statusPollTimer);
+        if (statusPollBusy) return; // the running poll reschedules itself
+        statusPollBusy = true;
+        lastStatusPollAt = Date.now();
+        try {
+          await pollStatusBar();
+        } finally {
+          statusPollBusy = false;
+          clearTimeout(statusPollTimer);
+          statusPollTimer = setTimeout(runStatusPoll, pageInFront() ? 4000 : 15000);
+        }
+      }
+
+      // Sidebar: every /api/tree costs an SSH login and a session scan per node, so refresh once a minute and only
+      // while the window is in front; finished chat turns add at most one refresh per 30 s
+      let activityTreeTimer = 0;
+      let lastActivityTreeAt = 0;
+      function scheduleTreeRefreshAfterActivity() {
+        if (activityTreeTimer) return;
+        activityTreeTimer = setTimeout(() => {
+          activityTreeTimer = 0;
+          lastActivityTreeAt = Date.now();
+          if (pageInFront()) loadProjectTree();
+          else treeStale = true;
+        }, Math.max(1500, lastActivityTreeAt + 30000 - Date.now()));
+      }
+      setInterval(() => {
+        if (pageInFront() && !treeLoadsInFlight && Date.now() - lastTreeLoadAt >= 60000) loadProjectTree();
+      }, 15000);
+
+      // Back in front: poll right away (focus and visibilitychange often arrive together, so at most once per 2 s)
+      function onPageToFront() {
+        syncPageActivity();
+        if (!pageInFront()) return;
+        if (!statusPollBusy) {
+          clearTimeout(statusPollTimer);
+          statusPollTimer = setTimeout(runStatusPoll, Math.max(0, lastStatusPollAt + 2000 - Date.now()));
+        }
+        if (!treeLoadsInFlight && (treeStale || Date.now() - lastTreeLoadOkAt > 60000)) loadProjectTree();
+      }
+      window.addEventListener('focus', onPageToFront);
+      // focus moving into an iframe also blurs the window; hasFocus() is only settled after the event
+      window.addEventListener('blur', () => setTimeout(syncPageActivity, 0));
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') onPageToFront();
+        else syncPageActivity();
+      });
+      syncPageActivity();
+      runStatusPoll();
     })();
   </script>
 </body>

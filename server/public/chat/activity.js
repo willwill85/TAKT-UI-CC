@@ -42,7 +42,17 @@
   const PERMISSION_MAP = new Map(PERMISSION_MODES.map((m) => [m.id, m]));
 
   function getPermissionModeMeta(id) {
-    return PERMISSION_MAP.get(id) || PERMISSION_MODES[0];
+    const known = PERMISSION_MAP.get(id);
+    if (known) return known;
+    // a mode this UI doesn't know (newer CLI): say so instead of claiming 自动审批
+    const raw = String(id || '').trim();
+    return {
+      id: raw,
+      label: raw || '默认模式',
+      shortLabel: raw || '默认模式',
+      desc: raw ? `Claude Code 权限模式 ${raw}` : '',
+      danger: false,
+    };
   }
 
   function basename(p) {
@@ -207,6 +217,17 @@
           added: 0,
           removed: 0,
         };
+      case 'REPL':
+        // Code Mode: one script that runs the real tool calls
+        return {
+          category: 'bash',
+          verb: active ? '正在执行脚本' : '执行脚本',
+          target: trimOne(inp.description || String(inp.code || '').split('\n').find((l) => l.trim()) || '', 80),
+          filePath: '',
+          detail: '',
+          added: 0,
+          removed: 0,
+        };
       case 'Skill':
         return {
           category: 'skill',
@@ -367,10 +388,17 @@
         if (/(?:^|_)update_plan$/i.test(name)) {
           const items = Array.isArray(inp.items) ? inp.items : [];
           const doneCount = items.filter((x) => x && x.status === 'completed').length;
+          const nums = (v) => [].concat(v == null ? [] : v).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+          const doneSteps = nums(inp.done);
+          const startSteps = nums(inp.start);
+          const shortForm = [
+            doneSteps.length ? `完成第 ${doneSteps.join('、')} 步` : '',
+            startSteps.length ? `开始第 ${startSteps.join('、')} 步` : '',
+          ].filter(Boolean).join(' · ');
           return {
             category: 'plan',
             verb: active ? '正在更新计划' : '更新计划',
-            target: items.length ? `${doneCount}/${items.length} 步` : '',
+            target: items.length ? `${doneCount}/${items.length} 步` : shortForm,
             filePath: '',
             detail: '',
             added: 0,

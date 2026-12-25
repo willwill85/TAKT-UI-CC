@@ -17,6 +17,11 @@
           </div>
         </div>
 
+        <div class="cc-conn-banner" hidden>
+          <span class="cc-launch-dot"></span>
+          <span class="cc-conn-msg">对话连接已断开，正在重连…（下面是断开前的内容）</span>
+        </div>
+
         <div class="cc-findbar" hidden>
           <input type="text" class="cc-find-input" placeholder="在当前对话中查找… (⌘F)" />
           <span class="cc-find-count">0 / 0</span>
@@ -25,6 +30,7 @@
           <button type="button" class="cc-btn cc-btn--icon" data-find="close" title="关闭 (Esc)">✕</button>
         </div>
 
+        <div class="cc-scroll-wrap">
         <div class="cc-scroll scroller">
           <div class="cc-inner">
             <button type="button" class="cc-older-btn" hidden>加载更早的对话</button>
@@ -33,7 +39,7 @@
             <div class="cc-empty" hidden></div>
             <div class="cc-turns"></div>
             <div class="cc-pending-users" hidden></div>
-            <div class="cc-live-stream cc-md" hidden><div class="cc-live-committed"></div><div class="cc-live-tail"></div></div>
+            <div class="cc-live-stream" hidden><span class="cc-live-text"></span><span class="cc-stream-caret" aria-hidden="true"></span></div>
             <div class="cc-run-status" hidden>
               <span class="cc-claude-burst" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -46,14 +52,14 @@
             <div class="cc-live-ask cc-card is-pending" hidden></div>
           </div>
         </div>
+        <button type="button" class="cc-jump" hidden>↓ 回到最新</button>
+        </div>
 
         <div class="cc-todo-dock" hidden></div>
 
-        <button type="button" class="cc-jump" hidden>↓ 回到最新</button>
-
         <nav class="cc-outline" hidden aria-label="提问大纲"><div class="cc-outline-ticks"></div><div class="cc-outline-panel scroller"></div></nav>
 
-        <div class="cc-plan-modal" hidden>
+        <dialog class="cc-plan-modal">
           <div class="cc-plan-modal-card">
             <div class="cc-plan-modal-head">
               <span>实现计划全文</span>
@@ -61,7 +67,7 @@
             </div>
             <div class="cc-plan-modal-body scroller"></div>
           </div>
-        </div>
+        </dialog>
       </div>
     `;
 
@@ -77,8 +83,9 @@
     const turnsEl = mountEl.querySelector('.cc-turns');
     const pendingEl = mountEl.querySelector('.cc-pending-users');
     const liveStreamEl = mountEl.querySelector('.cc-live-stream');
-    const liveCommittedEl = liveStreamEl.querySelector('.cc-live-committed');
-    const liveTailEl = liveStreamEl.querySelector('.cc-live-tail');
+    const liveTextEl = liveStreamEl.querySelector('.cc-live-text');
+    const scrollInner = mountEl.querySelector('.cc-inner');
+    const connBanner = mountEl.querySelector('.cc-conn-banner');
     const runStatusEl = mountEl.querySelector('.cc-run-status');
     const runStatusText = mountEl.querySelector('.cc-run-status-text');
     const runStatusTimer = mountEl.querySelector('.cc-run-status-timer');
@@ -101,29 +108,23 @@
     let lastTurnsUiSig = '';
     let pinnedToBottom = true;
     let openStatsTurnId = '';
-    const turnSigs = new Map();
+    let lastHiddenTurns = 0;
+    let lastTodoArgs = [null, false, null];
+    // key of a collapsed <details> -> fill(bodyEl), run when it is first opened
     const lazyBodies = new Map();
     let lastPendingSig = '';
     let lastTodoSig = '';
     let lastAskSig = '';
     let lastAskCoreSig = '';
 
-    // Smooth 60fps streaming & reveal state
-    const CARET_HTML = '<span class="cc-stream-caret" aria-hidden="true"></span>';
+    // Live stream state
     let streamTarget = '';
     let streamShown = 0;
-    let streamCommittedLen = 0;
     let streamLastRenderTs = 0;
     let streamRaf = 0;
     let streamLastTs = 0;
     let streamPeakChars = 0;
     let peakTurnId = '';
-
-    let revealTurnId = '';
-    let revealFullText = '';
-    let revealShown = 0;
-    let revealRaf = 0;
-    let revealLastTs = 0;
 
     let statusTickTimer = 0;
     let findTimer = 0;
@@ -131,11 +132,14 @@
     // Find bar state
     let findRanges = [];
     let findIdx = -1;
+    let findHiddenTurnIds = [];
 
     function clearFindHighlights() {
       findRanges = [];
       findIdx = -1;
+      findHiddenTurnIds = [];
       findCount.textContent = '0 / 0';
+      findCount.title = '';
       if (typeof CSS !== 'undefined' && CSS.highlights) {
         try {
           CSS.highlights.delete('cc-find-all');
@@ -144,22 +148,75 @@
       }
     }
 
-    function runFind() {
+    function updateFindCount() {
+      const more = findHiddenTurnIds.length;
+      findCount.textContent = `${findRanges.length ? findIdx + 1 : 0} / ${findRanges.length}${more ? ` +${more}` : ''}`;
+      findCount.title = more ? `更早的 ${more} 轮对话里也有匹配：在第一处按 ⇧Enter 或 ↑ 继续往前找` : '';
+    }
+
+    // Text a hidden (windowed-out) turn would show, searched in memory instead of rendering it
+    function turnSearchText(turn) {
+      const out = [];
+      if (turn.user) out.push(turn.user.text || '');
+      for (const s of turn.segments) {
+        if (s.kind === 'process') {
+          for (const p of s.parts) if (p.kind === 'text') out.push(p.text || '');
+        } else if (s.kind === 'notice') {
+          out.push(s.text || '');
+        }
+      }
+      if (turn.closing) out.push(turn.closing.text || '');
+      return out.join('\n').toLowerCase();
+    }
+
+    function rangeTurnEl(r) {
+      const p = r && r.startContainer && r.startContainer.parentElement;
+      return p ? p.closest('.cc-turn') : null;
+    }
+
+    // Folded rows render their bodies on first open; find has to see that text too
+    function hydrateLazyBodies() {
+      for (let pass = 0; pass < 3; pass++) {
+        const lazy = turnsEl.querySelectorAll('details[data-lazy="1"]');
+        if (!lazy.length) return;
+        for (const det of lazy) {
+          const fill = lazyBodies.get(det.dataset.key);
+          const bodyEl = det.querySelector(':scope > .cc-process-body, :scope > .cc-tool-body, :scope > .cc-thinking-body');
+          delete det.dataset.lazy;
+          if (fill && bodyEl) {
+            fill(bodyEl);
+            lazyBodies.delete(det.dataset.key);
+          }
+        }
+      }
+    }
+
+    const FIND_MAX_RANGES = 3000;
+    function runFind({ keep = false, scroll = true } = {}) {
       const q = findInput.value.trim().toLowerCase();
+      // keep the selected match across re-runs: same turn, same occurrence within it
+      let keepTurnId = '';
+      let keepNth = 0;
+      if (keep && findIdx >= 0 && findRanges[findIdx]) {
+        const tEl = rangeTurnEl(findRanges[findIdx]);
+        keepTurnId = tEl ? tEl.dataset.turnId : '';
+        for (let i = 0; i < findIdx; i++) if (rangeTurnEl(findRanges[i]) === tEl) keepNth++;
+      }
       clearFindHighlights();
       if (!q) return;
+      hydrateLazyBodies();
 
-      if (currentTab && lastConversation && Number(currentTab.visibleTurnLimit || 24) < lastConversation.turns.length) {
-        currentTab.visibleTurnLimit = lastConversation.turns.length;
-        render(currentTab);
-        return;
+      if (lastConversation) {
+        for (let i = 0; i < lastHiddenTurns && i < lastConversation.turns.length; i++) {
+          const t = lastConversation.turns[i];
+          if (turnSearchText(t).includes(q)) findHiddenTurnIds.push(t.id);
+        }
       }
 
       const walker = document.createTreeWalker(turnsEl, NodeFilter.SHOW_TEXT);
       let node;
-      while ((node = walker.nextNode())) {
-        const text = node.nodeValue || '';
-        const lower = text.toLowerCase();
+      while ((node = walker.nextNode()) && findRanges.length < FIND_MAX_RANGES) {
+        const lower = (node.nodeValue || '').toLowerCase();
         let pos = 0;
         while (pos < lower.length) {
           const hit = lower.indexOf(q, pos);
@@ -174,32 +231,54 @@
         }
       }
       if (!findRanges.length) {
-        findCount.textContent = '0 / 0';
+        updateFindCount();
         return;
       }
       findIdx = 0;
-      applyFindHighlight();
+      if (keepTurnId) {
+        let n = 0;
+        for (let i = 0; i < findRanges.length; i++) {
+          const tEl = rangeTurnEl(findRanges[i]);
+          if (tEl && tEl.dataset.turnId === keepTurnId) {
+            findIdx = i;
+            if (n++ >= keepNth) break;
+          }
+        }
+      }
+      applyFindHighlight(scroll);
     }
 
-    function applyFindHighlight() {
+    // Re-run after the conversation changed, without moving the view or the selected match
+    let findRefreshTimer = 0;
+    function scheduleFindRefresh() {
+      if (findRefreshTimer) return;
+      findRefreshTimer = setTimeout(() => {
+        findRefreshTimer = 0;
+        if (!findBar.hidden && findInput.value.trim()) runFind({ keep: true, scroll: false });
+      }, 300);
+    }
+
+    function applyFindHighlight(scroll) {
+      updateFindCount();
       if (!findRanges.length) return;
-      findCount.textContent = `${findIdx + 1} / ${findRanges.length}`;
       const cur = findRanges[findIdx];
 
-      let el = cur.startContainer && cur.startContainer.parentElement;
-      while (el && el !== turnsEl) {
-        if (el.tagName === 'DETAILS' && !el.open) {
-          el.open = true;
+      if (scroll) {
+        let el = cur.startContainer && cur.startContainer.parentElement;
+        while (el && el !== turnsEl) {
+          if (el.tagName === 'DETAILS' && !el.open) el.open = true;
+          el = el.parentElement;
         }
-        el = el.parentElement;
       }
 
       if (typeof Highlight !== 'undefined' && typeof CSS !== 'undefined' && CSS.highlights) {
         try {
-          CSS.highlights.set('cc-find-all', new Highlight(...findRanges));
+          const all = new Highlight();
+          for (const r of findRanges) all.add(r);
+          CSS.highlights.set('cc-find-all', all);
           CSS.highlights.set('cc-find-current', new Highlight(cur));
         } catch {}
-      } else {
+      } else if (scroll) {
         try {
           const sel = window.getSelection();
           sel.removeAllRanges();
@@ -207,22 +286,47 @@
         } catch {}
       }
 
+      if (!scroll) return;
       try {
         const rect = cur.getBoundingClientRect();
         const sRect = scrollEl.getBoundingClientRect();
         if (rect.top < sRect.top + 40 || rect.bottom > sRect.bottom - 40) {
+          pinnedToBottom = false;
           scrollEl.scrollTop += (rect.top - sRect.top) - (sRect.height * 0.35);
         }
       } catch {}
     }
 
+    // Show turns down to the newest hidden one with a match, and select its last match
+    function expandFindToTurn(turnId) {
+      if (!currentTab || !lastConversation) return;
+      const idx = lastConversation.turns.findIndex((t) => t.id === turnId);
+      if (idx < 0) return;
+      currentTab.visibleTurnLimit = Math.max(24, lastConversation.turns.length - idx);
+      render(currentTab);
+      runFind({ scroll: false });
+      let pick = -1;
+      for (let i = 0; i < findRanges.length; i++) {
+        const tEl = rangeTurnEl(findRanges[i]);
+        if (tEl && tEl.dataset.turnId === turnId) pick = i;
+      }
+      if (pick >= 0) {
+        findIdx = pick;
+        applyFindHighlight(true);
+      }
+    }
+
     function stepFind(delta) {
+      if (delta < 0 && findIdx <= 0 && findHiddenTurnIds.length) {
+        expandFindToTurn(findHiddenTurnIds[findHiddenTurnIds.length - 1]);
+        return;
+      }
       if (!findRanges.length) {
         runFind();
         return;
       }
       findIdx = (findIdx + delta + findRanges.length) % findRanges.length;
-      applyFindHighlight();
+      applyFindHighlight(true);
     }
 
     function toggleFind(forceOpen) {
@@ -233,6 +337,10 @@
         findInput.select();
         runFind();
       } else {
+        if (findRefreshTimer) {
+          clearTimeout(findRefreshTimer);
+          findRefreshTimer = 0;
+        }
         clearFindHighlights();
       }
     }
@@ -269,38 +377,47 @@
     olderBtn.addEventListener('click', () => actions.onLoadOlder());
     windowBtn.addEventListener('click', () => {
       if (!currentTab) return;
-      const prevH = scrollEl.scrollHeight;
-      const prevTop = scrollEl.scrollTop;
+      const anchor = captureAnchor();
+      pinnedToBottom = false;
+      currentTab.pinned = false;
       currentTab.visibleTurnLimit = Math.max(24, Number(currentTab.visibleTurnLimit || 24)) + 24;
       render(currentTab);
-      const delta = scrollEl.scrollHeight - prevH;
-      if (delta > 0) {
-        pinnedToBottom = false;
-        scrollEl.scrollTop = prevTop + delta;
-      }
+      restoreAnchor(anchor);
     });
     jumpBtn.addEventListener('click', () => scrollToBottom(true));
 
-    planModal.addEventListener('click', (e) => {
-      if (e.target === planModal || e.target.closest('[data-plan-modal-close]')) {
-        planModal.hidden = true;
-      }
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !planModal.hidden) {
-        e.preventDefault();
-        e.stopPropagation();
-        planModal.hidden = true;
-      }
+    // A thumbnail whose file is gone shows a placeholder instead of a broken image
+    mountEl.addEventListener('error', (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG') return;
+      const thumb = img.closest('.cc-thumb');
+      if (thumb) thumb.classList.add('cc-thumb-missing');
     }, true);
+
+    // A <dialog> shown modally sits in the top layer, above the app's own fixed panels; Esc closes it natively
+    function closePlanModal() {
+      if (planModal.open) planModal.close();
+    }
+    planModal.addEventListener('click', (e) => {
+      if (e.target === planModal || e.target.closest('[data-plan-modal-close]')) closePlanModal();
+    });
 
     scrollEl.addEventListener('scroll', () => {
       const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
       pinnedToBottom = dist < 44;
       jumpBtn.hidden = pinnedToBottom;
-      if (currentTab) currentTab.scrollTop = scrollEl.scrollTop;
+      if (!currentTab) return;
+      currentTab.pinned = pinnedToBottom;
+      currentTab.scrollTop = scrollEl.scrollTop;
     }, { passive: true });
+
+    // Back at the newest message after paging through history: drop the extra turns from the DOM again
+    function maybeShrinkWindow() {
+      if (!currentTab || !pinnedToBottom || !findBar.hidden) return;
+      if (Number(currentTab.visibleTurnLimit || 24) <= 24) return;
+      currentTab.visibleTurnLimit = 24;
+      render(currentTab);
+    }
 
     function scrollToBottom(smooth = false) {
       pinnedToBottom = true;
@@ -510,6 +627,12 @@
         const listHtml = renderTodoInlineHtml(inp.items);
         if (listHtml) chunks.push(listHtml);
         if (outputText) chunks.push(formatToolOutputPre(outputText, tool.isError));
+      } else if (name === 'REPL') {
+        const code = String(inp.code || '').trim();
+        if (code) chunks.push(`<pre class="cc-io-pre">${Md.escapeHtml(code)}</pre>`);
+        if (outputText) {
+          chunks.push(`<div class="cc-io-section"><div class="cc-io-label">${tool.isError ? '错误输出' : '输出'}</div>${formatToolOutputPre(outputText, tool.isError)}</div>`);
+        }
       } else if (name === 'Skill') {
         if (outputText) chunks.push(`<div class="cc-muted">${Md.escapeHtml(outputText)}</div>`);
       } else if (name === 'Read' || name === 'Grep' || name === 'Glob') {
@@ -555,7 +678,8 @@
     }
 
     function renderToolRowHtml(tool) {
-      const active = tool.status === 'running';
+      const active = isToolLive(tool);
+      const stopped = tool.status === 'running' && !active;
       const d = Act.describe(tool, active);
       const detailKey = `tool:${tool.id}`;
       const hasBody = hasToolBody(tool);
@@ -566,15 +690,17 @@
           lazyBodies.delete(detailKey);
           bodyInner = renderToolBodyHtml(tool);
         } else {
-          lazyBodies.set(detailKey, () => renderToolBodyHtml(tool));
+          lazyBodies.set(detailKey, (bodyEl) => { bodyEl.innerHTML = renderToolBodyHtml(tool); });
         }
       }
 
-      const statusCls = tool.status === 'running'
+      const statusCls = active
         ? 'is-running'
-        : tool.isError
-          ? 'is-error'
-          : 'is-done';
+        : stopped
+          ? 'is-stopped'
+          : tool.isError
+            ? 'is-error'
+            : 'is-done';
 
       const iconHtml = renderToolIcon(tool, d.category);
 
@@ -600,6 +726,7 @@
             <span class="cc-tool-verb">${Md.escapeHtml(d.verb)}</span>
             ${targetHtml ? `<span class="cc-tool-sep" aria-hidden="true"></span>${targetHtml}` : ''}
             ${d.detail ? `<span class="cc-tool-detail">${Md.escapeHtml(d.detail)}</span>` : ''}
+            ${stopped ? '<span class="cc-tool-detail cc-tool-stopped">未完成</span>' : ''}
             ${diffBadge}
             <span class="cc-tool-elapsed">${Md.escapeHtml(elapsedStr)}</span>
             ${hasBody ? '<span class="cc-tool-chev" aria-hidden="true">▸</span>' : ''}
@@ -659,40 +786,84 @@
       `;
     }
 
-    function renderProcessInnerHtml(seg) {
-      return seg.parts.map((part) => {
+    function renderThinkingHtml(part) {
+      const thinkKey = `think:${part.id}`;
+      // Thinking stays one line (it used to open while streaming and snap shut when the next step came,
+      // which made the whole conversation jump); while active the line shows the newest thought
+      const thinkLines = part.text.split('\n').map((l) => l.trim()).filter(Boolean);
+      const firstLine = ((part.active ? thinkLines[thinkLines.length - 1] : thinkLines[0]) || '思考过程').slice(0, 96);
+      const thinkOpen = isDetailsOpen(thinkKey, false);
+      let thinkBody = '';
+      if (thinkOpen) {
+        lazyBodies.delete(thinkKey);
+        thinkBody = Md.renderMarkdown(part.text);
+      } else {
+        lazyBodies.set(thinkKey, (bodyEl) => { bodyEl.innerHTML = Md.renderMarkdown(part.text); });
+      }
+      return `
+        <details class="cc-thinking${part.active ? ' is-active' : ''}" data-key="${Md.escapeHtml(thinkKey)}"${thinkOpen ? ' open' : ' data-lazy="1"'}>
+          <summary class="cc-thinking-sum">
+            <span class="cc-think-tag">${part.active ? '思考中' : '思考'}</span>
+            <span class="cc-think-preview">${Md.escapeHtml(firstLine)}</span>
+          </summary>
+          <div class="cc-thinking-body">${thinkBody}</div>
+        </details>
+      `;
+    }
+
+    function processInnerParts(seg) {
+      const parts = [];
+      seg.parts.forEach((part, i) => {
         if (part.kind === 'thinking') {
-          const thinkKey = `think:${part.id}`;
-          // Thinking stays one line (it used to open while streaming and snap shut when the next step came,
-          // which made the whole conversation jump); while active the line shows the newest thought
-          const thinkLines = part.text.split('\n').map((l) => l.trim()).filter(Boolean);
-          const firstLine = ((part.active ? thinkLines[thinkLines.length - 1] : thinkLines[0]) || '思考过程').slice(0, 96);
-          const thinkOpen = isDetailsOpen(thinkKey, false);
-          let thinkBody = '';
-          if (thinkOpen) {
-            lazyBodies.delete(thinkKey);
-            thinkBody = Md.renderMarkdown(part.text);
+          parts.push({ key: `think:${part.id}`, sig: `${part.active ? 1 : 0}:${(part.text || '').length}`, html: () => renderThinkingHtml(part) });
+        } else if (part.kind === 'text') {
+          parts.push({ key: `text:${part.id || i}`, sig: String((part.text || '').length), html: () => `<div class="cc-mid-text cc-md">${Md.renderMarkdown(part.text)}</div>` });
+        } else if (part.kind === 'work') {
+          for (const t of part.tools) parts.push(toolPart(t));
+        }
+      });
+      return parts;
+    }
+
+    const PROC_CHEV_SVG = '<svg class="cc-process-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg>';
+
+    // The 执行过程 fold is a container updated in place: its label and rows change, the element (and
+    // whether the user opened or closed it) stays
+    function processPart(seg, turn) {
+      const defaultOpen = turn.active || Boolean(currentTab && currentTab.globalExpand);
+      const open = isDetailsOpen(seg.id, defaultOpen);
+      const allTools = [];
+      for (const part of seg.parts) {
+        if (part.kind === 'work' && Array.isArray(part.tools)) allTools.push(...part.tools);
+      }
+      const running = Boolean(seg.hasPendingTool && turn.active);
+      const toolSum = allTools.length ? Act.summarize(allTools, running) : '';
+      const durPart = turn.durationMs ? `用时 ${turnDuration(turn.durationMs)}` : (turn.active ? '进行中' : '');
+      const procLabel = toolSum
+        ? (durPart ? `${toolSum} · ${durPart}` : toolSum)
+        : `${durPart || '执行过程'}${seg.notes ? ` · ${seg.notes} 条思考与说明` : ''}`;
+      const inner = processInnerParts(seg);
+      return {
+        key: seg.id,
+        shell: 'proc',
+        sig: `${open ? 1 : 0}|${running ? 1 : 0}|${procLabel}|${partsSig(inner)}`,
+        html: () => `<details class="cc-process" data-key="${Md.escapeHtml(seg.id)}"><summary class="cc-process-sum"><span class="cc-process-label"></span>${PROC_CHEV_SVG}</summary><div class="cc-process-body"></div></details>`,
+        fill: (el) => {
+          el.classList.toggle('is-running', running);
+          const lbl = el.querySelector('.cc-process-label');
+          if (lbl && lbl.textContent !== procLabel) lbl.textContent = procLabel;
+          const body = el.querySelector(':scope > .cc-process-body');
+          if (open) {
+            lazyBodies.delete(seg.id);
+            delete el.dataset.lazy;
+            if (body) patchChildren(body, inner);
           } else {
-            lazyBodies.set(thinkKey, () => Md.renderMarkdown(part.text));
+            el.dataset.lazy = '1';
+            lazyBodies.set(seg.id, (bodyEl) => patchChildren(bodyEl, inner));
           }
-          return `
-            <details class="cc-thinking${part.active ? ' is-active' : ''}" data-key="${Md.escapeHtml(thinkKey)}"${thinkOpen ? ' open' : ' data-lazy="1"'}>
-              <summary class="cc-thinking-sum">
-                <span class="cc-think-tag">${part.active ? '思考中' : '思考'}</span>
-                <span class="cc-think-preview">${Md.escapeHtml(firstLine)}</span>
-              </summary>
-              <div class="cc-thinking-body">${thinkBody}</div>
-            </details>
-          `;
-        }
-        if (part.kind === 'text') {
-          return `<div class="cc-mid-text cc-md">${Md.renderMarkdown(part.text)}</div>`;
-        }
-        if (part.kind === 'work') {
-          return part.tools.map(renderToolRowHtml).join('');
-        }
-        return '';
-      }).join('');
+          if (el.open !== open) el.open = open;
+        },
+      };
     }
 
     function renderSegmentHtml(seg, turn) {
@@ -716,44 +887,6 @@
 
       if (seg.kind === 'question') return renderQuestionCardHtml(seg.tool);
       if (seg.kind === 'plan') return renderPlanCardHtml(seg.tool);
-
-      if (seg.kind === 'process') {
-        if (seg.parts.length === 1 && seg.parts[0].kind === 'work' && seg.parts[0].tools.length === 1) {
-          return renderToolRowHtml(seg.parts[0].tools[0]);
-        }
-
-        const defaultOpen = turn.active || Boolean(currentTab && currentTab.globalExpand);
-        const open = isDetailsOpen(seg.id, defaultOpen);
-        const allTools = [];
-        for (const part of seg.parts) {
-          if (part.kind === 'work' && Array.isArray(part.tools)) {
-            allTools.push(...part.tools);
-          }
-        }
-        const toolSum = allTools.length ? Act.summarize(allTools, Boolean(seg.hasPendingTool && turn.active)) : '';
-        const durPart = turn.durationMs ? `用时 ${turnDuration(turn.durationMs)}` : (turn.active ? '进行中' : '');
-        const procLabel = toolSum
-          ? (durPart ? `${toolSum} · ${durPart}` : toolSum)
-          : `${durPart || '执行过程'}${seg.notes ? ` · ${seg.notes} 条思考与说明` : ''}`;
-
-        let processBody = '';
-        if (open) {
-          lazyBodies.delete(seg.id);
-          processBody = renderProcessInnerHtml(seg);
-        } else {
-          lazyBodies.set(seg.id, () => renderProcessInnerHtml(seg));
-        }
-
-        return `
-          <details class="cc-process${seg.hasPendingTool && turn.active ? ' is-running' : ''}" data-key="${Md.escapeHtml(seg.id)}"${open ? ' open' : ' data-lazy="1"'}>
-            <summary class="cc-process-sum">
-              <span class="cc-process-label">${Md.escapeHtml(procLabel)}</span>
-              <svg class="cc-process-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 6 8 10 12 6"/></svg>
-            </summary>
-            <div class="cc-process-body">${processBody}</div>
-          </details>
-        `;
-      }
 
       return '';
     }
@@ -828,102 +961,222 @@
       `;
     }
 
-    function renderTurnHtml(turn) {
-      const chunks = [];
-      if (turn.user) {
-        const txt = turn.user.text || '';
-        const long = txt.split('\n').length > 6 || txt.length > 360;
-        const expanded = Boolean(currentTab && currentTab.expandedUsers.has(turn.user.id));
-        chunks.push(`
-          <div class="cc-user" data-user-id="${Md.escapeHtml(turn.user.id)}">
-            <div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.escapeHtml(txt)}</div>
-            ${long ? `<button type="button" class="cc-user-expand" data-user-expand="${Md.escapeHtml(turn.user.id)}">${expanded ? '收起' : '展开全部'}</button>` : ''}
-            ${renderImagesStrip(turn.user.images)}
-          </div>
-        `);
-      }
-
-      if (turn.segments.length) {
-        chunks.push(`<div class="cc-segments">${turn.segments.map((seg) => renderSegmentHtml(seg, turn)).join('')}</div>`);
-      }
-
-      if (turn.closing && turn.closing.text) {
-        chunks.push(`<div class="cc-closing cc-md">${Md.renderMarkdown(turn.closing.text)}</div>`);
-      }
-
-      if (Array.isArray(turn.trailingNotices) && turn.trailingNotices.length) {
-        chunks.push(turn.trailingNotices.map((n) => renderSegmentHtml(n, turn)).join(''));
-      }
-
-      const footerHtml = renderTurnFooterHtml(turn);
-      if (footerHtml) chunks.push(footerHtml);
-
-      return chunks.join('');
+    function renderUserHtml(u, expanded) {
+      const txt = u.text || '';
+      const long = txt.split('\n').length > 6 || txt.length > 360;
+      return `
+        <div class="cc-user" data-user-id="${Md.escapeHtml(u.id)}">
+          <div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.escapeHtml(txt)}</div>
+          ${long ? `<button type="button" class="cc-user-expand" data-user-expand="${Md.escapeHtml(u.id)}">${expanded ? '收起' : '展开全部'}</button>` : ''}
+          ${renderImagesStrip(u.images)}
+        </div>
+      `;
     }
 
-    function computeTurnSig(turn) {
-      const segSig = turn.segments.map((s) => {
-        if (s.kind === 'process') {
-          const pSig = s.parts.map((p) => {
-            if (p.kind === 'work') {
-              return p.tools.map((t) => `${t.id}:${t.status}:${(t.output || '').length}`).join(',');
-            }
-            return `${p.kind}:${p.id}:${(p.text || '').length}`;
-          }).join('|');
-          return `proc:${s.id}:${pSig}`;
-        }
-        if (s.kind === 'plan' || s.kind === 'question') {
-          const exp = currentTab && currentTab.planExpanded && currentTab.planExpanded.has(s.tool.id) ? 1 : 0;
-          const inp = s.tool.input || {};
-          const inpLen = String(inp.plan || inp.content || inp.file_path || '').length;
-          const appStat = (s.tool.approval && s.tool.approval.status) || '';
-          return `${s.kind}:${s.tool.id}:${s.tool.status}:${exp}:${appStat}:${inpLen}`;
-        }
-        return `${s.kind}:${s.id}:${s.status || ''}:${s.text || ''}`;
-      }).join(';');
-
-      const closingLen = turn.closing ? turn.closing.text.length : 0;
-      const trailLen = Array.isArray(turn.trailingNotices) ? turn.trailingNotices.length : 0;
-      const userExp = turn.user && currentTab.expandedUsers.has(turn.user.id) ? 1 : 0;
-      return `${turn.active ? 1 : 0}|${currentTab.globalExpand ? 1 : 0}|${openStatsTurnId === turn.id ? 1 : 0}|${userExp}|${segSig}|${closingLen}|${trailLen}|${turn.stats ? 's' : ''}`;
+    // ---- Keyed DOM patching ----
+    // A part is { key, sig, html() } (html renders exactly one element), optionally with shell + fill(el)
+    // for containers that are updated in place. Only parts whose signature changed are touched, so open
+    // details, text selection, hover and scroll positions in the rest of a running turn survive each event.
+    const tplEl = document.createElement('template');
+    function htmlToEl(html) {
+      tplEl.innerHTML = String(html || '').trim();
+      return tplEl.content.firstElementChild || document.createElement('span');
     }
 
-    function renderTurns(turns, isWorking) {
-      const wantIds = new Set(turns.map((t) => t.id));
-      for (const child of Array.from(turnsEl.children)) {
-        if (!wantIds.has(child.dataset.turnId)) {
-          turnSigs.delete(child.dataset.turnId);
-          child.remove();
-        }
+    function selectionInside(el) {
+      try {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+        return el.contains(sel.getRangeAt(0).commonAncestorContainer);
+      } catch {
+        return false;
       }
+    }
 
-      for (let i = 0; i < turns.length; i++) {
-        const turn = turns[i];
-        turn.active = Boolean(isWorking && i === turns.length - 1);
-        const sig = computeTurnSig(turn);
-        let el = turnsEl.children[i];
-        if (!el || el.dataset.turnId !== turn.id) {
-          el = turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(turn.id)}"]`);
-          if (!el) {
-            el = document.createElement('section');
-            el.className = 'cc-turn';
-            el.dataset.turnId = turn.id;
+    function keepInnerScroll(from, to) {
+      const a = from.querySelectorAll('pre, .cc-diff');
+      if (!a.length) return;
+      const b = to.querySelectorAll('pre, .cc-diff');
+      for (let i = 0; i < a.length && i < b.length; i++) {
+        if (a[i].scrollTop) b[i].scrollTop = a[i].scrollTop;
+        if (a[i].scrollLeft) b[i].scrollLeft = a[i].scrollLeft;
+      }
+    }
+
+    function patchChildren(container, parts) {
+      const seen = new Set();
+      for (const p of parts) {
+        let k = p.key;
+        for (let n = 1; seen.has(k); n++) k = `${p.key}#${n}`;
+        p.key = k;
+        seen.add(k);
+      }
+      const have = new Map();
+      for (const ch of Array.from(container.children)) {
+        const k = ch.dataset.pk;
+        if (k && seen.has(k) && !have.has(k)) have.set(k, ch);
+        else ch.remove();
+      }
+      let ref = container.firstElementChild;
+      for (const p of parts) {
+        let el = have.get(p.key);
+        if (!el) {
+          el = htmlToEl(p.html());
+          el.dataset.pk = p.key;
+          el._shell = p.shell || '';
+          if (p.fill) p.fill(el);
+          el._sig = p.sig;
+        } else if (el._sig !== p.sig && !selectionInside(el)) {
+          if (p.fill && el._shell === (p.shell || '')) {
+            p.fill(el);
+          } else {
+            const next = htmlToEl(p.html());
+            next.dataset.pk = p.key;
+            next._shell = p.shell || '';
+            if (ref === el) ref = next;
+            el.replaceWith(next);
+            keepInnerScroll(el, next);
+            if (p.fill) p.fill(next);
+            el = next;
           }
-          turnsEl.insertBefore(el, turnsEl.children[i] || null);
+          el._sig = p.sig;
         }
-
-        if (turnSigs.get(turn.id) !== sig) {
-          el.innerHTML = renderTurnHtml(turn);
-          turnSigs.set(turn.id, sig);
-        }
+        if (el === ref) ref = el.nextElementSibling;
+        else container.insertBefore(el, ref);
       }
     }
 
-    function renderPendingUsers(pendingList) {
-      const list = Array.isArray(pendingList) ? pendingList : [];
-      const sig = JSON.stringify(list);
+    function inputSig(inp) {
+      if (!inp || typeof inp !== 'object') return '';
+      let s = '';
+      for (const k of Object.keys(inp)) {
+        const v = inp[k];
+        const n = typeof v === 'string' || Array.isArray(v)
+          ? v.length
+          : (v && typeof v === 'object' ? JSON.stringify(v).length : String(v));
+        s += `${k}:${n},`;
+      }
+      return s;
+    }
+
+    function toolSig(t) {
+      const ap = t.approval || {};
+      return [
+        t.status, isToolLive(t) ? 1 : 0, t.isError ? 1 : 0, (t.output || '').length,
+        (t.images || []).length, ap.status || '', ap.decision || '', t.finishedAt || 0,
+        (t.subtools || []).length, inputSig(t.input),
+      ].join(':');
+    }
+
+    function toolPart(t) {
+      return { key: `tool:${t.id}`, sig: toolSig(t), html: () => renderToolRowHtml(t) };
+    }
+
+    function partsSig(parts) {
+      return parts.map((p) => `${p.key}=${p.sig}`).join('\n');
+    }
+
+    function segPart(seg, turn, i) {
+      if (seg.kind === 'process') {
+        if (seg.parts.length === 1 && seg.parts[0].kind === 'work' && seg.parts[0].tools.length === 1) {
+          return toolPart(seg.parts[0].tools[0]);
+        }
+        return processPart(seg, turn);
+      }
+      if (seg.kind === 'plan' || seg.kind === 'question') {
+        const tool = seg.tool;
+        const exp = currentTab && currentTab.planExpanded && currentTab.planExpanded.has(tool.id) ? 1 : 0;
+        const ap = tool.approval || {};
+        return {
+          key: `${seg.kind}:${tool.id}`,
+          sig: [tool.status, exp, ap.status || '', ap.decision || '', (ap.plan || '').length, inputSig(tool.input), (tool.output || '').length].join(':'),
+          html: () => renderSegmentHtml(seg, turn),
+        };
+      }
+      return {
+        key: `${seg.kind}:${seg.id || i}`,
+        sig: [seg.status || '', seg.preTokens || '', seg.trigger || '', seg.noticeKind || '', String(seg.text || '').length].join(':'),
+        html: () => renderSegmentHtml(seg, turn),
+      };
+    }
+
+    function turnParts(turn) {
+      const parts = [];
+      if (turn.user) {
+        const u = turn.user;
+        const expanded = Boolean(currentTab && currentTab.expandedUsers.has(u.id));
+        parts.push({
+          key: 'user',
+          sig: `${u.id}:${(u.text || '').length}:${expanded ? 1 : 0}:${(u.images || []).length}`,
+          html: () => renderUserHtml(u, expanded),
+        });
+      }
+      if (turn.segments.length) {
+        const segs = turn.segments.map((s, i) => segPart(s, turn, i));
+        parts.push({
+          key: 'segs',
+          shell: 'segs',
+          sig: partsSig(segs),
+          html: () => '<div class="cc-segments"></div>',
+          fill: (el) => patchChildren(el, segs),
+        });
+      }
+      const closingText = turn.closing && turn.closing.text ? turn.closing.text : '';
+      if (closingText) {
+        parts.push({
+          key: 'closing',
+          sig: String(closingText.length),
+          html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(closingText)}</div>`,
+        });
+      }
+      if (Array.isArray(turn.trailingNotices)) {
+        turn.trailingNotices.forEach((n, i) => parts.push({
+          key: `tn:${n.id || i}`,
+          sig: `${n.noticeKind || ''}:${String(n.text || '').length}`,
+          html: () => renderSegmentHtml(n, turn),
+        }));
+      }
+      if (closingText || turn.stats) {
+        parts.push({
+          key: 'foot',
+          sig: `${closingText ? 1 : 0}|${turn.stats ? JSON.stringify(turn.stats) : ''}|${openStatsTurnId === turn.id ? 1 : 0}`,
+          html: () => renderTurnFooterHtml(turn),
+        });
+      }
+      return parts;
+    }
+
+    // The turn Claude is working on (or asking in); a tool still "running" anywhere else was cut off
+    let liveTurnId = '';
+    function isToolLive(tool) {
+      return tool.status === 'running' && (!tool._turnId || tool._turnId === liveTurnId);
+    }
+
+    function renderTurns(turns, isWorking, liveId) {
+      liveTurnId = liveId || '';
+      patchChildren(turnsEl, turns.map((turn, i) => {
+        turn.active = Boolean(isWorking && i === turns.length - 1);
+        const parts = turnParts(turn);
+        return {
+          key: turn.id,
+          shell: 'turn',
+          sig: `${turn.active ? 1 : 0}|${partsSig(parts)}`,
+          html: () => `<section class="cc-turn" data-turn-id="${Md.escapeHtml(turn.id)}"></section>`,
+          fill: (el) => patchChildren(el, parts),
+        };
+      }));
+    }
+
+    function renderPendingUsers(pendingList, outbox, afterLive) {
+      const list = (Array.isArray(pendingList) ? pendingList : []).concat(
+        (Array.isArray(outbox) ? outbox : []).map((o) => ({ text: o.text || '', queued: true })),
+      );
+      const sig = JSON.stringify(list) + (afterLive ? '|after' : '');
       if (sig === lastPendingSig) return;
       lastPendingSig = sig;
+
+      const before = afterLive ? liveAskEl : liveStreamEl;
+      if (pendingEl.nextElementSibling !== before) scrollInner.insertBefore(pendingEl, before);
 
       if (!list.length) {
         pendingEl.hidden = true;
@@ -932,13 +1185,15 @@
       }
       pendingEl.hidden = false;
       pendingEl.innerHTML = list.map((p) => {
-        const statText = p.failed === 'pasting'
-          ? 'Claude 卡在 Pasting…，请切到终端确认'
-          : p.failed
-            ? '发送失败'
-            : p.inflight
-              ? '发送中…'
-              : '';
+        const statText = p.queued
+          ? '等待连接…'
+          : p.failed === 'pasting'
+            ? 'Claude 卡在 Pasting…，请切到终端确认'
+            : p.failed
+              ? '发送失败'
+              : p.inflight
+                ? '发送中…'
+                : '';
         return `
           <div class="cc-user is-pending">
             <div class="cc-user-bubble">${Md.escapeHtml(p.text || '')}</div>
@@ -948,9 +1203,15 @@
       }).join('');
     }
 
-    function renderTodoDock(todos) {
-      const list = Array.isArray(todos) ? todos : [];
+    // A todo list shows while it still has open items. A finished list, and a plan made with update_plan
+    // (it only describes the current turn), only show while that turn is running.
+    function renderTodoDock(conv, live, lastTurn) {
+      let list = Array.isArray(conv && conv.todos) ? conv.todos : [];
+      const inLastTurn = Boolean(lastTurn && conv.todoTurnId && conv.todoTurnId === lastTurn.id);
+      const allDone = list.length > 0 && list.every((x) => x.status === 'completed');
+      if (list.length && (conv.todoSource === 'plan' || allDone) && !(live && inLastTurn)) list = [];
       const open = Boolean(currentTab && currentTab.todoDockOpen);
+      lastTodoArgs = [conv, live, lastTurn];
       const sig = JSON.stringify({ list, open });
       if (sig === lastTodoSig) return;
       lastTodoSig = sig;
@@ -992,13 +1253,13 @@
           lastAskSig = '';
           lastAskCoreSig = '';
         }
+        if (currentTab) currentTab.renderedAskSig = '';
         return;
       }
 
       const coreSig = JSON.stringify([ask.title, ask.options, ask.steps, ask.multiSelect]);
       const fullSig = JSON.stringify(ask);
       if (fullSig === lastAskSig) return;
-      lastAskSig = fullSig;
 
       if (!currentTab.askDraft || coreSig !== lastAskCoreSig) {
         lastAskCoreSig = coreSig;
@@ -1008,8 +1269,16 @@
         };
       }
 
+      // Typing in the free-text answer: redraw once the input loses focus (the focusout handler)
       const activeInFree = document.activeElement && document.activeElement.classList.contains('cc-live-ask-input');
       if (activeInFree) return;
+      lastAskSig = fullSig;
+      // What the answer refers to: the server rejects an answer meant for a card that has changed since
+      const shownSig = JSON.stringify([String(ask.title || ''), Array.isArray(ask.options) ? ask.options.map(String) : []]);
+      if (currentTab.renderedAskSig !== shownSig) {
+        currentTab.renderedAskSig = shownSig;
+        currentTab.askShownAt = Date.now();
+      }
 
       const stepsHtml = Array.isArray(ask.steps) && ask.steps.length
         ? `<div class="cc-live-ask-steps">${ask.steps.map((s) => `<span class="cc-live-step${s.done ? ' is-done' : ''}">${s.done ? '✓' : '·'} ${Md.escapeHtml(s.label)}</span>`).join('')}</div>`
@@ -1082,42 +1351,18 @@
       liveAskEl.hidden = false;
     }
 
-    function injectCaretHtml(html) {
-      if (!html) return CARET_HTML;
-      const m = /(<\/(?:p|li|h[1-6]|blockquote)>)\s*$/i.exec(html);
-      if (m) {
-        const idx = m.index;
-        return `${html.slice(0, idx)}${CARET_HTML}${html.slice(idx)}`;
-      }
-      return `${html}${CARET_HTML}`;
-    }
-
-    function findSafeCommitIndex(text) {
-      const lines = text.split('\n');
-      let pos = 0;
-      let inFence = false;
-      let safeIdx = 0;
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (/^\s*```/.test(line)) inFence = !inFence;
-        pos += line.length + (i < lines.length - 1 ? 1 : 0);
-        if (!inFence && i < lines.length - 1 && line === '' && i > 0) {
-          safeIdx = pos;
-        }
-      }
-      return safeIdx;
-    }
-
+    // The live text is scraped from the terminal screen (no markdown markers, tables drawn with box characters),
+    // so it is shown as plain text until the transcript delivers the real reply
+    let streamRendered = '';
     function renderLiveStreamFrame() {
       const slice = streamTarget.slice(0, streamShown);
-      const commitIdx = findSafeCommitIndex(slice);
-      if (commitIdx > streamCommittedLen) {
-        const chunkHtml = Md.renderMarkdown(slice.slice(streamCommittedLen, commitIdx));
-        if (chunkHtml) liveCommittedEl.insertAdjacentHTML('beforeend', chunkHtml);
-        streamCommittedLen = commitIdx;
+      const node = liveTextEl.firstChild;
+      if (node && node.nodeType === 3 && slice.startsWith(streamRendered) && streamRendered) {
+        if (slice.length > streamRendered.length) node.appendData(slice.slice(streamRendered.length));
+      } else {
+        liveTextEl.textContent = slice;
       }
-      const tail = slice.slice(streamCommittedLen);
-      liveTailEl.innerHTML = injectCaretHtml(tail ? Md.renderMarkdown(tail) : '');
+      streamRendered = slice;
       liveStreamEl.hidden = false;
       if (pinnedToBottom) scrollEl.scrollTop = scrollEl.scrollHeight;
     }
@@ -1129,13 +1374,12 @@
       }
       streamTarget = '';
       streamShown = 0;
-      streamCommittedLen = 0;
+      streamRendered = '';
       streamLastRenderTs = 0;
       streamLastTs = 0;
       if (resetPeak) streamPeakChars = 0;
       liveStreamEl.hidden = true;
-      liveCommittedEl.innerHTML = '';
-      liveTailEl.innerHTML = '';
+      liveTextEl.textContent = '';
     }
 
     let liveStopAt = 0;
@@ -1165,43 +1409,42 @@
         stopLiveStream({ resetPeak: false });
         return;
       }
+      // Same reply when what is already shown is still its beginning; a re-wrapped screen with the same
+      // start keeps the position but is redrawn as a whole, anything else starts over
+      const shownPart = streamTarget.slice(0, streamShown);
       const prefixLen = Math.min(16, streamTarget.length, liveText.length);
-      const sameBlock = Boolean(
-        streamTarget
-        && prefixLen > 0
-        && liveText.slice(0, prefixLen) === streamTarget.slice(0, prefixLen)
-      );
-      if (!sameBlock) {
+      const sameStart = Boolean(streamTarget && prefixLen > 0 && liveText.slice(0, prefixLen) === streamTarget.slice(0, prefixLen));
+      if (!sameStart) {
         streamShown = 0;
-        streamCommittedLen = 0;
         streamLastRenderTs = 0;
-        liveCommittedEl.innerHTML = '';
-        liveTailEl.innerHTML = '';
-      } else if (streamShown > liveText.length) {
-        streamShown = liveText.length;
-        streamCommittedLen = 0;
-        liveCommittedEl.innerHTML = '';
+        streamRendered = '';
+        liveTextEl.textContent = '';
+      } else if (!liveText.startsWith(shownPart)) {
+        streamShown = Math.min(streamShown, liveText.length);
+        streamRendered = '';
       }
       streamTarget = liveText;
       streamPeakChars = Math.max(streamPeakChars, liveText.length);
+      if (!streamRendered) {
+        streamShown = Math.max(streamShown, Math.min(streamTarget.length, 4));
+        renderLiveStreamFrame();
+      }
 
       if (!streamRaf) {
-        if (streamShown === 0) {
-          streamShown = Math.min(streamTarget.length, 4);
-          renderLiveStreamFrame();
-        }
         const tickStream = (now) => {
           streamRaf = 0;
           if (!currentTab || currentTab !== tabView || !streamTarget) return;
-          if (streamLastRenderTs && (now - streamLastRenderTs) < 32 && streamShown < streamTarget.length) {
+          const backlog = streamTarget.length - streamShown;
+          // about 10 frames a second when only a little is left to show, smoother when far behind
+          const minGap = backlog > 200 ? 32 : 100;
+          if (streamLastRenderTs && (now - streamLastRenderTs) < minGap && backlog > 0) {
             streamRaf = requestAnimationFrame(tickStream);
             return;
           }
-          const dt = streamLastTs ? Math.min(48, Math.max(8, now - streamLastTs)) : 16;
+          const dt = streamLastTs ? Math.min(120, Math.max(8, now - streamLastTs)) : 16;
           streamLastTs = now;
-          const backlog = streamTarget.length - streamShown;
           if (backlog > 0) {
-            const step = Math.max(2, Math.ceil((backlog * dt) / 130));
+            const step = Math.max(2, Math.ceil((backlog * dt) / 260));
             streamShown = Math.min(streamTarget.length, streamShown + step);
             streamLastRenderTs = now;
             renderLiveStreamFrame();
@@ -1216,69 +1459,34 @@
       }
     }
 
-    function stopReveal({ renderFull = false } = {}) {
-      if (revealRaf) {
-        cancelAnimationFrame(revealRaf);
-        revealRaf = 0;
+    // A reply that arrives in one piece fades in from the top instead of being re-rendered frame by frame
+    let revealAnim = null;
+    function stopReveal() {
+      if (revealAnim) {
+        try { revealAnim.finish(); } catch {}
+        revealAnim = null;
       }
-      if (renderFull && revealTurnId && revealFullText) {
-        try {
-          const el = turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(revealTurnId)}"] .cc-closing`);
-          if (el) el.innerHTML = Md.renderMarkdown(revealFullText);
-        } catch {}
-      }
-      revealTurnId = '';
-      revealFullText = '';
-      revealShown = 0;
-      revealLastTs = 0;
     }
 
-    function applyCurrentRevealSlice(turn) {
-      if (!revealTurnId || !turn || turn.id !== revealTurnId || !turn.closing || turn.closing.text !== revealFullText) {
-        return;
-      }
+    function startReveal(turn) {
+      stopReveal();
+      if (!turn) return;
+      const el = turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(turn.id)}"] .cc-closing`);
+      if (!el || typeof el.animate !== 'function') return;
+      const durationMs = Math.min(450, Math.max(180, (turn.closing.text || '').length * 1.2));
       try {
-        const el = turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(revealTurnId)}"] .cc-closing`);
-        if (el) el.innerHTML = Md.renderMarkdown(revealFullText.slice(0, revealShown));
-      } catch {}
-    }
-
-    function startReveal(tabView, turn, fullText) {
-      stopReveal({ renderFull: false });
-      if (!turn || !fullText) return;
-      revealTurnId = turn.id;
-      revealFullText = fullText;
-      revealShown = Math.min(fullText.length, 8);
-      applyCurrentRevealSlice(turn);
+        revealAnim = el.animate(
+          [
+            { clipPath: 'inset(0 0 100% 0)', opacity: 0.4 },
+            { clipPath: 'inset(0 0 0 0)', opacity: 1 },
+          ],
+          { duration: durationMs, easing: 'ease-out' },
+        );
+        revealAnim.onfinish = () => { revealAnim = null; };
+      } catch {
+        revealAnim = null;
+      }
       if (pinnedToBottom) scrollEl.scrollTop = scrollEl.scrollHeight;
-
-      const tickReveal = (now) => {
-        revealRaf = 0;
-        if (!currentTab || currentTab !== tabView || !revealTurnId) return;
-        const dt = revealLastTs ? Math.min(48, Math.max(8, now - revealLastTs)) : 16;
-        revealLastTs = now;
-        const durationMs = Math.min(450, Math.max(180, revealFullText.length * 1.2));
-        const step = Math.max(4, Math.ceil((revealFullText.length * dt) / durationMs));
-        revealShown = Math.min(revealFullText.length, revealShown + step);
-        try {
-          const el = turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(revealTurnId)}"] .cc-closing`);
-          if (el) {
-            el.innerHTML = revealShown >= revealFullText.length
-              ? Md.renderMarkdown(revealFullText)
-              : Md.renderMarkdown(revealFullText.slice(0, revealShown));
-          }
-        } catch {}
-        if (pinnedToBottom) scrollEl.scrollTop = scrollEl.scrollHeight;
-        if (revealShown < revealFullText.length) {
-          revealRaf = requestAnimationFrame(tickReveal);
-        } else {
-          revealTurnId = '';
-          revealFullText = '';
-          revealShown = 0;
-          revealLastTs = 0;
-        }
-      };
-      revealRaf = requestAnimationFrame(tickReveal);
     }
 
     function syncStatusTicker(tabView, isWorking) {
@@ -1396,12 +1604,15 @@
     function currentTurnIndex(els) {
       const top = scrollEl.getBoundingClientRect().top + 72;
       let idx = 0;
-      els.forEach((el, i) => { if (el.getBoundingClientRect().top <= top) idx = i; });
+      for (let i = 0; i < els.length; i++) {
+        if (els[i].getBoundingClientRect().top > top) break;
+        idx = i;
+      }
       return idx;
     }
 
     function syncOutlineActive() {
-      if (outlineEl.hidden) return;
+      if (outlineEl.hidden || mountEl.offsetParent === null) return;
       const els = turnEls();
       const idx = currentTurnIndex(els);
       const id = els[idx] && els[idx].dataset.turnId;
@@ -1439,7 +1650,10 @@
       if (outlineRaf) return;
       outlineRaf = requestAnimationFrame(() => {
         outlineRaf = 0;
+        if (!currentTab) return;
+        currentTab.anchor = pinnedToBottom ? null : captureAnchor();
         syncOutlineActive();
+        maybeShrinkWindow();
       });
     }, { passive: true });
     document.addEventListener('keydown', (e) => {
@@ -1469,17 +1683,39 @@
       return true;
     }
 
+    function captureAnchor() {
+      const top = scrollEl.getBoundingClientRect().top;
+      for (const el of turnsEl.children) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom > top + 1) return { turnId: el.dataset.turnId || '', offset: top - r.top };
+      }
+      return null;
+    }
+
+    // Restores the reading position by the turn that was at the top, not by a raw scrollTop:
+    // rebuilt turns start at placeholder heights, so a stored scrollTop lands somewhere else
+    function restoreAnchor(anchor, fallbackTop) {
+      const el = anchor && anchor.turnId
+        ? turnsEl.querySelector(`.cc-turn[data-turn-id="${CSS.escape(anchor.turnId)}"]`)
+        : null;
+      if (!el) {
+        if (Number.isFinite(fallbackTop)) scrollEl.scrollTop = fallbackTop;
+        return;
+      }
+      scrollEl.scrollTop += (el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) + anchor.offset;
+    }
+
     function render(tabView, { full = false } = {}) {
       if (!tabView) return;
       const prevTab = currentTab;
       currentTab = tabView;
-      if (prevTab !== tabView || full) {
-        stopReveal({ renderFull: false });
+      const switched = prevTab !== tabView;
+      if (switched || full) {
+        stopReveal();
         stopLiveStream({ resetPeak: true });
         peakTurnId = '';
         tabView._revealedTextSeq = Number(tabView.liveTextEventSeq || 0);
-        turnsEl.innerHTML = '';
-        turnSigs.clear();
+        turnsEl.textContent = '';
         lazyBodies.clear();
         lastTurnsUiSig = '';
         lastPendingSig = '';
@@ -1489,40 +1725,42 @@
         openStatsTurnId = '';
         lastEmptySig = '';
         lastOutlineSig = null;
+        if (switched) {
+          pinnedToBottom = tabView.pinned !== false;
+          jumpBtn.hidden = pinnedToBottom;
+          clearFindHighlights();
+        }
       }
 
+      if (!tabView._trCache) tabView._trCache = Tr.createConversationCache();
+      const conv = Tr.conversationIncremental(tabView._trCache, tabView.events || []);
       const evVer = Number(tabView.eventsVersion || 0);
-      let conv;
-      if (full || cachedConvTab !== tabView || cachedConvVer !== evVer || !cachedConv) {
-        conv = Tr.conversation(tabView.events);
-        cachedConvTab = tabView;
-        cachedConvVer = evVer;
-        cachedConv = conv;
-      } else {
-        conv = cachedConv;
-      }
       lastConversation = conv;
       const st = tabView.state || {};
+      const offline = st.status === 'offline';
       const isAsking = st.status === 'asking';
       const lastTurn = conv.turns[conv.turns.length - 1];
       const isWorking = stableWorking(tabView, st, lastTurn);
+      const liveId = (isWorking || isAsking) && lastTurn ? lastTurn.id : '';
       const curTurnId = (lastTurn && lastTurn.id) || '';
       if (curTurnId !== peakTurnId) {
         peakTurnId = curTurnId;
         streamPeakChars = 0;
       }
+      connBanner.hidden = !offline;
 
       const limit = Math.max(24, Number(tabView.visibleTurnLimit || 24));
       const hiddenTurns = Math.max(0, conv.turns.length - limit);
+      lastHiddenTurns = hiddenTurns;
       const visibleTurns = hiddenTurns > 0 ? conv.turns.slice(hiddenTurns) : conv.turns;
       const expUsersCount = tabView.expandedUsers ? tabView.expandedUsers.size : 0;
       const expPlansCount = tabView.planExpanded ? tabView.planExpanded.size : 0;
-      const turnsUiSig = `${evVer}|${isWorking ? 1 : 0}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}`;
+      const turnsUiSig = `${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}`;
 
-      if (prevTab !== tabView || full || turnsUiSig !== lastTurnsUiSig) {
+      if (switched || full || turnsUiSig !== lastTurnsUiSig) {
         lastTurnsUiSig = turnsUiSig;
         // an empty conversation shows the start button in its hero instead of the banner
-        launchBanner.hidden = Boolean(st.claudeRunning) || conv.turns.length === 0;
+        launchBanner.hidden = Boolean(st.claudeRunning) || offline || conv.turns.length === 0;
         if (hiddenTurns > 0) {
           windowBtn.hidden = false;
           windowBtn.textContent = `显示更早的 ${hiddenTurns} 轮对话（每次展开 ${Math.min(24, hiddenTurns)} 轮）`;
@@ -1536,21 +1774,17 @@
         beginEl.hidden = Boolean(hiddenTurns > 0 || st.hasOlder || conv.turns.length === 0);
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
 
-        renderTurns(visibleTurns, isWorking);
+        renderTurns(visibleTurns, isWorking, liveId);
         renderOutline(visibleTurns);
-        if (revealRaf && lastTurn && lastTurn.id === revealTurnId) {
-          applyCurrentRevealSlice(lastTurn);
-        }
-        renderTodoDock(conv.todos);
+        renderTodoDock(conv, Boolean(isWorking || isAsking), lastTurn);
 
-        if (!findBar.hidden && findInput.value.trim()) {
-          runFind();
-        }
+        if (!findBar.hidden && findInput.value.trim()) scheduleFindRefresh();
       } else {
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
       }
 
-      renderPendingUsers(st.pendingUsers);
+      // While Claude is still answering, a message queued for the next turn belongs below that answer
+      renderPendingUsers(st.pendingUsers, tabView.outbox, Boolean(isWorking && lastTurn && !lastTurn.stats));
       if (conv.turns.length === 0) renderOutline([]);
       renderEmptyHero(tabView, conv.turns.length === 0 && !(st.pendingUsers && st.pendingUsers.length) && !isWorking && !isAsking);
 
@@ -1558,12 +1792,10 @@
       const prevTextSeq = Number(tabView._revealedTextSeq || 0);
       if (curTextSeq > prevTextSeq) {
         tabView._revealedTextSeq = curTextSeq;
-        if (!full && prevTab === tabView && lastTurn && lastTurn.closing && lastTurn.closing.text) {
+        if (!full && !switched && lastTurn && lastTurn.closing && lastTurn.closing.text) {
           const fullText = lastTurn.closing.text;
           const alreadyStreamed = streamPeakChars >= Math.min(40, fullText.length * 0.3);
-          if (!alreadyStreamed) {
-            startReveal(tabView, lastTurn, fullText);
-          }
+          if (!alreadyStreamed) startReveal(lastTurn);
         }
       }
 
@@ -1597,40 +1829,70 @@
 
       if (pinnedToBottom) {
         scrollEl.scrollTop = scrollEl.scrollHeight;
-      } else if (prevTab !== tabView) {
-        scrollEl.scrollTop = tabView.scrollTop || scrollEl.scrollHeight;
+      } else if (switched || full) {
+        restoreAnchor(tabView.anchor, tabView.scrollTop);
       }
 
       return conv;
     }
 
+    // Older history was put in front of the events: keep the turn the user is reading where it is
     function prependEventsPreserveScroll(tabView) {
       if (currentTab !== tabView) return;
-      const prevH = scrollEl.scrollHeight;
-      const prevTop = scrollEl.scrollTop;
+      if (!pinnedToBottom) tabView.anchor = captureAnchor();
       render(tabView, { full: true });
-      const delta = scrollEl.scrollHeight - prevH;
-      if (delta > 0) {
-        pinnedToBottom = false;
-        scrollEl.scrollTop = prevTop + delta;
+    }
+
+    // The ticker and stream animations stop while the conversation is not on screen
+    function pause() {
+      stopLiveStream({ resetPeak: false });
+      stopReveal();
+      if (statusTickTimer) {
+        clearInterval(statusTickTimer);
+        statusTickTimer = 0;
+      }
+      if (findRefreshTimer) {
+        clearTimeout(findRefreshTimer);
+        findRefreshTimer = 0;
       }
     }
+
+    // Only a click on a <summary> is remembered as the user's choice; toggles from rendering
+    // (a fold that starts open while the turn runs) or from find must not stick
+    mountEl.addEventListener('click', (e) => {
+      const sum = e.target.closest && e.target.closest('summary');
+      if (sum && sum.parentElement && sum.parentElement.tagName === 'DETAILS') {
+        sum.parentElement._userToggleAt = Date.now();
+      }
+    }, true);
 
     // Delegated <details> lazy hydration + open/closed preservation
     mountEl.addEventListener('toggle', (e) => {
       const det = e.target;
       if (!det || det.tagName !== 'DETAILS' || !det.dataset.key) return;
       if (det.open && det.dataset.lazy === '1') {
-        const fn = lazyBodies.get(det.dataset.key);
+        const fill = lazyBodies.get(det.dataset.key);
         const bodyEl = det.querySelector(':scope > .cc-process-body, :scope > .cc-tool-body, :scope > .cc-thinking-body');
-        if (fn && bodyEl) {
-          bodyEl.innerHTML = fn();
+        if (fill && bodyEl) {
+          fill(bodyEl);
           delete det.dataset.lazy;
           lazyBodies.delete(det.dataset.key);
         }
       }
-      setDetailsOpen(det.dataset.key, det.open);
+      if (det._userToggleAt && Date.now() - det._userToggleAt < 1500) {
+        det._userToggleAt = 0;
+        setDetailsOpen(det.dataset.key, det.open);
+      }
     }, true);
+
+    // A card that changed while its text field had focus is redrawn once the field is left
+    liveAskEl.addEventListener('focusout', () => {
+      setTimeout(() => {
+        if (!currentTab || liveAskEl.contains(document.activeElement)) return;
+        const st = currentTab.state || {};
+        renderLiveAsk(st.ask, st.status === 'asking');
+      }, 0);
+    });
 
     liveAskEl.addEventListener('input', (e) => {
       if (currentTab && currentTab.askDraft && e.target.classList.contains('cc-live-ask-input')) {
@@ -1716,13 +1978,13 @@
       const todoToggle = e.target.closest('[data-todo-dock-toggle]');
       if (todoToggle) {
         currentTab.todoDockOpen = !currentTab.todoDockOpen;
-        renderTodoDock(lastConversation && lastConversation.todos);
+        renderTodoDock(...lastTodoArgs);
         return;
       }
 
       const copyTurnBtn = e.target.closest('[data-copy-turn]');
       if (copyTurnBtn) {
-        stopReveal({ renderFull: true });
+        stopReveal();
         const tid = copyTurnBtn.dataset.copyTurn;
         const conv = lastConversation || Tr.conversation(currentTab.events);
         const turn = conv.turns.find((t) => t.id === tid);
@@ -1749,12 +2011,15 @@
         for (const t of conv.turns) {
           for (const s of t.segments) {
             if (s.kind === 'plan' && s.tool.id === tid) {
-              planMd = (s.tool.input && (s.tool.input.plan || s.tool.input.content)) || '';
+              const inp = s.tool.input || {};
+              planMd = inp.plan || inp.content || (s.tool.approval && s.tool.approval.plan) || '';
             }
           }
         }
         planModalBody.innerHTML = `<div class="cc-md">${Md.renderMarkdown(planMd)}</div>`;
-        planModal.hidden = false;
+        if (!planModal.open) {
+          try { planModal.showModal(); } catch { planModal.setAttribute('open', ''); }
+        }
         return;
       }
 
@@ -1762,7 +2027,7 @@
       if (statsToggle) {
         const tid = statsToggle.dataset.statsToggle;
         openStatsTurnId = openStatsTurnId === tid ? '' : tid;
-        turnSigs.delete(tid);
+        lastTurnsUiSig = '';
         render(currentTab);
         return;
       }
@@ -1781,9 +2046,11 @@
       prependEventsPreserveScroll,
       scrollToBottom,
       toggleFind,
+      pause,
       destroy: () => {
         stopLiveStream({ resetPeak: true });
-        stopReveal({ renderFull: false });
+        stopReveal();
+        closePlanModal();
         lazyBodies.clear();
         if (statusTickTimer) {
           clearInterval(statusTickTimer);

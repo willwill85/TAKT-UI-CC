@@ -196,7 +196,8 @@
     attachStrip.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-att-rm]');
       if (!btn || !currentTab) return;
-      currentTab.attachments.splice(Number(btn.dataset.attRm), 1);
+      const [gone] = currentTab.attachments.splice(Number(btn.dataset.attRm), 1);
+      if (gone && gone.thumbUrl) URL.revokeObjectURL(gone.thumbUrl);
       renderAttachments();
     });
 
@@ -275,6 +276,11 @@
         actions.onRefresh();
         return;
       }
+      // Enter while an image uploads would send without it and drop the upload
+      if (currentTab.attachments.some((a) => a.uploading)) {
+        if (actions.onToast) actions.onToast('图片上传中，传完再发送');
+        return;
+      }
       const readyAtts = currentTab.attachments.filter((a) => !a.uploading && !a.error && a.remotePath);
       if (!text && !readyAtts.length) return;
       const st0 = currentTab.state || {};
@@ -282,6 +288,9 @@
         // without Claude the text would be run by the shell
         if (!confirm('这个标签页的终端里没有运行 Claude，消息会直接输入到 shell。\n\n仍然发送吗？（建议先点「启动 Claude」）')) return;
       }
+
+      // the text and attachments are only cleared once the message was sent or queued
+      if (actions.onSend({ text, attachments: readyAtts }) === false) return;
 
       if (text) {
         currentTab.promptHistory.push(text);
@@ -297,12 +306,14 @@
       setTimeout(() => { if (currentTab === heldTab) updateSuggestion(); }, 8050);
       textarea.value = '';
       currentTab.draft = '';
+      for (const a of currentTab.attachments) {
+        if (a.thumbUrl) URL.revokeObjectURL(a.thumbUrl);
+      }
       currentTab.attachments = [];
       slashMenu.hidden = true;
       renderAttachments();
       autoGrow();
       updateSendState();
-      actions.onSend({ text, attachments: readyAtts });
       if (openTerminalAfter) {
         actions.onSwitchTerminal();
       }
@@ -312,7 +323,10 @@
     stopBtn.addEventListener('click', () => actions.onInterrupt());
     permBtn.addEventListener('click', () => actions.onCyclePermissionMode());
 
+    let lastInputAt = 0;
+    let escArmedAt = 0;
     textarea.addEventListener('input', () => {
+      lastInputAt = Date.now();
       if (currentTab) currentTab.draft = textarea.value;
       autoGrow();
       updateSendState();
@@ -348,8 +362,11 @@
         }
       }
 
-      // Single-key 1-9 answer when a non-multi tmux ask prompt is waiting and input is empty
-      if (st.status === 'asking' && st.ask && !textarea.value && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // Single-key 1-9 answer when a non-multi tmux ask prompt is waiting and input is empty. The card must have
+      // been on screen for a moment and nothing typed since, so the first digit of a new message is not an answer.
+      const askShownAt = actions.getAskShownAt ? actions.getAskShownAt() : 0;
+      const askSettled = askShownAt > 0 && Date.now() - askShownAt > 800 && lastInputAt < askShownAt;
+      if (st.status === 'asking' && st.ask && askSettled && !textarea.value && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const idx = Number(e.key) - 1;
         if (idx < (st.ask.options || []).length && !st.ask.multiSelect && idx !== st.ask.freeTextIndex) {
           e.preventDefault();
@@ -369,9 +386,16 @@
           slashMenu.hidden = true;
           return;
         }
+        // a single Esc (leaving the box) must not stop Claude: a second one within a second does
         if (st.status === 'working' || st.status === 'asking') {
           e.preventDefault();
-          actions.onInterrupt();
+          if (Date.now() - escArmedAt < 1000) {
+            escArmedAt = 0;
+            actions.onInterrupt();
+          } else {
+            escArmedAt = Date.now();
+            if (actions.onToast) actions.onToast(st.status === 'asking' ? '再按一次 Esc 取消这个确认' : '再按一次 Esc 中断 Claude');
+          }
           return;
         }
       }

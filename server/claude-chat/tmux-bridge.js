@@ -450,9 +450,16 @@ function moveKeys(delta) {
   return (delta > 0 ? '\x1b[B' : '\x1b[A').repeat(Math.abs(delta));
 }
 
+// Identity of a prompt as the conversation view showed it: an answer is only sent to the same prompt
+function askSignature(ask) {
+  if (!ask || typeof ask !== 'object') return '';
+  return JSON.stringify([String(ask.title || ''), Array.isArray(ask.options) ? ask.options.map(String) : []]);
+}
+
 function buildAskKeys(ask, action = {}) {
+  // no prompt on screen: Esc would interrupt Claude and Enter would submit whatever is typed
+  if (!ask) return '';
   if (!action || action.kind === 'cancel') return '\x1b';
-  if (!ask) return '\r';
   if (action.kind === 'pick') {
     const i = Number(action.index || 0);
     if (ask.numbered !== false) return String(i + 1);
@@ -650,6 +657,7 @@ module.exports = {
   extractLiveStreamText,
   normalizeForStreamCompare,
   buildAskKeys,
+  askSignature,
   sendTmuxInput,
   launchClaudeInTmux,
   buildClaudeLaunchCmd,
