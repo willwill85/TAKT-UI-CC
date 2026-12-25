@@ -119,13 +119,16 @@ function readHookErrors(obj) {
   return texts;
 }
 
+// colours and links that commands such as /context print for the terminal
+const ANSI_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[ -/]*[@-~]/g;
+
 function extractLocalCommandOutputs(raw) {
   const notices = [];
   const s = String(raw || '');
-  const re = /<(local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/g;
+  const re = /<(local-command-stdout|local-command-stderr)>([\s\S]*?)(?:<\/\1>|$)/g; // a long output is cut before its end tag
   let m;
   while ((m = re.exec(s)) !== null) {
-    const text = m[2].trim();
+    const text = m[2].replace(ANSI_RE, '').replace(/^\s*\n|\s+$/g, '').replace(/^ (?=\S)/, '');
     if (text) notices.push({ text, isError: m[1] === 'local-command-stderr' });
   }
   return notices;
@@ -417,7 +420,12 @@ function parseJsonlRecordsToEvents(records, {
         push('native.notice', { kind: 'error', text: `API 错误${err ? `：${String(err).slice(0, 300)}` : ''}${retry}` }, ts);
       } else if (sub === 'informational' && obj.content && !obj.isMeta) {
         const text = String(obj.content).trim();
-        if (text && !/^Code Mode is on,/i.test(text)) {
+        const unknown = /^Unknown (?:slash )?command:\s*(\/\S+)/i.exec(text);
+        if (unknown) {
+          // the only trace of what was typed: shown as the command with its error
+          emitUser(unknown[1], obj.uuid, ts, [], { command: true });
+          push('native.notice', { kind: 'command-error', text: '没有这个命令' }, ts);
+        } else if (text && !/^Code Mode is on,/i.test(text)) {
           push('native.notice', { kind: 'info', text }, ts);
         }
       }

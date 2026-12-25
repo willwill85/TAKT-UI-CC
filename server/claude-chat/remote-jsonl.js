@@ -187,11 +187,13 @@ def slim_usage(u):
 SYSTEM_KEYS = ("type", "subtype", "uuid", "timestamp", "isMeta", "durationMs", "compactMetadata", "hookErrors",
                "preventedContinuation", "stopReason", "error", "retryInMs", "retryAttempt", "maxRetries", "level")
 
+ANSI_SGR_RE = re.compile(chr(27) + r"\[[0-9;:]*m")
+
 def slim_system(obj):
     rec = dict((k, obj[k]) for k in SYSTEM_KEYS if k in obj)
     for k in ("content", "prompt"):
         if isinstance(obj.get(k), str):
-            rec[k] = clip_str(obj[k], 8000)
+            rec[k] = clip_str(ANSI_SGR_RE.sub("", obj[k]), 8000)
     if isinstance(rec.get("hookErrors"), list):
         rec["hookErrors"] = [clip_str(e, 2000) if isinstance(e, str) else e for e in rec["hookErrors"][:10]]
     return link_fields(obj, rec)

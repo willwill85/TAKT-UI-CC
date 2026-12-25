@@ -144,3 +144,32 @@ test('chat hub: a send that throws is marked failed, not left on "sending"', asy
     hub.closeTab('t1');
   }
 });
+
+test('local commands: colours are removed, long output survives, an unknown command is shown with its error', () => {
+  const { parseJsonlRecordsToEvents } = require('../server/claude-chat/terminal-transcript');
+  const sys = (uuid, subtype, content) => ({ type: 'system', subtype, content, uuid, timestamp: '2026-01-01T00:00:00.000Z' });
+  const ev = JSON.stringify(parseJsonlRecordsToEvents([
+    sys('a', 'informational', 'Unknown command: /nosuch'),
+    sys('b', 'local_command', '<command-name>/context</command-name>'),
+    sys('c', 'local_command', '<local-command-stdout> \x1b[1mContext usage\x1b[22m\n\x1b[38;5;244mrow two (cut'),
+  ], {}));
+  assert.match(ev, /\/nosuch/);
+  assert.match(ev, /没有这个命令/);
+  assert.match(ev, /"Context usage\\nrow two \(cut"/);
+  assert.doesNotMatch(ev, /\[1m|\[38/);
+});
+
+test('chat hub: Claude ending is announced even when nothing else on the screen changed', async () => {
+  let running = true;
+  const { hub, sent } = openHub(async () => ({ exitCode: 0, stdout: JSON.stringify({ ok: true, claudeRunning: running, tmuxAlive: true, paneText: '$ ', records: [], reset: true, chunkStart: 0, chunkEnd: 0 }) + '\n', stderr: '' }));
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    running = false;
+    sent.length = 0;
+    hub.refreshTab('t1');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.ok(sent.some((m) => m.state && m.state.claudeRunning === false));
+  } finally {
+    hub.closeTab('t1');
+  }
+});

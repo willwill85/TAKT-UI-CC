@@ -1,6 +1,6 @@
 /* A slash command's own screen (/status, /config, /model …) inside the conversation, see panel.js */
 .cc-tui {
-  max-width: 760px;
+  max-width: 744px;
   margin: 0 auto 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 14px;

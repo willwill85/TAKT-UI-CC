@@ -1373,11 +1373,14 @@
       }
       if (b.command) {
         const c = b.command;
-        const out = c.output.split('\n').map((l) => l.trim()).filter(Boolean)[0] || '';
+        const lines = c.output.split('\n').filter((l) => l.trim());
+        const out = (lines[0] || '').trim();
+        const long = lines.length > 1;
         parts.push({
           key: 'cmd',
-          sig: `${c.text}:${c.output.length}:${c.isError ? 1 : 0}`,
-          html: () => `<div class="cc-b-cmd${c.isError ? ' is-error' : ''}" title="${Md.escapeHtml(c.output.slice(0, 2000))}"><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code>${out ? `<span class="cc-b-cmd-arrow" aria-hidden="true">→</span><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span>` : ''}</div>`,
+          sig: `${c.text}:${c.output.length}:${c.isError ? 1 : 0}:${long && isLast ? 1 : 0}`,
+          // several lines (/context, /cost …): open while it is the newest thing in the conversation
+          html: () => (long ? `<details class="cc-b-cmdout${c.isError ? ' is-error' : ''}"${isLast ? ' open' : ''}><summary><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span></summary><pre>${Md.escapeHtml(c.output)}</pre></details>` : `<div class="cc-b-cmd${c.isError ? ' is-error' : ''}" title="${Md.escapeHtml(c.output.slice(0, 2000))}"><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code>${out ? `<span class="cc-b-cmd-arrow" aria-hidden="true">→</span><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span>` : ''}</div>`),
         });
       } else if (turn.user) {
         parts.push(userPart(turn.user));

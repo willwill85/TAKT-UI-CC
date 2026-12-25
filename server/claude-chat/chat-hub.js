@@ -277,6 +277,8 @@ function createChatHub({
     if (r.proc !== undefined) s.proc = r.proc || null;
     s.lastError = '';
     s.loadedAt = Date.now();
+    const liveOf = () => [s.claudeRunning, s.tmuxAlive, s.launchModel, s.launchEffort].join('|');
+    const liveBefore = liveOf();
     s.claudeRunning = Boolean(r.claudeRunning);
     s.tmuxAlive = Boolean(r.tmuxAlive);
     s.launchModel = r.launchModel || '';
@@ -415,7 +417,7 @@ function createChatHub({
         jsonlPath: s.jsonlPath,
         suggestion: s.suggestion || '',
       });
-      if (pendingChanged || stateSigBefore !== stateSigAfter || panelBefore !== JSON.stringify(s.panel || null)) {
+      if (pendingChanged || liveBefore !== liveOf() || stateSigBefore !== stateSigAfter || panelBefore !== JSON.stringify(s.panel || null)) {
         broadcast(s, { type: 'state', state: buildPublicState(s) });
       }
     }

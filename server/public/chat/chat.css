@@ -2165,6 +2165,14 @@ li > .cc-p:last-child { margin-bottom: 0; }
 .cc-b-cmd-arrow { flex-shrink: 0; color: var(--text-faint); }
 .cc-b-cmd-out { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-b-cmd.is-error .cc-b-cmd-out { color: var(--st-error); }
+.cc-b-cmdout > summary { display: flex; align-items: center; gap: 10px; min-width: 0; cursor: pointer; list-style: none; font-size: 13px; color: var(--text-muted); }
+.cc-b-cmdout > summary::-webkit-details-marker { display: none; }
+.cc-b-cmdout[open] > summary .cc-b-cmd-out { visibility: hidden; }
+.cc-b-cmdout.is-error .cc-b-cmd-out { color: var(--st-error); }
+.cc-b-cmdout > pre {
+  margin: 8px 0 0; padding: 12px 14px; max-height: 420px; overflow: auto; border: 1px solid var(--border-subtle);
+  border-radius: 12px; background: var(--bg-code); color: var(--text-secondary); font: 12.5px/1.55 var(--font-mono); white-space: pre;
+}
 /* errors and interrupts: one line */
 .cc-b-mark {
   display: flex;
