@@ -13,102 +13,174 @@
       color-scheme: dark;
       interpolate-size: allow-keywords;
 
-      /* Theme tokens (default = 石墨 Graphite). Other themes override via html[data-theme]. */
-      --ov: 255, 255, 255;               /* overlay base: white on dark, ink on light */
-      --bg-app: #0d0d0d;            /* = the macOS app's native terminal background */
-      --bg-sidebar: #080809;
-      --bg-surface: #1a1a1d;
-      --bg-elevated: #232327;
-      --bg-input: #121214;
-      --bg-media: #090a0d;
-      --bg-media-alt: #0e1015;
-      --term-bg: #0d0d0d;
-      --bg-hover: rgba(var(--ov), 0.055);
-      --bg-active: rgba(var(--ov), 0.09);
-      --bg-active-strong: rgba(var(--ov), 0.14);
+      /* ==== Design tokens: "调度台 / Andon" (default dark = 石墨). Chrome (sidebar, tab bar, status bar) is the
+         darkest tone and the canvas sits one step lighter. Exactly one loud colour: amber = "waiting for you". ==== */
+      --ov: 214, 222, 235;               /* overlay base: cool white on dark, ink on light */
+      --bg-sidebar: #0d1014;             /* chrome */
+      --bg-app: #121519;                 /* canvas */
+      --term-bg: #101317;                /* the terminal reads as a well in the canvas */
+      --bg-surface: #181c23;             /* cards, composer, menus */
+      --bg-elevated: #1f242d;            /* active segment, dialogs' inner fills */
+      --bg-input: #0e1115;
+      --bg-code: #0e1115;
+      --bg-bubble: #232a37;              /* the user's own messages */
+      --bg-media: #0b0e12;
+      --bg-media-alt: #11151b;
+      --bg-hover: rgba(var(--ov), 0.05);
+      --bg-active: rgba(var(--ov), 0.085);
+      --bg-active-strong: rgba(var(--ov), 0.13);
 
-      --border-hairline: rgba(var(--ov), 0.08);
-      --border-strong: rgba(var(--ov), 0.16);
-      --border-accent: rgba(var(--ov), 0.32);
+      --border-hairline: rgba(var(--ov), 0.075);
+      --border-strong: rgba(var(--ov), 0.14);
+      --border-crisp: rgba(var(--ov), 0.3);  /* hover highlight on outlined buttons */
+      --border-accent: color-mix(in srgb, var(--accent) 55%, transparent);
+      --border-subtle: var(--border-hairline);
 
-      --text-primary: #f4f4f5;
-      --text-secondary: #a1a1aa;
-      --text-muted: #8b8b94;
-      --text-soft: #d4d4d8;
-      --text-dim: #71717a;
-      --text-faint: #52525b;
+      --text-primary: #e6e9ef;
+      --text-prose: #d3d8e1;             /* assistant prose: a touch softer for long reading */
+      --text-soft: #c3c9d3;              /* code and tool output */
+      --text-secondary: #98a1b0;
+      --text-muted: #788191;
+      --text-dim: var(--text-muted);
+      --text-faint: #4b5261;             /* decoration only */
 
-      --accent: #ececef;
-      --accent-hover: #ffffff;
-      --accent-bright: #f4f4f5;
-      --accent-soft: rgba(var(--ov), 0.08);
-      --accent-ink: #0d0d0d;             /* text on accent-filled buttons */
+      --accent: #7c9cff;                 /* actions, focus, selection, "working" */
+      --accent-hover: #98b1ff;
+      --accent-bright: #8faaff;
+      --accent-soft: rgba(124, 156, 255, 0.14);
+      --accent-ink: #0b1020;             /* text on accent fills */
+      --accent-glow: color-mix(in srgb, var(--accent) 42%, transparent);
+      --accent-top: color-mix(in srgb, var(--accent) 82%, #fff);   /* top of the primary button gradient */
+      --link: #79b8ff;
 
-      --status-online: #34d399;
-      --warning: #f59e0b;
+      /* Signal lamps: one vocabulary for tabs, sidebar rows, the 需要你 group, chips and the status bar */
+      --st-working: #7c9cff;
+      --st-wait: #f2b33d;
+      --st-wait-ink: #f5bf55;
+      --st-wait-on: #1a1205;             /* text on a filled amber badge */
+      --st-wait-bg: rgba(242, 179, 61, 0.12);
+      --st-wait-tint: rgba(242, 179, 61, 0.06);
+      --st-wait-line: rgba(242, 179, 61, 0.42);
+      --st-wait-glow: rgba(242, 179, 61, 0.55);
+      --st-done: #4cc38a;
+      --st-done-bg: rgba(76, 195, 138, 0.12);
+      --st-error: #f07171;
+      --st-error-bg: rgba(240, 113, 113, 0.12);
+      --st-idle: #5a6272;
+      --st-offline: #6b7383;
+
+      /* Old names, kept so every existing rule still resolves */
+      --status-online: var(--st-done);
+      --status-err: var(--st-error);
+      --danger: var(--st-error);
+      --danger-bg: var(--st-error-bg);
+      --warning: var(--text-primary);    /* quota meters only: brighter as they fill, red when critical */
       --warning-bg: rgba(var(--ov), 0.06);
-      --danger: #f87171;
-      --danger-bg: rgba(248, 113, 113, 0.12);
 
       --radius-xs: 4px;
       --radius-sm: 6px;
       --radius-md: 8px;
-      --radius-lg: 10px;
+      --radius-lg: 12px;
 
-      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45);
-      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.65);
+      --shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-2: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(var(--ov), 0.06);
+      --shadow-3: 0 20px 56px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(var(--ov), 0.08);
+      --shadow-sm: var(--shadow-1);
+      --shadow-md: var(--shadow-2);
+      --inner-hi: inset 0 1px 0 rgba(255, 255, 255, 0.05);   /* 1px top highlight on raised controls */
+      --backdrop: rgba(5, 7, 10, 0.6);
 
-      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
-      --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", "PingFang SC", "Noto Sans SC", monospace;
 
-      /* Type scale: every font-size is one of these steps (10 badges · 11 meta · 12.5 UI · 14 body · 16 · 20).
+      /* Type scale: every font-size is one of these steps (10.5 badges · 11.5 meta · 13 UI · 14.5 body · 16 · 20).
          They scale with --fs; the chat area multiplies by --fs-chat and re-declares them for its own --fs. */
       --fs-ui: 1;
       --fs-chat: 1;
       --fs: var(--fs-ui);
-      --t-micro: calc(10px * var(--fs, 1)); --t-meta: calc(11px * var(--fs, 1)); --t-ui: calc(12.5px * var(--fs, 1));
-      --t-body: calc(14px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1));
+      --t-micro: calc(10.5px * var(--fs, 1)); --t-meta: calc(11.5px * var(--fs, 1)); --t-ui: calc(13px * var(--fs, 1));
+      --t-body: calc(14.5px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1));
+
+      /* Motion: short, ease-out, transform / opacity / box-shadow only */
+      --dur: 120ms;
+      --dur-in: 160ms;
+      --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
       --left-width: 276px;
       --right-width: 368px;
       --right-top-ratio: 48%;
+      --chat-width: 780px;
 
       --scrollbar-thumb: rgba(var(--ov), 0.16);
+      --scrollbar-thumb-hover: rgba(var(--ov), 0.28);
       --scrollbar-track: transparent;
       accent-color: var(--accent);
     }
 
     /* ---- Themes ---- */
     html[data-theme="midnight"] {
+      --ov: 220, 228, 255;
       --bg-app: #0d1324; --bg-sidebar: #080c19; --bg-surface: #151d35; --bg-elevated: #1d2744; --bg-input: #0c1224;
-      --bg-media: #080c19; --bg-media-alt: #0c1224; --term-bg: #0d1324;
-      --text-primary: #e8edfb; --text-secondary: #9aa6c6; --text-muted: #7b86a5; --text-soft: #c6cfe8; --text-dim: #6d7a9c; --text-faint: #46506d;
-      --accent: #8ab4ff; --accent-hover: #b0cdff; --accent-bright: #a6c4ff; --accent-ink: #0b1020;
-      --shadow-md: 0 8px 24px rgba(2, 5, 16, 0.7);
+      --bg-code: #0a1020; --bg-bubble: #1f2a4a;
+      --bg-media: #080c19; --bg-media-alt: #0c1224; --term-bg: #0b1121;
+      --text-primary: #e8edfb; --text-prose: #d6ddf2; --text-secondary: #9aa6c6; --text-muted: #7b86a5; --text-soft: #c6cfe8; --text-faint: #46506d;
+      --accent: #8ab4ff; --accent-hover: #b0cdff; --accent-bright: #a6c4ff; --accent-soft: rgba(138, 180, 255, 0.15); --accent-ink: #0b1020;
+      --st-working: #8ab4ff;
+      --shadow-2: 0 10px 28px rgba(2, 5, 16, 0.6), 0 0 0 1px rgba(var(--ov), 0.06);
+      --shadow-3: 0 20px 56px rgba(2, 5, 16, 0.7), 0 0 0 1px rgba(var(--ov), 0.08);
+    }
+    /* Light themes share the status lamps (darker amber, ink text on it) */
+    html[data-theme="light"], html[data-theme="paper"] {
+      color-scheme: light;
+      --st-working: #3b5bdb;
+      --st-wait: #e39b14;
+      --st-wait-ink: #8f5b00;
+      --st-wait-on: #1a1205;
+      --st-wait-bg: rgba(227, 155, 20, 0.14);
+      --st-wait-tint: rgba(227, 155, 20, 0.07);
+      --st-wait-line: rgba(200, 130, 10, 0.5);
+      --st-wait-glow: rgba(227, 155, 20, 0.5);
+      --st-done: #18935a;
+      --st-done-bg: rgba(24, 147, 90, 0.1);
+      --st-error: #d23f3f;
+      --st-error-bg: rgba(210, 63, 63, 0.1);
+      --st-idle: #a3aab6;
+      --st-offline: #8d95a2;
+      --border-crisp: rgba(var(--ov), 0.34);
+      --inner-hi: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+      --accent-top: color-mix(in srgb, var(--accent) 86%, #fff);
+      --backdrop: rgba(16, 24, 40, 0.32);
+      --scrollbar-thumb: rgba(var(--ov), 0.2);
+      --scrollbar-thumb-hover: rgba(var(--ov), 0.34);
     }
     html[data-theme="light"] {
-      color-scheme: light;
-      --ov: 24, 24, 27;
-      --bg-app: #ffffff; --bg-sidebar: #f3f3f5; --bg-surface: #ffffff; --bg-elevated: #f0f0f2; --bg-input: #ffffff;
-      --bg-media: #f1f1f3; --bg-media-alt: #e8e8eb; --term-bg: #ffffff;
-      --bg-hover: rgba(var(--ov), 0.05); --bg-active: rgba(var(--ov), 0.08); --bg-active-strong: rgba(var(--ov), 0.13);
-      --border-hairline: rgba(var(--ov), 0.1); --border-strong: rgba(var(--ov), 0.2); --border-accent: rgba(var(--ov), 0.38);
-      --text-primary: #18181b; --text-secondary: #52525b; --text-muted: #6b6b74; --text-soft: #3f3f46; --text-dim: #71717a; --text-faint: #b4b4bb;
-      --accent: #18181b; --accent-hover: #000000; --accent-bright: #27272a; --accent-ink: #ffffff;
-      --status-online: #059669; --warning: #b45309; --danger: #dc2626; --danger-bg: rgba(220, 38, 38, 0.1);
-      --shadow-sm: 0 1px 3px rgba(24, 24, 27, 0.12); --shadow-md: 0 10px 28px rgba(24, 24, 27, 0.18);
+      --ov: 22, 30, 44;
+      --bg-sidebar: #edf0f4; --bg-app: #fafbfc; --term-bg: #ffffff; --bg-surface: #ffffff; --bg-elevated: #f0f2f5; --bg-input: #ffffff;
+      --bg-code: #f4f6f8; --bg-bubble: #e8edf7; --bg-media: #f1f3f6; --bg-media-alt: #e6e9ee;
+      --bg-hover: rgba(var(--ov), 0.045); --bg-active: rgba(var(--ov), 0.075); --bg-active-strong: rgba(var(--ov), 0.11);
+      --border-hairline: rgba(var(--ov), 0.09); --border-strong: rgba(var(--ov), 0.16);
+      --text-primary: #151a22; --text-prose: #222935; --text-soft: #2c3440; --text-secondary: #4a5361; --text-muted: #646d7c; --text-faint: #a3aab6;
+      --accent: #3b5bdb; --accent-hover: #2f4bc0; --accent-bright: #3552cc; --accent-soft: rgba(59, 91, 219, 0.11); --accent-ink: #ffffff;
+      --link: #2457d6;
+      --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
+      --shadow-2: 0 10px 28px rgba(16, 24, 40, 0.1), 0 0 0 1px rgba(var(--ov), 0.07);
+      --shadow-3: 0 20px 56px rgba(16, 24, 40, 0.16), 0 0 0 1px rgba(var(--ov), 0.08);
     }
     html[data-theme="paper"] {
-      color-scheme: light;
       --ov: 60, 46, 28;
       --bg-app: #faf6ee; --bg-sidebar: #f2ecdf; --bg-surface: #fffdf8; --bg-elevated: #efe7d6; --bg-input: #fffdf8;
-      --bg-media: #f0e9d9; --bg-media-alt: #e8dfcb; --term-bg: #fbf7ef;
+      --bg-code: #f3ecdf; --bg-bubble: #ece4d3; --bg-media: #f0e9d9; --bg-media-alt: #e8dfcb; --term-bg: #fbf7ef;
       --bg-hover: rgba(var(--ov), 0.06); --bg-active: rgba(var(--ov), 0.1); --bg-active-strong: rgba(var(--ov), 0.15);
-      --border-hairline: rgba(var(--ov), 0.12); --border-strong: rgba(var(--ov), 0.22); --border-accent: rgba(var(--ov), 0.4);
-      --text-primary: #2b2418; --text-secondary: #5f553f; --text-muted: #7a6f55; --text-soft: #43392a; --text-dim: #7a6f55; --text-faint: #c2b697;
-      --accent: #b45f2a; --accent-hover: #9a4d1f; --accent-bright: #c26a32; --accent-ink: #fffaf2;
-      --status-online: #4d7c0f; --warning: #b45309; --danger: #b91c1c; --danger-bg: rgba(185, 28, 28, 0.1);
-      --shadow-sm: 0 1px 3px rgba(60, 46, 28, 0.14); --shadow-md: 0 10px 28px rgba(60, 46, 28, 0.2);
+      --border-hairline: rgba(var(--ov), 0.12); --border-strong: rgba(var(--ov), 0.22);
+      --text-primary: #2b2418; --text-prose: #362e20; --text-secondary: #5f553f; --text-muted: #7a6f55; --text-soft: #43392a; --text-faint: #c2b697;
+      /* paper gives up its terracotta accent: too close to the amber that means "waiting for you" */
+      --accent: #2f5bb7; --accent-hover: #244a99; --accent-bright: #2a52a6; --accent-soft: rgba(47, 91, 183, 0.11); --accent-ink: #fffaf2;
+      --st-working: #2f5bb7;
+      --link: #2457d6;
+      --shadow-1: 0 1px 2px rgba(60, 46, 28, 0.08);
+      --shadow-2: 0 10px 28px rgba(60, 46, 28, 0.14), 0 0 0 1px rgba(var(--ov), 0.08);
+      --shadow-3: 0 20px 56px rgba(60, 46, 28, 0.2), 0 0 0 1px rgba(var(--ov), 0.1);
     }
     /* Density "紧凑": tighter rows in the sidebar and file tree, less air in the conversation */
     html[data-density="compact"] .session-item,
@@ -127,12 +199,14 @@
       animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;
       transition-duration: 0.001ms !important; scroll-behavior: auto !important;
     }
+    /* Theme switch flips every token in one frame: no 120 ms cross-fade of each hover transition */
+    html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
     /* Window in the background: freeze spinners and pulses so the compositor can idle */
     html.is-inactive *, html.is-inactive *::before, html.is-inactive *::after { animation-play-state: paused !important; }
     /* Chat area has its own text scale on top of the UI scale */
     .reading, .composer, .cc-chat { --fs: calc(var(--fs-ui) * var(--fs-chat));
-      --t-micro: calc(10px * var(--fs, 1)); --t-meta: calc(11px * var(--fs, 1)); --t-ui: calc(12.5px * var(--fs, 1));
-      --t-body: calc(14px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1)); }
+      --t-micro: calc(10.5px * var(--fs, 1)); --t-meta: calc(11.5px * var(--fs, 1)); --t-ui: calc(13px * var(--fs, 1));
+      --t-body: calc(14.5px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1)); }
 
 
     * {
@@ -161,6 +235,7 @@
       scrollbar-width: thin;
       scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     }
+    .scroller:hover { scrollbar-color: var(--scrollbar-thumb-hover) var(--scrollbar-track); }
 
     @supports not (scrollbar-color: auto) {
       .scroller::-webkit-scrollbar {
@@ -224,7 +299,7 @@
        ============================================================================ */
     .workbench-shell {
       display: grid;
-      grid-template-rows: 1fr 29px;
+      grid-template-rows: minmax(0, 1fr) 26px;
       width: 100vw;
       height: 100vh;
       background: var(--bg-app);
@@ -320,7 +395,7 @@
     /* Headers & Buttons */
     .panel-header {
       height: 40px;
-      padding: 0 10px;
+      padding: 0 8px 0 12px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -334,88 +409,155 @@
     .brand-title {
       display: flex;
       align-items: center;
-      gap: 7px;
-      font-weight: 600;
+      gap: 8px;
+      font-weight: 650;
       font-size: var(--t-ui);
       color: var(--text-primary);
-      letter-spacing: -0.01em;
+      letter-spacing: 0.02em;
       min-width: 0;
       white-space: nowrap;
     }
 
     .brand-mark {
-      width: 22px;
-      height: 22px;
-      border-radius: 5px;
-      background: linear-gradient(135deg, rgba(var(--ov), 0.14), rgba(var(--ov), 0.04));
-      border: 1px solid var(--border-strong);
-      color: var(--text-primary);
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+      color: var(--accent);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
     }
+    .brand-mark .icon { width: 12px; height: 12px; stroke-width: 2.2; }
 
     .header-actions {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
       flex-shrink: 0;
     }
 
+    /* ---- Buttons: secondary (.btn) · primary · ghost · icon · danger ----
+       primary = soft gradient + accent glow on hover; outlined ones get a crisp border on hover; icon buttons a
+       radial plate. Everything presses in on :active and has a glowing focus ring. */
     .btn {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      height: 25px;
-      padding: 0 8px;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
       border-radius: var(--radius-sm);
-      border: 1px solid var(--border-hairline);
+      border: 1px solid var(--border-strong);
       background: var(--bg-surface);
-      color: var(--text-secondary);
+      box-shadow: var(--inner-hi);
+      color: var(--text-primary);
+      font: inherit;
       font-size: var(--t-ui);
       font-weight: 500;
       cursor: pointer;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease),
+        box-shadow var(--dur) var(--ease), transform 90ms var(--ease);
       white-space: nowrap;
       text-decoration: none;
+      -webkit-user-select: none;
+      user-select: none;
     }
-
+    .btn .icon { color: var(--text-secondary); transition: color var(--dur) var(--ease); }
     .btn:hover {
       background: var(--bg-elevated);
       color: var(--text-primary);
-      border-color: var(--border-strong);
+      border-color: var(--border-crisp);
+      box-shadow: var(--inner-hi), 0 0 0 1px rgba(var(--ov), 0.04);
     }
+    .btn:hover .icon { color: var(--text-primary); }
+    .btn:active:not(:disabled) { transform: translateY(1px) scale(0.98); }
+    .btn:disabled { opacity: 0.45; cursor: default; }
 
     .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent-hover);
+      border-color: transparent;
+      background: linear-gradient(180deg, var(--accent-top), var(--accent));
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 1px 2px rgba(0, 0, 0, 0.28);
       color: var(--accent-ink);
       font-weight: 600;
     }
-
+    .btn-primary .icon, .btn-primary:hover .icon { color: currentColor; }
     .btn-primary:hover {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
+      border-color: transparent;
+      background: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover) 82%, #fff), var(--accent-hover));
       color: var(--accent-ink);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent),
+        0 6px 18px -4px var(--accent-glow);
     }
+    .btn-primary:active:not(:disabled) { box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22); }
+    .btn-primary:disabled { opacity: 0.4; box-shadow: none; }
 
     .btn-ghost {
       border-color: transparent;
       background: transparent;
+      box-shadow: none;
+      color: var(--text-secondary);
     }
-
     .btn-ghost:hover {
       background: var(--bg-hover);
-      border-color: transparent;
+      border-color: var(--border-strong);
+      box-shadow: none;
     }
 
     .btn-icon {
       padding: 0;
-      width: 25px;
-      min-width: 25px;
+      width: 28px;
+      min-width: 28px;
     }
+    .btn-icon .icon { color: inherit; }
+    /* icon buttons: no border, a small radial plate grows in under the glyph */
+    .btn-icon.btn-ghost { isolation: isolate; color: var(--text-muted); }
+    .btn-icon.btn-ghost::before {
+      content: "";
+      position: absolute;
+      inset: 1px;
+      z-index: -1;
+      border-radius: inherit;
+      background: radial-gradient(circle at 50% 50%, rgba(var(--ov), 0.16), rgba(var(--ov), 0.05) 72%);
+      opacity: 0;
+      transform: scale(0.6);
+      transition: opacity var(--dur) var(--ease), transform 160ms var(--ease-out);
+    }
+    .btn-icon.btn-ghost:hover { background: transparent; border-color: transparent; color: var(--text-primary); }
+    .btn-icon.btn-ghost:hover::before,
+    .btn-icon.btn-ghost.is-on::before,
+    .btn-icon.btn-ghost[aria-expanded="true"]::before { opacity: 1; transform: scale(1); }
+
+    .btn-danger, .node-del-btn { color: var(--st-error); background: transparent; box-shadow: none; }
+    .btn-danger:hover, .node-del-btn:hover { color: var(--st-error); background: var(--st-error-bg); border-color: color-mix(in srgb, var(--st-error) 45%, transparent); }
+
+    kbd, .kbd {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: var(--radius-xs);
+      border: 1px solid var(--border-strong);
+      background: rgba(var(--ov), 0.04);
+      font-family: var(--font-sans);
+      font-size: var(--t-micro);
+      font-weight: 500;
+      line-height: 1;
+      color: var(--text-muted);
+    }
+
+    /* One focus ring for everything that can take keyboard focus */
+    :where(button, [role="button"], [role="tab"], a, summary, select, input[type="checkbox"], input[type="range"], .term-tab):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+      box-shadow: 0 0 0 4px var(--accent-soft), 0 0 12px -2px var(--accent-glow);
+    }
+
 
     .sub-bar {
       padding: 5px 10px;
@@ -591,20 +733,24 @@
     .see-more-link:hover { color: var(--text-secondary); background: var(--bg-hover); }
 
     .tag-menu[hidden] { display: none !important; }
+    /* Menus / popovers: small, so they may use a backdrop blur; they open with a quick drop + fade */
     .tag-menu {
       position: fixed;
       z-index: 9999;
       margin: 0;
-      min-width: 200px;
-      max-width: 260px;
+      min-width: 210px;
+      max-width: 280px;
       padding: 4px;
-      border-radius: var(--radius-md);
+      border-radius: var(--radius-lg);
       border: 1px solid var(--border-strong);
-      background: var(--bg-elevated);
+      background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+      -webkit-backdrop-filter: blur(16px) saturate(1.4);
+      backdrop-filter: blur(16px) saturate(1.4);
       color: var(--text-primary);
-      box-shadow: var(--shadow-md);
+      box-shadow: var(--shadow-3);
       font-size: var(--t-ui);
-      --srv-ring: var(--bg-elevated);
+      transform-origin: top left;
+      --srv-ring: var(--bg-surface);
     }
     .tag-menu-item .tag-menu-sub {
       min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -615,30 +761,32 @@
     .tag-menu-item:not(:has(.tag-menu-count)) .tag-check { margin-left: auto; }
     .sb-scope-sep { color: var(--text-faint); margin: 0 1px; }
     .tag-menu-title {
-      padding: 4px 8px 6px;
+      padding: 6px 8px 4px;
       font-size: var(--t-meta);
+      font-weight: 500;
       color: var(--text-muted);
     }
     .tag-menu-item {
       width: 100%;
-      height: 26px;
+      height: 30px;
       padding: 0 8px;
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       border: none;
-      border-radius: var(--radius-xs);
+      border-radius: var(--radius-sm);
       background: transparent;
       color: var(--text-secondary);
       font: inherit;
       text-align: left;
       cursor: pointer;
+      transition: background-color 80ms var(--ease), color 80ms var(--ease);
     }
-    .tag-menu-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .tag-menu-item:hover, .tag-menu-item:focus-visible { background: var(--bg-hover); color: var(--text-primary); outline: none; box-shadow: none; }
     .tag-menu-item.danger:hover { color: var(--danger); background: var(--danger-bg); }
     .tag-menu-item .tag-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
     .tag-menu-item .tag-check { margin-left: auto; color: var(--text-primary); }
-    .tag-menu-sep { height: 1px; margin: 4px 2px; background: var(--border-hairline); }
+    .tag-menu-sep { height: 1px; margin: 4px 6px; background: var(--border-hairline); }
     .tag-menu-input {
       width: 100%;
       height: 26px;
@@ -650,7 +798,7 @@
       font: inherit;
       outline: none;
     }
-    .tag-menu-input:focus { border-color: var(--border-accent); }
+    .tag-menu-input:focus { border-color: var(--border-accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     .tag-swatches { display: flex; gap: 6px; padding: 8px 6px 4px; flex-wrap: wrap; }
     .tag-swatch {
       width: 16px; height: 16px; border-radius: 50%;
@@ -663,15 +811,15 @@
     .machine-badge {
       display: inline-flex;
       align-items: center;
-      gap: 3px;
-      height: 16px;
-      padding: 0 5px;
-      border-radius: 4px;
+      gap: 5px;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: var(--radius-xs);
       font-size: var(--t-micro);
-      font-weight: 600;
-      letter-spacing: 0.01em;
+      font-weight: 650;
+      letter-spacing: 0.04em;
       color: var(--text-soft);
-      background: rgba(var(--ov), 0.07);
+      background: var(--bg-active);
       border: none;
       flex-shrink: 0;
       white-space: nowrap;
@@ -705,7 +853,8 @@
       cursor: pointer;
       --srv-ring: var(--bg-app);
     }
-    .node-card:hover { border-color: var(--border-strong); }
+    .node-card { transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease); }
+    .node-card:hover { border-color: var(--border-crisp); }
     .node-card.active { border-color: var(--border-accent); background: var(--bg-active); --srv-ring: var(--bg-elevated); }
     .node-card .node-srv { width: 16px; height: 16px; }
     .node-card .node-srv svg { width: 16px; height: 16px; }
@@ -770,7 +919,7 @@
       margin: 0 10px 6px; padding: 0 8px; height: 28px;
       border-radius: var(--radius-sm); background: var(--bg-hover); color: var(--text-muted);
     }
-    .sb-search:focus-within { box-shadow: 0 0 0 1px var(--border-accent); }
+    .sb-search:focus-within { box-shadow: 0 0 0 1px var(--border-accent), 0 0 0 4px var(--accent-soft); }
     .sb-search input {
       flex: 1; min-width: 0; border: none; outline: none; background: transparent;
       color: var(--text-primary); font: inherit; font-size: var(--t-ui);
@@ -783,8 +932,10 @@
       color: var(--text-primary); font: inherit; font-size: var(--t-ui); font-weight: 500;
       cursor: pointer; text-align: left;
     }
+    .sb-new { transition: background-color var(--dur) var(--ease); }
     .sb-new:hover { background: var(--bg-hover); }
-    .sb-new .icon { color: var(--text-secondary); }
+    .sb-new:active { background: var(--bg-active); }
+    .sb-new .icon { color: var(--accent); }
     .sb-new-where {
       margin-left: auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       color: var(--text-muted); font-weight: 400; font-size: var(--t-meta);
@@ -809,12 +960,11 @@
     .sb-scope > .icon { flex-shrink: 0; color: var(--text-muted); }
     .sb-view .seg-opt { height: 20px; padding: 0 8px; font-size: var(--t-meta); }
     .sb-group {
-      padding: 12px 8px 3px; font-size: var(--t-meta); font-weight: 500; color: var(--text-muted);
+      padding: 12px 10px 4px; font-size: var(--t-meta); font-weight: 600; color: var(--text-muted);
       user-select: none;
     }
     .sb-group:first-child { padding-top: 6px; }
     .session-item.flat { padding-left: 10px; }
-    .session-item.flat.active::before { left: 3px; }
     .session-where {
       flex-shrink: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       font-size: var(--t-meta); color: var(--text-muted);
@@ -835,6 +985,7 @@
       border: none; border-radius: var(--radius-sm); background: transparent;
       color: var(--text-secondary); font: inherit; font-size: var(--t-ui); cursor: pointer; text-align: left;
     }
+    .sb-foot-btn { transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
     .sb-foot-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
     .sb-empty { padding: 18px 10px; font-size: var(--t-meta); color: var(--text-muted); line-height: 1.6; }
     mark.sb-hit { background: var(--accent-soft); color: inherit; border-radius: 2px; }
@@ -858,7 +1009,7 @@
     .node-section:first-child { margin-top: 2px; }
     .node-section .chevron-icon { width: 11px; height: 11px; }
     .node-section.collapsed .chevron-icon { transform: rotate(-90deg); }
-    .node-section .node-section-name { color: var(--text-secondary); }
+    .node-section .node-section-name { color: var(--text-secondary); letter-spacing: 0.03em; }
     .node-section .node-section-meta {
       margin-left: auto;
       font-weight: 400;
@@ -997,15 +1148,15 @@
 
     .session-item {
       position: relative;
-      height: 28px;
+      height: 30px;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
       padding: 0 6px 0 26px;
       border-radius: var(--radius-sm);
       cursor: pointer;
       color: var(--text-secondary);
-      transition: background 0.12s ease, color 0.12s ease;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
     }
     .session-item:hover {
       background: var(--bg-hover);
@@ -1018,27 +1169,33 @@
     .session-item.active::before {
       content: "";
       position: absolute;
-      left: 12px;
-      top: 8px;
-      bottom: 8px;
+      left: -6px;
+      top: 7px;
+      bottom: 7px;
       width: 2px;
-      border-radius: 1px;
+      border-radius: 0 2px 2px 0;
       background: var(--accent);
+      box-shadow: 0 0 8px var(--accent-glow);
     }
+
+    /* inside a project (overflow: hidden for the fold animation) the bar sits in the indent instead */
+    .session-items .session-item.active::before { left: 12px; border-radius: 1px; }
 
     .session-info {
       min-width: 0;
       flex: 1;
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
     }
 
+    /* "open in a tab" until the status feed gives every row an .st-dot */
     .session-live-dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: var(--status-online);
+      background: var(--st-done);
+      box-shadow: 0 0 0 2px var(--st-done-bg);
       flex-shrink: 0;
     }
 
@@ -1078,6 +1235,7 @@
       justify-content: center;
       flex-shrink: 0;
     }
+    .session-act-btn { transition: background-color 80ms var(--ease), color 80ms var(--ease); }
     .session-act-btn:hover {
       color: var(--text-primary);
       background: var(--bg-active-strong);
@@ -1110,90 +1268,167 @@
        Center Column: Codex Top Tab Bar + Native/Web Terminal Stage
        ============================================================================ */
     .tab-bar {
+      position: relative;
       height: 40px;
-      background: var(--bg-app);
-      border-bottom: 1px solid var(--border-hairline);
+      background: var(--bg-sidebar);
       display: flex;
       align-items: center;
-      padding: 0 8px;
-      gap: 6px;
+      padding: 0 6px;
+      gap: 4px;
       flex-shrink: 0;
+    }
+    /* the bar's bottom hairline; the active tab covers it and merges with the canvas below */
+    .tab-bar::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 1px;
+      background: var(--border-hairline);
+      pointer-events: none;
     }
 
     .tabs-scroll {
+      position: relative;
+      z-index: 1;
       display: flex;
-      align-items: center;
-      gap: 4px;
+      align-items: flex-end;
+      align-self: stretch;
+      gap: 2px;
       flex: 1;
       overflow-x: auto;
+      overflow-y: hidden;
       min-width: 0;
+      padding: 0 2px;
       scrollbar-width: none;
+      overscroll-behavior-x: contain;
     }
     .tabs-scroll::-webkit-scrollbar { display: none; }
+    /* edge fades while there is more to scroll (classes set by the tab-strip observer) */
+    .tabs-scroll.fade-l { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px); mask-image: linear-gradient(90deg, transparent 0, #000 28px); }
+    .tabs-scroll.fade-r { -webkit-mask-image: linear-gradient(270deg, transparent 0, #000 28px); mask-image: linear-gradient(270deg, transparent 0, #000 28px); }
+    .tabs-scroll.fade-l.fade-r {
+      -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+      mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+    }
 
+    /* Tab = [state dot][task title][mode icon on hover][close on hover]; the machine is a colour edge (--node-color) */
     .term-tab {
+      --node-color: transparent;
+      position: relative;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      height: 27px;
-      padding: 0 4px 0 9px;
-      border-radius: var(--radius-sm);
-      background: transparent;
+      gap: 8px;
+      height: 32px;
+      min-width: 120px;
+      max-width: 240px;
+      flex: 0 1 auto;
+      padding: 0 5px 0 11px;
       border: 1px solid transparent;
+      border-bottom: 0;
+      border-radius: 8px 8px 0 0;
+      background: transparent;
       color: var(--text-muted);
       font-size: var(--t-ui);
       font-weight: 500;
       cursor: pointer;
-      max-width: 220px;
-      min-width: 0;
-      flex-shrink: 0;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
       user-select: none;
+    }
+    .term-tab::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 0;
+      height: 2px;
+      border-radius: 2px 2px 0 0;
+      background: var(--node-color);
+      opacity: 0.75;
+      pointer-events: none;
     }
     .term-tab:hover {
       background: var(--bg-hover);
-      color: var(--text-primary);
+      color: var(--text-secondary);
     }
     .term-tab.active {
-      background: var(--bg-surface);
-      border-color: var(--border-strong);
+      z-index: 2;
+      max-width: 320px;
+      flex-shrink: 0;
+      background: var(--bg-app);
+      border-color: var(--border-hairline);
       color: var(--text-primary);
     }
+    .term-tab.active::after { opacity: 1; left: 12px; right: 12px; }
+    /* tab divider between two inactive neighbours */
+    .term-tab:not(.active):not(:hover) + .term-tab:not(.active):not(:hover)::before {
+      content: "";
+      position: absolute;
+      left: -2px;
+      top: 9px;
+      bottom: 9px;
+      width: 1px;
+      background: var(--border-hairline);
+    }
+    /* waiting tab = the strongest peripheral cue; a finished-unread title stands out until the tab is viewed */
+    .term-tab[data-state="asking"]:not(.active),
+    .term-tab:has(.term-tab-dot.asking):not(.active) { background: var(--st-wait-tint); color: var(--text-primary); }
+    .term-tab[data-state="asking"]:not(.active):hover,
+    .term-tab:has(.term-tab-dot.asking):not(.active):hover { background: var(--st-wait-bg); }
+    .term-tab[data-state="done"]:not(.active) .term-tab-label { color: var(--text-primary); font-weight: 600; }
+    .term-tab[data-state="exited"] .term-tab-label,
+    .term-tab[data-state="offline"] .term-tab-label { color: var(--text-muted); }
 
+    /* legacy dot (until the status feed emits .st-dot): working = accent breathing, asking = amber */
     .term-tab-dot {
-      width: 6px;
-      height: 6px;
+      position: relative;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: var(--status-online);
+      background: var(--st-idle);
       flex-shrink: 0;
     }
-    .term-tab-dot.off { background: var(--text-faint); }
-    .term-tab-dot.working { background: var(--warning); animation: docktermPulse 1.2s infinite ease-in-out; }
-    .term-tab-dot.asking { background: #38bdf8; }
+    .term-tab-dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--st-offline); }
+    .term-tab-dot.working { background: var(--st-working); }
+    .term-tab-dot.asking { width: 8px; height: 8px; background: var(--st-wait); box-shadow: 0 0 0 3px var(--st-wait-bg); }
 
+    /* machine name as text: legacy markup shows it on the active tab only (the colour edge replaces it) */
     .term-tab-badge {
       font-variant-numeric: tabular-nums;
       font-size: var(--t-micro);
       font-weight: 600;
+      letter-spacing: 0.03em;
       color: var(--text-muted);
       flex-shrink: 0;
     }
+    .term-tab:not(.active) .term-tab-badge { display: none; }
+    .term-tab-node {
+      width: 6px;
+      height: 6px;
+      border-radius: 2px;
+      background: var(--node-color);
+      flex-shrink: 0;
+    }
     .term-tab-label {
+      flex: 1 1 auto;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       min-width: 0;
     }
     .term-tab-mode-icon {
-      display: inline-flex;
+      display: none;
       color: var(--text-muted);
       flex-shrink: 0;
     }
+    .term-tab:hover .term-tab-mode-icon,
+    .term-tab.active .term-tab-mode-icon { display: inline-flex; }
 
     .term-tab-close {
       width: 18px;
       height: 18px;
-      border-radius: 4px;
+      border-radius: var(--radius-xs);
       border: none;
       background: transparent;
       color: var(--text-muted);
@@ -1203,13 +1438,16 @@
       cursor: pointer;
       flex-shrink: 0;
       opacity: 0;
+      transition: opacity 80ms var(--ease), background-color 80ms var(--ease), color 80ms var(--ease);
     }
     .term-tab:hover .term-tab-close,
+    .term-tab:focus-within .term-tab-close,
     .term-tab.active .term-tab-close { opacity: 1; }
     .term-tab-close:hover {
-      background: var(--danger-bg);
-      color: var(--danger);
+      background: var(--st-error-bg);
+      color: var(--st-error);
     }
+
 
     /* Segmented control: terminal / chat view of the active tab */
     .seg {
@@ -1217,7 +1455,7 @@
       align-items: center;
       padding: 2px;
       gap: 2px;
-      border-radius: var(--radius-sm);
+      border-radius: 7px;
       border: 1px solid var(--border-hairline);
       background: var(--bg-input);
       flex-shrink: 0;
@@ -1226,10 +1464,10 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      height: 21px;
-      padding: 0 8px;
+      height: 22px;
+      padding: 0 9px;
       border: none;
-      border-radius: 4px;
+      border-radius: 5px;
       background: transparent;
       color: var(--text-muted);
       font: inherit;
@@ -1237,29 +1475,32 @@
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
-      transition: background 0.12s ease, color 0.12s ease;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
     }
     .seg-opt:hover:not(:disabled) { color: var(--text-primary); }
     .seg-opt.active {
       background: var(--bg-elevated);
       color: var(--text-primary);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+      box-shadow: var(--shadow-1), var(--inner-hi);
     }
+    .seg-opt.active .icon { color: var(--accent); }
     .seg-opt:disabled { opacity: 0.4; cursor: default; }
     .seg-kbd {
       font-size: var(--t-micro);
       color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
     }
+
 
     /* Context bar: one strip under the tabs for both views (location · status · actions) */
     .context-bar {
-      height: 30px;
-      padding: 0 10px 0 12px;
+      height: 34px;
+      padding: 0 10px 0 14px;
       background: var(--bg-app);
       border-bottom: 1px solid var(--border-hairline);
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
       font-size: var(--t-meta);
       flex-shrink: 0;
       min-width: 0;
@@ -1268,13 +1509,24 @@
     .context-left {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       min-width: 0;
       flex: 1 1 auto;
       overflow: hidden;
     }
+    /* the machine badge carries the node colour (--node-color, set by the tab/status code) as a small square */
+    .context-left .machine-badge::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 2px;
+      background: var(--node-color, var(--text-muted));
+      display: none;
+    }
+    .context-left .machine-badge[style*="--node-color"]::before { display: block; }
     .context-path {
       font-family: var(--font-mono);
+      font-size: var(--t-meta);
       color: var(--text-secondary);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1284,19 +1536,20 @@
     .context-right {
       display: flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
       flex-shrink: 0;
     }
-    .context-right .btn { height: 22px; font-size: var(--t-meta); padding: 0 7px; }
-    .context-right .btn.btn-icon { width: 22px; min-width: 22px; padding: 0; }
+    .context-right .btn { height: 24px; font-size: var(--t-meta); padding: 0 8px; }
+    .context-right .btn.btn-icon { width: 24px; min-width: 24px; padding: 0; border-color: transparent; background: transparent; box-shadow: none; color: var(--text-muted); }
+    .context-right .btn.btn-icon:hover { background: var(--bg-hover); color: var(--text-primary); border-color: var(--border-hairline); }
     .context-right .btn.is-on { background: var(--bg-active); color: var(--text-primary); border-color: var(--border-strong); }
     .cmd-pill {
       font-family: var(--font-mono);
-      color: var(--text-primary);
-      background: rgba(var(--ov), 0.06);
+      color: var(--text-secondary);
+      background: var(--bg-code);
       border: 1px solid var(--border-hairline);
-      padding: 1px 6px;
-      border-radius: 4px;
+      padding: 1px 7px;
+      border-radius: var(--radius-xs);
       font-size: var(--t-meta);
       max-width: 280px;
       overflow: hidden;
@@ -1304,28 +1557,32 @@
       white-space: nowrap;
     }
 
+    /* Status chip: 运行中 (working dot) · 等你确认 (amber chip) · 已就绪 */
     .status-chip {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      height: 18px;
-      padding: 0 7px;
+      gap: 6px;
+      height: 20px;
+      padding: 0 8px;
       border-radius: 999px;
       font-size: var(--t-meta);
       font-weight: 500;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
+      background: var(--bg-active);
+      border: none;
       color: var(--text-secondary);
       flex-shrink: 0;
       white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
-    .status-chip .term-tab-dot { background: var(--text-muted); }
-    .status-chip.ready .term-tab-dot { background: var(--status-online); }
-    .status-chip.working { color: var(--text-primary); border-color: var(--border-strong); }
-    .status-chip.working .term-tab-dot { background: var(--warning); animation: docktermPulse 1.2s infinite ease-in-out; }
-    .status-chip.asking { color: var(--text-primary); border-color: rgba(56, 189, 248, 0.45); }
-    .status-chip.asking .term-tab-dot { background: #38bdf8; }
-    .status-chip.stale .term-tab-dot { background: var(--danger); }
+    .status-chip .term-tab-dot { width: 6px; height: 6px; background: var(--text-muted); box-shadow: none; }
+    .status-chip.ready .term-tab-dot { background: var(--st-done); }
+    .status-chip.working { color: var(--text-primary); }
+    .status-chip.working .term-tab-dot { background: var(--st-working); }
+    .status-chip.asking { background: var(--st-wait-bg); color: var(--st-wait-ink); font-weight: 600; }
+    .status-chip.asking .term-tab-dot { width: 7px; height: 7px; background: var(--st-wait); }
+    .status-chip.stale { color: var(--st-error); }
+    .status-chip.stale .term-tab-dot { background: var(--st-error); }
+
 
     .terminal-stage {
       flex: 1;
@@ -1357,8 +1614,7 @@
       inset: 10px;
       border: 1.5px dashed var(--accent-bright);
       border-radius: var(--radius-lg);
-      background: rgba(9, 10, 13, 0.86);
-      backdrop-filter: blur(6px);
+      background: color-mix(in srgb, var(--term-bg) 92%, transparent);
       z-index: 50;
       display: none;
       flex-direction: column;
@@ -1383,33 +1639,50 @@
       justify-content: center;
       padding: 24px;
       text-align: center;
-      background: radial-gradient(circle at 50% 25%, rgba(var(--ov), 0.04) 0%, transparent 65%);
+      background:
+        radial-gradient(ellipse 60% 40% at 50% 18%, color-mix(in srgb, var(--accent) 7%, transparent) 0%, transparent 70%),
+        var(--bg-app);
     }
 
     /* Home (no tab open): greeting, new conversation, recent conversations and the machines */
-    .home { width: min(720px, 100%); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .home { width: min(760px, 100%); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .home-mark {
+      width: 40px; height: 40px; margin-bottom: 6px; border-radius: 12px;
+      display: inline-flex; align-items: center; justify-content: center;
+      color: var(--accent); background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 8px 28px -8px var(--accent-glow);
+    }
+    .home-mark .icon { width: 20px; height: 20px; stroke-width: 2; }
     .home-title {
-      font-family: "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, serif;
-      font-size: calc(28px * var(--fs, 1)); font-weight: 500; color: var(--text-primary); letter-spacing: 0.01em;
+      font-size: calc(24px * var(--fs, 1)); font-weight: 600; color: var(--text-primary); letter-spacing: 0.005em; line-height: 1.3;
     }
     .home-sub { font-size: var(--t-meta); color: var(--text-muted); }
-    .home-actions { display: flex; gap: 8px; margin: 10px 0 18px; flex-wrap: wrap; justify-content: center; }
-    .home-actions .btn { height: 32px; padding: 0 14px; font-size: var(--t-ui); }
-    .home-new-where { font-weight: 400; opacity: .7; }
+    .home-actions { display: flex; gap: 8px; margin: 12px 0 6px; flex-wrap: wrap; justify-content: center; }
+    .home-actions .btn { height: 34px; padding: 0 16px; font-size: var(--t-ui); border-radius: var(--radius-md); }
+    .home-new-where { font-weight: 400; opacity: .72; }
     .home-new-where:empty { display: none; }
-    .home-cards { width: 100%; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; text-align: left; }
-    .home-card { padding: 10px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border-hairline); background: var(--bg-surface); min-width: 0; }
-    .home-card-h { font-size: var(--t-meta); color: var(--text-muted); margin-bottom: 6px; }
+    .home-hint { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 18px; font-size: var(--t-meta); color: var(--text-muted); }
+    .home-hint kbd { height: 18px; }
+    .home-hint button { border: 0; background: none; padding: 0; font: inherit; color: var(--text-secondary); cursor: pointer; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+    .home-hint button:hover { color: var(--text-primary); text-decoration-color: currentColor; }
+    .home-cards { width: 100%; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 12px; text-align: left; }
+    .home-card {
+      padding: 10px 12px 8px; border-radius: var(--radius-lg); border: 1px solid var(--border-hairline);
+      background: var(--bg-surface); box-shadow: var(--shadow-1); min-width: 0;
+    }
+    .home-card-h { font-size: var(--t-meta); font-weight: 600; color: var(--text-muted); margin-bottom: 4px; padding: 0 0 4px; }
     .home-row {
       display: flex; align-items: center; gap: 10px; width: calc(100% + 12px); height: 30px; margin: 0 -6px; padding: 0 6px;
       border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary);
       font: inherit; font-size: var(--t-ui); text-align: left; cursor: pointer;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
     }
     .home-row:hover { background: var(--bg-hover); color: var(--text-primary); }
     .home-row-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .home-row-m { flex-shrink: 0; font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; }
     .home-empty { font-size: var(--t-meta); color: var(--text-muted); padding: 6px 0; }
     @media (max-width: 900px) { .home-cards { grid-template-columns: 1fr; } }
+
 
     /* Inline Media Cards */
     .term-inline-tray {
@@ -1428,8 +1701,7 @@
 
     .inline-preview-card {
       pointer-events: auto;
-      background: rgba(18, 20, 26, 0.95);
-      backdrop-filter: blur(12px);
+      background: var(--bg-surface);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-md);
       box-shadow: var(--shadow-md);
@@ -1797,29 +2069,34 @@
     }
 
     /* ============================================================================
-       Bottom Status Bar
+       Bottom Status Bar: one pill per machine (link dot · name · route · latency), then services, then
+       等你 N / usage / repair on the right. Link quality is the dot's shape: ● direct, ◐ relayed / slow, ○ down.
        ============================================================================ */
     .status-bar {
-      height: 29px;
+      height: 26px;
       background: var(--bg-sidebar);
       border-top: 1px solid var(--border-hairline);
-      padding: 0 10px;
+      padding: 0 6px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       font-size: var(--t-meta);
-      color: var(--text-secondary);
+      color: var(--text-muted);
       user-select: none;
+      min-width: 0;
     }
 
     .status-group {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 2px;
       min-width: 0;
+      white-space: nowrap;
       overflow-x: auto;
       scrollbar-width: none;
     }
+    .status-group::-webkit-scrollbar { display: none; }
     .status-group:last-child { flex-shrink: 0; }
 
     .status-pill {
@@ -1827,35 +2104,92 @@
       align-items: center;
       gap: 6px;
       height: 20px;
-      padding: 0 6px;
-      border-radius: var(--radius-sm);
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 0;
+      background: transparent;
+      font: inherit;
       font-size: var(--t-meta);
       font-variant-numeric: tabular-nums;
       color: var(--text-muted);
       white-space: nowrap;
       cursor: default;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
     }
     .status-pill:hover { background: var(--bg-hover); color: var(--text-secondary); }
     .status-pill:has(.status-dot.warn), .status-pill:has(.status-dot.err) { color: var(--text-secondary); }
 
     .status-dot {
-      width: 6px;
-      height: 6px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: var(--text-muted);
+      flex-shrink: 0;
+      background: transparent;
+      box-shadow: inset 0 0 0 1.5px var(--st-offline);
+    }
+    .status-dot.ok { background: var(--st-done); box-shadow: none; }
+    .status-dot.warn { background: linear-gradient(90deg, var(--st-done) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--st-done); }
+    .status-dot.err { background: var(--st-error); box-shadow: 0 0 0 2px var(--st-error-bg); }
+
+    .status-nodes { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+    .status-nodes:empty { display: none; }
+    .status-nodes:not(:empty) + .status-div { display: block; }
+    .status-div { display: none; width: 1px; height: 12px; margin: 0 5px; background: var(--border-strong); flex-shrink: 0; }
+    .node-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 20px;
+      padding: 0 7px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: var(--t-meta);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .node-link:hover { background: var(--bg-hover); color: var(--text-secondary); }
+    .node-link b { font-weight: 650; letter-spacing: 0.03em; color: var(--text-secondary); }
+    .node-link .lat { color: var(--text-secondary); }
+    .node-link .node-swatch { width: 3px; height: 10px; border-radius: 2px; background: var(--node-color, transparent); margin-right: -2px; }
+    .link-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .link-dot.direct { background: var(--st-done); }
+    .link-dot.relay { background: linear-gradient(90deg, var(--st-done) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--st-done); }
+    .link-dot.down { box-shadow: inset 0 0 0 1.5px var(--st-offline); }
+    .link-dot.err { background: var(--st-error); }
+    .node-link.is-down b { color: var(--text-muted); }
+    .relay-tag {
+      height: 15px; padding: 0 5px; border-radius: 3px; display: inline-flex; align-items: center;
+      border: 1px solid var(--border-strong); font-size: var(--t-micro); color: var(--text-secondary);
     }
 
-    .status-dot.ok {
-      background: var(--status-online);
+    /* 等你 N ⌘J: the one amber pill (markup from the status feed: #waitPill.status-pill.wait-pill) */
+    .status-pill.wait-pill {
+      gap: 6px;
+      padding: 0 4px 0 8px;
+      border-radius: 999px;
+      background: var(--st-wait-bg);
+      color: var(--st-wait-ink);
+      font-weight: 600;
+      cursor: pointer;
     }
+    .status-pill.wait-pill::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--st-wait);
+    }
+    .status-pill.wait-pill b { font-weight: 700; }
+    .status-pill.wait-pill kbd { height: 15px; border-color: var(--st-wait-line); background: transparent; color: var(--st-wait-ink); }
+    .status-pill.wait-pill:hover { background: color-mix(in srgb, var(--st-wait) 22%, transparent); color: var(--st-wait-ink); }
 
-    .status-dot.warn {
-      background: var(--warning);
-    }
+    #btnHealLinks { height: 20px; font-size: var(--t-meta); padding: 0 8px; }
 
-    .status-dot.err {
-      background: var(--danger);
-    }
 
     /* ---- Claude usage (UsageBar style): split ring = top 5-hour, bottom weekly remaining ---- */
     .status-usage {
@@ -1889,7 +2223,7 @@
     .up-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); }
     .up-state.ok::before { background: var(--status-online); }
     .up-state.err::before { background: var(--danger); }
-    .up-state.run::before { background: var(--warning); }
+    .up-state.run::before { background: var(--st-working); }
     .up-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 7px; font-size: var(--t-meta); color: var(--text-secondary); }
     .up-row .muted { color: var(--text-muted); }
     .up-row b { font-size: var(--t-ui); font-weight: 600; color: var(--text-primary); font-variant-numeric: tabular-nums; }
@@ -1907,7 +2241,7 @@
     .st-note code { font-family: var(--font-mono); background: var(--bg-active); padding: 0 4px; border-radius: 3px; }
     .home-usage { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-hairline); }
 
-    /* Native Modal Dialog */
+    /* Native Modal Dialog: surface card, no blur on the (large) backdrop; opens with a short rise + fade */
     dialog.ag-dialog {
       margin: auto;
       padding: 0;
@@ -1915,14 +2249,13 @@
       border-radius: var(--radius-lg);
       background: var(--bg-surface);
       color: var(--text-primary);
-      box-shadow: var(--shadow-md);
+      box-shadow: var(--shadow-3), var(--inner-hi);
       width: 360px;
       max-width: 92vw;
     }
 
     dialog.ag-dialog::backdrop {
-      background-color: rgba(0, 0, 0, 0.65);
-      backdrop-filter: blur(3px);
+      background-color: var(--backdrop);
     }
 
     .dialog-box {
@@ -1933,13 +2266,16 @@
     }
 
     .dialog-box h3 {
-      font-size: var(--t-body);
+      font-size: var(--t-h);
       font-weight: 600;
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
+      line-height: 1.38;
     }
+    .dialog-box h3 > .icon { color: var(--accent); }
 
+    /* Inputs: 32 px in dialogs, accent border + soft halo on focus */
     .dialog-input {
       width: 100%;
       height: 32px;
@@ -1948,42 +2284,63 @@
       border-radius: var(--radius-sm);
       background: var(--bg-input);
       color: var(--text-primary);
+      font: inherit;
       font-size: var(--t-ui);
       outline: none;
+      transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
     }
+    .dialog-input::placeholder, .tag-menu-input::placeholder, .file-search-input::placeholder { color: var(--text-muted); }
+    .dialog-input:hover { border-color: var(--border-crisp); }
 
     .dialog-input:focus {
-      border-color: var(--accent-bright);
-      box-shadow: 0 0 0 2px var(--accent-soft);
+      border-color: var(--border-accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
 
     .dialog-footer {
       display: flex;
       justify-content: flex-end;
       gap: 8px;
+      padding-top: 2px;
     }
+    .dialog-footer .btn { height: 32px; padding: 0 14px; }
 
-    /* Toast Notification */
+    /* Toast Notification: a small elevated card with a state dot */
     .toast-msg {
       position: fixed;
       bottom: 40px;
       left: 50%;
-      transform: translateX(-50%);
+      transform: translate(-50%, 8px);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      max-width: min(560px, 90vw);
       background: var(--bg-elevated);
       color: var(--text-primary);
-      border: 1px solid var(--border-accent);
-      padding: 6px 12px;
-      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      padding: 8px 14px 8px 12px;
+      border-radius: var(--radius-md);
       font-size: var(--t-ui);
-      box-shadow: var(--shadow-md);
+      box-shadow: var(--shadow-2), var(--inner-hi);
       z-index: 200;
       opacity: 0;
       pointer-events: none;
-      transition: opacity 0.18s ease;
+      transition: opacity 160ms var(--ease-out), transform 180ms var(--ease-out);
+    }
+    .toast-msg::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent-glow);
     }
     .toast-msg.show {
       opacity: 1;
+      transform: translate(-50%, 0);
     }
+
 
     @media (max-width: 1280px) {
       :root {
@@ -2009,8 +2366,8 @@
        DockTerm — conversation view of the Claude session running in the active tab
        ============================================================================ */
     @keyframes docktermPulse {
-      0%, 100% { opacity: 0.3; }
-      50% { opacity: 1; }
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
     }
 
 
@@ -2062,25 +2419,49 @@
     .st-body { overflow-y: auto; padding: 4px 18px 6px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
     .st-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 18px 14px; border-top: 1px solid var(--border-hairline); }
     .st-sec { display: flex; flex-direction: column; gap: 8px; }
-    .st-sec > h4 { font-size: var(--t-meta); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); margin: 0; }
+    .st-sec > h4 { font-size: var(--t-meta); font-weight: 600; color: var(--text-secondary); margin: 0; }
     .st-row { display: grid; grid-template-columns: 96px 1fr 52px; align-items: center; gap: 10px; font-size: var(--t-ui); color: var(--text-secondary); }
     .st-row.st-row--sel { grid-template-columns: 96px 1fr; }
     .st-row output { text-align: right; font-family: var(--font-mono); font-size: var(--t-meta); color: var(--text-primary); }
     .st-row input[type=range] { width: 100%; accent-color: var(--accent); }
-    .st-select { height: 28px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font-size: var(--t-ui); padding: 0 8px; outline: none; }
+    .st-select { height: 28px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: var(--t-ui); padding: 0 8px; outline: none; transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+    .st-select:hover { border-color: var(--border-crisp); }
+    .st-select:focus { border-color: var(--border-accent); box-shadow: 0 0 0 3px var(--accent-soft); }
     .st-themes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
-    .st-theme { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 6px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; font-size: var(--t-meta); }
-    .st-theme:hover { background: var(--bg-hover); }
-    .st-theme[aria-pressed="true"] { border-color: var(--accent-bright); box-shadow: 0 0 0 1px var(--accent-bright); color: var(--text-primary); }
+    .st-theme { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 6px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; font-size: var(--t-meta); transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform 90ms var(--ease); }
+    .st-theme:hover { background: var(--bg-hover); border-color: var(--border-crisp); }
+    .st-theme:active { transform: scale(0.98); }
+    .st-theme[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 4px 14px -6px var(--accent-glow); color: var(--text-primary); }
     .st-theme__pv { height: 38px; border-radius: 5px; border: 1px solid rgba(128,128,128,.25); display: grid; grid-template-columns: 30% 1fr; overflow: hidden; }
     .st-theme__pv i { display: block; }
     .st-theme__pv b { display: block; margin: 8px 6px 0; height: 6px; border-radius: 3px; align-self: start; }
     .st-swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .st-sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; outline: 1px solid var(--border-strong); cursor: pointer; padding: 0; }
+    .st-sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; outline: 1px solid var(--border-strong); cursor: pointer; padding: 0; transition: transform 120ms var(--ease-out); }
+    .st-sw:hover { transform: scale(1.1); }
     .st-sw[aria-pressed="true"] { border-color: var(--bg-surface); outline: 2px solid var(--text-primary); }
     .st-sw--auto { background: conic-gradient(var(--text-primary) 0 50%, var(--bg-elevated) 0 100%); }
     .st-color { width: 30px; height: 22px; padding: 0; border: 1px solid var(--border-strong); border-radius: 5px; background: none; cursor: pointer; }
-    .st-switch { display: flex; align-items: center; justify-content: space-between; font-size: var(--t-ui); color: var(--text-secondary); }
+    .st-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--t-ui); color: var(--text-secondary); cursor: pointer; }
+    .st-switch small { display: block; margin-top: 1px; font-size: var(--t-meta); color: var(--text-muted); }
+    /* toggle switch drawn with backgrounds only (no pseudo-elements on inputs in WebKit) */
+    .st-switch input[type="checkbox"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 30px;
+      height: 18px;
+      margin: 0;
+      flex-shrink: 0;
+      border-radius: 999px;
+      cursor: pointer;
+      background-color: rgba(var(--ov), 0.16);
+      background-image: radial-gradient(circle, #fff 0 6px, transparent 6.5px);
+      background-size: 18px 18px;
+      background-repeat: no-repeat;
+      background-position: 0 0;
+      box-shadow: inset 0 0 0 1px var(--border-hairline);
+      transition: background-color 140ms var(--ease), background-position 160ms var(--ease-out), box-shadow 140ms var(--ease);
+    }
+    .st-switch input[type="checkbox"]:checked { background-color: var(--accent); background-position: 12px 0; box-shadow: 0 0 10px -2px var(--accent-glow); }
     .st-preview { border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-app); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     .st-preview p { margin: 0; font-size: var(--t-body); color: var(--text-primary); line-height: 1.55; }
     .st-preview code { font-family: var(--font-mono); font-size: var(--t-ui); background: var(--bg-active); padding: 1px 5px; border-radius: 4px; }
@@ -2094,7 +2475,7 @@
     .route-seg button { height: 22px; padding: 0 9px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--t-meta); cursor: pointer; }
     .route-seg button + button { border-left: 1px solid var(--border-hairline); }
     .route-seg button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
-    .route-seg button[aria-pressed="true"] { background: var(--bg-active-strong); color: var(--text-primary); }
+    .route-seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--border-accent); }
     .route-seg button:disabled { color: var(--text-faint); cursor: default; }
     .route-table { width: 100%; border-collapse: collapse; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
     .route-table th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 2px 8px 2px 0; }
@@ -2103,7 +2484,7 @@
     .route-table tr.cur td { color: var(--text-primary); }
     .route-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: var(--text-faint); }
     .route-dot.ok { background: var(--status-online); }
-    .route-dot.warn { background: var(--warning); }
+    .route-dot.warn { background: linear-gradient(90deg, var(--st-done) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--st-done); }
     .route-dot.err { background: var(--danger); }
     .route-note { font-size: var(--t-meta); color: var(--text-muted); line-height: 1.45; }
     .route-note.err { color: var(--danger); }
@@ -2149,7 +2530,7 @@
     .life-node-head .st-select { height: 22px; font-size: var(--t-meta); }
     .life-meter { height: 4px; border-radius: 2px; background: var(--bg-active); overflow: hidden; }
     .life-meter > span { display: block; height: 100%; background: var(--status-online); }
-    .life-meter.warn > span { background: var(--warning); }
+    .life-meter.warn > span { background: var(--text-primary); }
     .life-meter.err > span { background: var(--danger); }
     .life-table { width: 100%; border-collapse: collapse; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
     .life-table th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 3px 6px; border-bottom: 1px solid var(--border-hairline); white-space: nowrap; }
@@ -2158,34 +2539,236 @@
     .life-table .life-sub { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-family: var(--font-mono); font-size: var(--t-micro); }
     .life-table td.life-num { text-align: right; white-space: nowrap; }
     .life-state { white-space: nowrap; }
-    .life-state.busy { color: var(--warning); }
+    .life-state.busy { color: var(--st-working); }
     .life-state.plan { color: var(--danger); }
     .life-btn { height: 20px; padding: 0 7px; font-size: var(--t-meta); }
     /* ==== /LIFE ==== */
+    /* ==== UI v2 — signal lamps, attention group, motion, command palette ====
+       Status dots everywhere use one hook: <span class="st-dot" data-state="working|asking|done|idle|exited|offline|unknown">.
+       Motion only animates transform / opacity / box-shadow on small elements, only with prefers-reduced-motion:
+       no-preference, and never with html.reduce-motion (设置 → 减少动效). */
+    .st-dot {
+      --dot: var(--st-idle);
+      position: relative;
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--dot);
+      flex-shrink: 0;
+    }
+    .st-dot[data-state="working"] { --dot: var(--st-working); }
+    .st-dot[data-state="asking"] { --dot: var(--st-wait); width: 8px; height: 8px; box-shadow: 0 0 0 3px var(--st-wait-bg); }
+    .st-dot[data-state="done"] { --dot: var(--st-done); }
+    .st-dot[data-state="idle"] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--st-idle); }
+    .st-dot[data-state="exited"] { width: 8px; height: 2px; border-radius: 1px; background: var(--st-offline); }
+    .st-dot[data-state="offline"] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--st-error); }
+    .st-dot[data-state="unknown"] { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); }
+    /* the pulse ring of a waiting dot (drawn by the motion block below) */
+    .st-dot[data-state="asking"]::after,
+    .term-tab-dot.asking::after,
+    .status-chip.asking .term-tab-dot::after {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border-radius: 50%;
+      border: 1.5px solid var(--st-wait);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* ---- Sidebar rows carrying a state (status feed) ---- */
+    .session-item[data-state="asking"] { background: var(--st-wait-tint); color: var(--text-primary); }
+    .session-item[data-state="asking"]:hover { background: var(--st-wait-bg); }
+    .session-item[data-state="asking"].active { background: var(--st-wait-bg); }
+    .session-item[data-state="asking"].active::before { background: var(--st-wait); box-shadow: 0 0 8px var(--st-wait-glow); }
+    .session-item[data-state="done"] .session-title { color: var(--text-primary); font-weight: 600; }
+    .session-item[data-state="exited"], .session-item[data-state="offline"] { color: var(--text-muted); }
+    .session-item .st-dot { margin: 0 1px; }
+    .badge-wait {
+      flex-shrink: 0; display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px;
+      background: var(--st-wait-bg); color: var(--st-wait-ink); font-size: var(--t-micro); font-weight: 650;
+    }
+
+    /* 需要你: pinned group of the sessions waiting for an answer */
+    #needYouGroup, .sidebar-group.need-you {
+      position: relative;
+      margin: 4px 0 8px;
+      padding: 2px 0 4px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(180deg, var(--st-wait-tint), transparent 85%);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-wait) 16%, transparent);
+    }
+    #needYouGroup[hidden] { display: none; }
+    .need-you > .sb-group, .need-you .need-you-head {
+      display: flex; align-items: center; gap: 6px;
+      padding: 7px 10px 3px; color: var(--st-wait-ink); font-size: var(--t-meta); font-weight: 650;
+    }
+    .need-you .count, .need-you .need-you-count {
+      min-width: 16px; height: 16px; padding: 0 5px; border-radius: 999px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--st-wait); color: var(--st-wait-on); font-size: var(--t-micro); font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .need-you .session-item { margin-left: 4px; margin-right: 4px; }
+
+    /* ---- Tab-strip helpers ---- */
+    .term-tab .st-dot { margin-left: 1px; }
+
+    /* ---- Shimmer text: loading states sweep a highlight across the words instead of spinning ---- */
+    .shimmer-text,
+    .cc-tool.is-running > .cc-tool-head .cc-tool-verb,
+    .cc-run-status:not(.is-asking) .cc-run-status-text,
+    .cc-older-btn[disabled] {
+      background-image: linear-gradient(90deg, var(--text-muted) 0%, var(--text-muted) 38%, var(--text-primary) 50%, var(--text-muted) 62%, var(--text-muted) 100%);
+      background-size: 250% 100%;
+      background-position: 0 0;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    /* ---- Command palette (⌘K) ---- */
+    dialog.cmdk {
+      width: min(640px, calc(100vw - 32px));
+      max-width: none;
+      max-height: min(560px, calc(100vh - 120px));
+      margin: 12vh auto auto;
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--bg-surface) 86%, transparent);
+      -webkit-backdrop-filter: blur(20px) saturate(1.5);
+      backdrop-filter: blur(20px) saturate(1.5);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-3), var(--inner-hi), 0 24px 70px -28px var(--accent-glow);
+      overflow: hidden;
+    }
+    dialog.cmdk[open] { display: flex; flex-direction: column; }
+    dialog.cmdk::backdrop { background: color-mix(in srgb, var(--backdrop) 70%, transparent); }
+    .cmdk-head {
+      display: flex; align-items: center; gap: 10px;
+      height: 50px; padding: 0 14px 0 16px; flex-shrink: 0;
+      border-bottom: 1px solid var(--border-hairline);
+    }
+    .cmdk-head > .icon { width: 16px; height: 16px; color: var(--accent); }
+    .cmdk-input {
+      flex: 1; min-width: 0; height: 100%;
+      border: 0; outline: 0; background: transparent;
+      color: var(--text-primary); font: inherit; font-size: calc(15px * var(--fs, 1));
+    }
+    .cmdk-input::placeholder { color: var(--text-muted); }
+    .cmdk-input::-webkit-search-cancel-button { display: none; }
+    .cmdk-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px; scroll-padding: 6px; }
+    .cmdk-group {
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 10px 4px; font-size: var(--t-meta); font-weight: 600; color: var(--text-muted);
+    }
+    .cmdk-group:first-child { padding-top: 4px; }
+    .cmdk-item {
+      position: relative;
+      display: flex; align-items: center; gap: 10px;
+      width: 100%; min-height: 38px; padding: 5px 10px;
+      border: 0; border-radius: var(--radius-md); background: transparent;
+      color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer;
+    }
+    .cmdk-item.is-active {
+      background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--accent) 7%, transparent));
+      color: var(--text-primary);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    }
+    .cmdk-item.is-active::before {
+      content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px; border-radius: 0 2px 2px 0;
+      background: var(--accent); box-shadow: 0 0 8px var(--accent-glow);
+    }
+    .cmdk-ico {
+      position: relative;
+      width: 26px; height: 26px; flex-shrink: 0; border-radius: 7px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--bg-active); color: var(--text-secondary);
+    }
+    .cmdk-ico .icon { width: 14px; height: 14px; }
+    .cmdk-item.is-active .cmdk-ico { background: var(--accent-soft); color: var(--accent); }
+    .cmdk-ico .st-dot { position: absolute; right: -2px; bottom: -2px; box-shadow: 0 0 0 2px var(--bg-surface); }
+    .cmdk-ico .st-dot[data-state="asking"] { box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--st-wait-bg); }
+    .cmdk-node-sw { position: absolute; left: -1px; top: 5px; bottom: 5px; width: 3px; border-radius: 2px; background: var(--node-color, transparent); }
+    .cmdk-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .cmdk-title { font-size: var(--t-ui); font-weight: 500; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cmdk-sub { font-size: var(--t-meta); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cmdk-title mark, .cmdk-sub mark { background: none; color: var(--accent); font-weight: 650; }
+    .cmdk-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-size: var(--t-meta); color: var(--text-muted); }
+    .cmdk-tag { padding: 0 6px; height: 18px; display: inline-flex; align-items: center; border-radius: 999px; background: var(--bg-active); font-size: var(--t-micro); color: var(--text-secondary); }
+    .cmdk-tag.wait { background: var(--st-wait-bg); color: var(--st-wait-ink); font-weight: 650; }
+    .cmdk-tag.on { background: var(--accent-soft); color: var(--accent); }
+    .cmdk-empty { padding: 28px 12px; text-align: center; font-size: var(--t-ui); color: var(--text-muted); }
+    .cmdk-foot {
+      display: flex; align-items: center; gap: 14px; flex-shrink: 0;
+      height: 32px; padding: 0 14px; border-top: 1px solid var(--border-hairline);
+      font-size: var(--t-meta); color: var(--text-muted);
+    }
+    .cmdk-foot span { display: inline-flex; align-items: center; gap: 5px; }
+    .cmdk-foot .cmdk-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+    /* ---- Motion (all of it lives here) ---- */
+    @keyframes takt-breathe { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.82); } }
+    @keyframes takt-ring { 0% { opacity: 0.75; transform: scale(1); } 80%, 100% { opacity: 0; transform: scale(2.6); } }
+    @keyframes takt-pop-in { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: none; } }
+    @keyframes takt-rise-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: none; } }
+    @keyframes takt-drop-in { from { opacity: 0; transform: translateY(-10px) scale(0.98); } to { opacity: 1; transform: none; } }
+    @keyframes takt-fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes takt-tab-in { from { opacity: 0.55; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+    @keyframes takt-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+    @media (prefers-reduced-motion: no-preference) {
+      html:not(.reduce-motion) .st-dot[data-state="working"],
+      html:not(.reduce-motion) .term-tab-dot.working,
+      html:not(.reduce-motion) .status-chip.working .term-tab-dot {
+        animation: takt-breathe 1.6s ease-in-out infinite;
+      }
+      html:not(.reduce-motion) .st-dot[data-state="asking"]::after,
+      html:not(.reduce-motion) .term-tab-dot.asking::after,
+      html:not(.reduce-motion) .status-chip.asking .term-tab-dot::after {
+        animation: takt-ring 1.8s var(--ease-out) infinite;
+      }
+      html:not(.reduce-motion) .shimmer-text,
+      html:not(.reduce-motion) .cc-tool.is-running > .cc-tool-head .cc-tool-verb,
+      html:not(.reduce-motion) .cc-run-status:not(.is-asking) .cc-run-status-text,
+      html:not(.reduce-motion) .cc-older-btn[disabled] {
+        animation: takt-shimmer 1.9s linear infinite;
+      }
+      html:not(.reduce-motion) .tag-menu:not([hidden]) { animation: takt-pop-in 140ms var(--ease-out); }
+      html:not(.reduce-motion) dialog.ag-dialog[open] { animation: takt-rise-in 170ms var(--ease-out); }
+      html:not(.reduce-motion) dialog.ag-dialog[open]::backdrop,
+      html:not(.reduce-motion) dialog.cmdk[open]::backdrop { animation: takt-fade-in 160ms var(--ease-out); }
+      html:not(.reduce-motion) dialog.cmdk[open] { animation: takt-drop-in 150ms var(--ease-out); }
+      html:not(.reduce-motion) .term-tab.active { animation: takt-tab-in 150ms var(--ease-out); }
+      /* nothing animates where it can't be seen */
+      .panel-left.collapsed *, .project-group.collapsed .session-items * { animation-play-state: paused !important; }
+    }
+    /* ==== /UI v2 ==== */
   </style>
 <script>
 /* TAKT appearance module: theme / accent / font / layout settings, persisted in localStorage. */
 (function () {
   var KEY = 'takt_appearance';
   var DEFAULTS = { theme: 'graphite', accent: '', uiSize: 13, chatSize: 100, termSize: 13, termLH: 1.4,
-    sans: 'inter', mono: 'jetbrains', cursor: 'block', blink: true, radius: 8, width: 820, motion: false, density: 'comfortable' };
+    sans: 'system', mono: 'jetbrains', cursor: 'block', blink: true, radius: 8, width: 780, motion: false, density: 'comfortable' };
   var THEMES = [
-    { id: 'graphite', name: '石墨', bg: '#0d0d0d', side: '#080809', bar: '#ececef', dark: true },
+    { id: 'graphite', name: '石墨', bg: '#121519', side: '#0d1014', bar: '#7c9cff', dark: true },
     { id: 'midnight', name: '午夜', bg: '#0d1324', side: '#080c19', bar: '#8ab4ff', dark: true },
-    { id: 'light',    name: '浅色', bg: '#ffffff', side: '#f3f3f5', bar: '#18181b', dark: false },
-    { id: 'paper',    name: '纸张', bg: '#faf6ee', side: '#f2ecdf', bar: '#b45f2a', dark: false },
-    { id: 'system',   name: '跟随系统', bg: 'linear-gradient(90deg,#0d0d0d 50%,#fff 50%)', side: 'transparent', bar: '#888', dark: true }
+    { id: 'light',    name: '浅色', bg: '#fafbfc', side: '#edf0f4', bar: '#3b5bdb', dark: false },
+    { id: 'paper',    name: '纸张', bg: '#faf6ee', side: '#f2ecdf', bar: '#2f5bb7', dark: false },
+    { id: 'system',   name: '跟随系统', bg: 'linear-gradient(90deg,#121519 50%,#fafbfc 50%)', side: 'transparent', bar: '#7c9cff', dark: true }
   ];
-  var ACCENTS = ['#4f8cff', '#8b5cf6', '#14b8a6', '#22c55e', '#f59e0b', '#f43f5e'];
+  // no amber / green / red swatches: those colours are status lamps (waiting / done / error)
+  var ACCENTS = ['#7c9cff', '#a78bfa', '#2dd4bf', '#e2e5ea'];
   var SANS = {
-    inter:   ['Inter（默认）', '"Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif'],
-    system:  ['系统字体', 'system-ui, -apple-system, "PingFang SC", "Segoe UI", sans-serif'],
+    system:  ['系统字体（默认）', '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif'],
+    inter:   ['Inter', '"Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif'],
     pingfang:['苹方 / 黑体', '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'],
     rounded: ['圆体', '"SF Pro Rounded", "Hiragino Maru Gothic ProN", "PingFang SC", sans-serif'],
     serif:   ['衬线体', '"Songti SC", "Source Han Serif SC", Georgia, "Times New Roman", serif']
   };
   var MONO = {
-    jetbrains: ['JetBrains Mono（默认）', '"JetBrains Mono", "SF Mono", "Menlo", "Monaco", monospace'],
+    jetbrains: ['JetBrains Mono（默认）', '"JetBrains Mono", "SF Mono", ui-monospace, "Menlo", "Monaco", Consolas, "DejaVu Sans Mono", "Liberation Mono", "PingFang SC", "Noto Sans SC", monospace'],
     sfmono:    ['SF Mono', '"SF Mono", "Menlo", "Monaco", monospace'],
     menlo:     ['Menlo', '"Menlo", "Monaco", monospace'],
     fira:      ['Fira Code', '"Fira Code", "Fira Mono", "Menlo", monospace'],
@@ -2213,8 +2796,15 @@
   function mix(a, b, t) { return a.map(function (v, i) { return v + (b[i] - v) * t; }); }
   function lum(a) { var c = a.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 
+  var switchRaf = 0;
   function apply(silent) {
     var root = document.documentElement, st = root.style, t = resolved();
+    // every token flips in the same frame: transitions are off until two frames later (no smeared cross-fade)
+    if (root.getAttribute('data-theme') !== t && window.requestAnimationFrame) {
+      root.classList.add('theme-switching');
+      cancelAnimationFrame(switchRaf);
+      switchRaf = requestAnimationFrame(function () { switchRaf = requestAnimationFrame(function () { root.classList.remove('theme-switching'); }); });
+    }
     root.setAttribute('data-theme', t);
     root.classList.toggle('reduce-motion', !!S.motion);
     root.setAttribute('data-density', S.density === 'compact' ? 'compact' : 'comfortable');
@@ -2225,8 +2815,8 @@
     st.setProperty('--radius-xs', Math.round(r * 0.5) + 'px');
     st.setProperty('--radius-sm', Math.round(r * 0.75) + 'px');
     st.setProperty('--radius-md', r + 'px');
-    st.setProperty('--radius-lg', Math.round(r * 1.25) + 'px');
-    st.setProperty('--font-sans', (SANS[S.sans] || SANS.inter)[1]);
+    st.setProperty('--radius-lg', Math.round(r * 1.5) + 'px');
+    st.setProperty('--font-sans', (SANS[S.sans] || SANS.system)[1]);
     st.setProperty('--font-mono', (MONO[S.mono] || MONO.jetbrains)[1]);
     ['--accent', '--accent-hover', '--accent-bright', '--accent-soft', '--accent-ink'].forEach(function (p) { st.removeProperty(p); });
     if (/^#[0-9a-fA-F]{6}$/.test(S.accent)) {
@@ -2271,7 +2861,7 @@
     }).join('');
     $('stSwatches').innerHTML = '<button type="button" class="st-sw st-sw--auto" data-accent="" title="主题默认" aria-pressed="false"></button>' +
       ACCENTS.map(function (c) { return '<button type="button" class="st-sw" data-accent="' + c + '" title="' + c + '" style="background:' + c + '" aria-pressed="false"></button>'; }).join('') +
-      '<input type="color" class="st-color" id="stColor" title="自定义颜色" value="#4f8cff" />';
+      '<input type="color" class="st-color" id="stColor" title="自定义颜色" value="#7c9cff" />';
     function opts(map) { return Object.keys(map).map(function (k) { return '<option value="' + k + '">' + map[k][0] + '</option>'; }).join(''); }
     $('stSans').innerHTML = opts(SANS); $('stMono').innerHTML = opts(MONO);
     $('stThemes').addEventListener('click', function (e) { var b = e.target.closest('[data-theme-id]'); if (b) window.TaktAppearance.set({ theme: b.dataset.themeId }); });
@@ -2321,7 +2911,7 @@
             <span>TAKT</span>
           </div>
           <div class="header-actions">
-            <button class="btn btn-icon btn-ghost" id="btnSidebarSearch" type="button" title="搜索对话 (⌘K)" aria-label="搜索对话">
+            <button class="btn btn-icon btn-ghost" id="btnSidebarSearch" type="button" title="筛选侧栏对话（⌘K 打开命令面板）" aria-label="筛选侧栏对话">
               <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
             </button>
             <button class="btn btn-icon btn-ghost" id="btnSidebarMenu" type="button" title="更多" aria-label="侧栏更多操作">
@@ -2466,6 +3056,7 @@
 
           <div class="empty-term-placeholder" id="emptyTermPlaceholder">
             <div class="home">
+              <span class="home-mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
               <div class="home-title" id="homeTitle">准备做什么？</div>
               <div class="home-sub">每个标签页对应远端的一个 tmux 会话，断网或关闭应用后都能原样恢复。</div>
               <div class="home-actions">
@@ -2478,6 +3069,7 @@
                   <span id="btnStartDefaultSessionLabel">打开工作区终端</span>
                 </button>
               </div>
+              <div class="home-hint"><kbd>⌘K</kbd><button type="button" id="btnHomeCmdk">命令面板</button><span>· 搜索标签页、对话、项目和机器</span></div>
               <div class="home-cards">
                 <div class="home-card">
                   <div class="home-card-h">最近对话</div>
@@ -2578,6 +3170,9 @@
     <!-- 4. BOTTOM STATUS BAR -->
     <footer class="status-bar">
       <div class="status-group">
+        <!-- one pill per machine: link dot · name · route · latency (renderStatusNodes) -->
+        <div class="status-nodes" id="statusNodes"></div>
+        <span class="status-div" aria-hidden="true"></span>
         <div class="status-pill" id="pillSsh" title="SSH 连接">
           <span class="status-dot" id="dotSsh"></span>
           <span id="textSsh">SSH 检测中</span>
@@ -2665,7 +3260,7 @@
           </div>
           <label class="st-row"><span>圆角</span><input type="range" id="stRadius" min="0" max="16" step="1" /><output id="stRadiusV"></output></label>
           <label class="st-row"><span>对话宽度</span><input type="range" id="stWidth" min="560" max="1200" step="20" /><output id="stWidthV"></output></label>
-          <label class="st-switch"><span>减少动画</span><input type="checkbox" id="stMotion" /></label>
+          <label class="st-switch"><span>减少动效<small>关闭呼吸灯、脉冲、光晕和弹出动画</small></span><input type="checkbox" id="stMotion" /></label>
           <label class="st-switch"><span>终端光标闪烁</span><input type="checkbox" id="stBlink" /></label>
         </div>
         <div class="st-sec">
@@ -2841,6 +3436,19 @@
   </dialog>
   <!-- ==== end 项目流转 ==== -->
 
+  <!-- ==== COMMAND PALETTE (⌘K): logic in the "COMMAND PALETTE" script block ==== -->
+  <dialog id="cmdkDialog" class="cmdk" aria-label="命令面板">
+    <div class="cmdk-head">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+      <input type="search" class="cmdk-input" id="cmdkInput" placeholder="搜索标签页、对话、项目、机器或命令…" autocomplete="off" spellcheck="false"
+        role="combobox" aria-expanded="true" aria-controls="cmdkList" aria-autocomplete="list" />
+      <kbd>esc</kbd>
+    </div>
+    <div class="cmdk-list scroller" id="cmdkList" role="listbox" aria-label="结果"></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>⌘K</kbd> 开关</span><span class="cmdk-count" id="cmdkCount"></span></div>
+  </dialog>
+  <!-- ==== /COMMAND PALETTE ==== -->
+
   <div class="toast-msg" id="toastMsg"></div>
 
   <!-- ==== SSH route selection (server/route-selector.js): window.taktRoutes ====
@@ -3004,7 +3612,21 @@
         if (probeBtn && !probeBtn.disabled) act({ probe: true });
       });
 
-      window.taktRoutes = { update, label, hint, renderEditor, refresh: () => load(false) };
+      // { route, label, p50, relayed, mode } of a node, or null (status bar node pills)
+      function get(nodeId) {
+        return compact[nodeId] || null;
+      }
+      // Pin a node's route (自动 / 直连 / Tailscale) from outside the node dialog (command palette)
+      async function setMode(nodeId, mode) {
+        const res = await fetch('/api/routes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId, mode }) });
+        const data = await res.json();
+        if (!data || !data.ok) throw new Error((data && data.error) || '操作失败');
+        absorb(data);
+        if (editorNodeId === nodeId) render();
+        return data;
+      }
+
+      window.taktRoutes = { update, label, hint, get, setMode, modeText: MODE_TEXT, renderEditor, refresh: () => load(false) };
     })();
   </script>
   <!-- ==== end SSH route selection ==== -->
@@ -4415,12 +5037,7 @@
           if (first) first.click();
         }
       });
-      document.addEventListener('keydown', (e) => {
-        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
-          e.preventDefault();
-          openSidebarSearch();
-        }
-      });
+      // ⌘K opens the command palette (COMMAND PALETTE block); the search button filters the sidebar
 
       document.getElementById('btnSidebarNew').addEventListener('click', () => {
         const tgt = newConversationTarget();
@@ -6095,6 +6712,42 @@
       // ============================================================================
       // 10. Status Bar Polling & Controls
       // ============================================================================
+      // One pill per machine: link dot (● direct, ◐ relayed or slow, ○ down) · name · route · p50 latency.
+      // st = /api/status payload, null when the local server is unreachable (then the SSH pill speaks alone).
+      let statusNodesSig = '';
+      function renderStatusNodes(st) {
+        const box = document.getElementById('statusNodes');
+        const pillSsh = document.getElementById('pillSsh');
+        if (!box) return;
+        const list = st ? nodesData.filter((n) => n.enabled !== false && n.sshHost) : [];
+        const live = st ? Object.values(st.nodesStatus || {}) : [];
+        const rows = list.map((n) => {
+          const ns = live.find((x) => x && (x.id === n.id || (x.sshHost && x.sshHost === n.sshHost))) || null;
+          const r = (st.routes && st.routes[n.id]) || null;
+          const online = ns ? Boolean(ns.online) : Boolean(n.online || r);
+          const lat = r && r.p50 != null ? r.p50 : (ns && ns.pingMs) || null;
+          const route = r ? (r.route === 'tailscale' ? 'Tailscale' : r.route === 'direct' ? '直连' : r.route) : '';
+          const shape = !online ? 'down' : (r && r.relayed) || (lat != null && lat >= 300) ? 'relay' : 'direct';
+          const name = n.badge || n.name || n.id;
+          const tip = !online
+            ? `${name}：离线${n.sshHost ? ` · ${n.sshHost}` : ''}`
+            : `${name}：${route ? `经 ${route}${r && r.relayed ? ' 中继' : ''}` : 'SSH'}${lat != null ? `，延迟 ${lat}ms` : ''}${r && r.mode && r.mode !== 'auto' ? '（手动线路）' : ''}${ns && ns.mcpOk === false ? '\nMCP 隧道断开' : ''}`;
+          return { id: n.id, name, online, lat, route, shape, relayed: Boolean(r && r.relayed), tip };
+        });
+        const sig = JSON.stringify(rows);
+        if (pillSsh) pillSsh.hidden = rows.length > 0;
+        if (sig === statusNodesSig) return;
+        statusNodesSig = sig;
+        box.innerHTML = rows.map((x) => `<button type="button" class="node-link${x.online ? '' : ' is-down'}" data-node-id="${escapeHtml(x.id)}" title="${escapeHtml(x.tip)}\n点击管理这台机器和线路">` +
+          `<span class="link-dot ${x.shape}"></span><b>${escapeHtml(x.name)}</b>` +
+          (x.online ? `${x.route ? `<span class="route">${escapeHtml(x.route)}</span>` : ''}${x.lat != null ? `<span class="lat">${x.lat}ms</span>` : ''}${x.relayed ? '<span class="relay-tag">中继</span>' : ''}` : '<span>离线</span>') +
+          '</button>').join('');
+      }
+      document.getElementById('statusNodes').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-node-id]');
+        if (b) openNodeManagerModal(b.dataset.nodeId);
+      });
+
       let lastAutoHealAt = 0;
       let autoHealInFlight = false;
       async function pollStatusBar() {
@@ -6124,6 +6777,7 @@
             : 'SSH 断开 · 重连中';
           lastNodesStatus = st.nodesStatus || {};
           if (window.taktRoutes) window.taktRoutes.update(st.routes);
+          renderStatusNodes(st);
           const nodeLines = Object.values(st.nodesStatus || {}).map((n) =>
             `${n.online ? '●' : '○'} ${n.sshHost || n.id || ''}${n.online ? `  ${n.pingMs || '--'}ms` : '  离线'}${n.mcpOk === false ? '  MCP 断开' : ''}${window.taktRoutes ? window.taktRoutes.hint(n.id, '  线路 ') : ''}`);
           document.getElementById('pillSsh').title = nodeLines.length
@@ -6183,6 +6837,7 @@
           summary.title = `已启用机器 ${enabledCount}/${nodesData.length || 1}\n打开的标签页 ${tabs.size}\n远端 Claude 进程 ${st.ssh.remoteCliProcesses || 0}\n终端引擎：${terminalEngine === 'native' ? 'SwiftTerm（原生）' : 'xterm.js（网页）'}`;
         } catch {
           // Never leave stale green lights when local workbench server (:3080) is unreachable!
+          renderStatusNodes(null);
           if (dotSsh) dotSsh.className = 'status-dot err';
           if (textSsh) textSsh.textContent = '后台服务离线 · 正在拉起';
           if (dotMcp) dotMcp.className = 'status-dot err';
@@ -7774,6 +8429,371 @@
       setTimeout(lifePoll, 3000);
       setInterval(lifePoll, 60000);
       // ==== /LIFE ===================================================================
+
+      // ==== COMMAND PALETTE (⌘K) =====================================================================
+      // Fuzzy search over open tabs, sidebar conversations, projects, machines and commands. Every entry runs an
+      // existing function (activateTerminalTab, openSessionFromSidebar, startNewConversationInProject, …).
+      // Markup: #cmdkDialog · styles: .cmdk-* in the "UI v2" style block.
+      const cmdk = (() => {
+        const dlg = document.getElementById('cmdkDialog');
+        const input = document.getElementById('cmdkInput');
+        const listEl = document.getElementById('cmdkList');
+        const countEl = document.getElementById('cmdkCount');
+        const RECENT_KEY = 'takt_cmdk_recent';
+        const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+        const ico = (d) => '<svg class="icon" viewBox="0 0 24 24">' + d + '</svg>';
+        const I = {
+          term: ico('<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>'),
+          chat: ico('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
+          folder: ico('<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'),
+          server: ico('<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>'),
+          plus: ico('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'),
+          close: ico('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>'),
+          edit: ico('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>'),
+          copy: ico('<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>'),
+          life: ico('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
+          gear: ico('<circle cx="12" cy="12" r="3"/><path d="M12 1v3M12 20v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M1 12h3M20 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
+          moon: ico('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
+          sun: ico('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+          route: ico('<circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h6.5a3.5 3.5 0 0 0 0-7h-5a3.5 3.5 0 0 1 0-7H16"/>'),
+          refresh: ico('<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>'),
+          panel: ico('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>'),
+          external: ico('<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>'),
+          motion: ico('<path d="M5 12h3l2-5 4 10 2-5h3"/>'),
+          desktop: ico('<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>'),
+        };
+        let items = [];
+        let view = [];
+        let active = 0;
+
+        function loadRecent() {
+          try { const a = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []; } catch { return []; }
+        }
+        function pushRecent(id) {
+          const a = loadRecent().filter((x) => x !== id);
+          a.unshift(id);
+          try { localStorage.setItem(RECENT_KEY, JSON.stringify(a.slice(0, 24))); } catch {}
+        }
+        // tab dot from the tab's own status, in the shared .st-dot vocabulary
+        function tabState(t) {
+          const cls = tabStatus(t).cls.trim();
+          return cls === 'working' ? 'working' : cls === 'asking' ? 'asking' : cls === 'off' ? 'exited' : 'idle';
+        }
+        function nodeName(nodeId) {
+          const n = getNodeInfo(nodeId);
+          return n.badge || n.name || n.id || '';
+        }
+
+        function build() {
+          const out = [];
+          const add = (it) => out.push(it);
+          const multiNode = nodesData.length > 1;
+          const at = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
+
+          for (const t of tabs.values()) {
+            const st = tabState(t);
+            add({
+              id: 'tab:' + t.tabId, group: '标签页', icon: t.viewMode === 'chat' ? I.chat : I.term, state: st,
+              title: t.title || tabProjectName(t),
+              sub: [tabProjectName(t), multiNode ? nodeName(t.nodeId) : '', t.cwd].filter(Boolean).join(' · '),
+              tag: t.tabId === activeTabId ? '当前' : (st === 'asking' ? '等你确认' : ''), tagCls: st === 'asking' ? 'wait' : 'on',
+              weight: 14, run: () => activateTerminalTab(t.tabId),
+            });
+          }
+
+          const tgt = newConversationTarget();
+          add({ id: 'act:new', group: '命令', icon: I.plus, title: '新建对话', sub: '在 ' + tgt.name + (multiNode && tgt.badge ? ' · ' + tgt.badge : '') + ' · ' + tgt.path, kw: 'new conversation claude xinjian',
+            weight: 6, run: () => startNewConversationInProject(tgt.path, tgt.name, tgt.nodeId) });
+          if (at) {
+            const toChat = at.viewMode !== 'chat';
+            add({ id: 'act:view', group: '命令', icon: toChat ? I.chat : I.term, title: toChat ? '切换到对话视图' : '切换到终端视图', sub: at.title || tabProjectName(at), kbd: '⌘E', kw: 'toggle view terminal chat 终端 对话 qiehuan',
+              weight: 5, run: () => toggleDocktermChatMode(at.tabId) });
+            add({ id: 'act:rename', group: '命令', icon: I.edit, title: '重命名对话', sub: at.title || tabProjectName(at), kw: 'rename title chongmingming',
+              run: () => openRenameSessionModal(at.tabId, at.title, at.nodeId) });
+            add({ id: 'act:close', group: '命令', icon: I.close, title: '关闭标签页', sub: (at.title || tabProjectName(at)) + ' · 同时结束远端 tmux 会话', kw: 'close tab guanbi',
+              run: () => closeTerminalTab(at.tabId) });
+            const folder = foldersData.find((f) => f.nodeId === at.nodeId && f.path === at.cwd);
+            if (folder && folder.path !== folder.remoteWorkDir) {
+              add({ id: 'act:xfer', group: '命令', icon: I.copy, title: '复制到其他机器（项目流转）', sub: folderDisplayName(folder) + (multiNode ? ' · ' + nodeName(folder.nodeId) : ''), kw: 'transfer copy move project liuzhuan',
+                run: () => openProjectTransferDialog(folder) });
+            }
+            add({ id: 'act:systerm', group: '命令', icon: I.external, title: '在 Terminal.app 中打开当前会话', sub: at.title || tabProjectName(at), kw: 'terminal app system',
+              run: () => popCurrentSessionInSystemTerminal() });
+          }
+          for (const n of nodesData) {
+            if (!n.sshHost || n.enabled === false) continue;
+            add({ id: 'act:term:' + n.id, group: '命令', icon: I.term, title: '打开终端：' + (n.badge || n.name || n.id) + ' 工作区', sub: (n.remoteWorkDir || '/root/work'), kw: 'open terminal workspace dakai zhongduan',
+              run: () => startNewConversationInProject(n.remoteWorkDir || '/root/work', n.localWorkAlias || 'work', n.id) });
+          }
+          add({ id: 'act:life', group: '命令', icon: I.life, title: '会话管理', sub: '空闲会话回收 · 节点内存 · 自动关闭', kw: 'session manager memory huihua guanli', run: () => lifeOpenDialog() });
+          add({ id: 'act:settings', group: '命令', icon: I.gear, title: '外观与偏好设置', sub: '主题 · 强调色 · 字体 · 布局', kw: 'settings appearance preferences shezhi waiguan',
+            run: () => document.getElementById('btnSettings').click() });
+          const S = window.TaktAppearance.get();
+          const theme = document.documentElement.getAttribute('data-theme');
+          const dark = theme === 'graphite' || theme === 'midnight';
+          add({ id: 'act:theme', group: '命令', icon: dark ? I.sun : I.moon, title: dark ? '切换主题：浅色' : '切换主题：深色', sub: '当前：' + (dark ? '深色' : '浅色'), kw: 'theme dark light zhuti',
+            run: () => window.TaktAppearance.set({ theme: dark ? 'light' : 'graphite' }) });
+          add({ id: 'act:motion', group: '命令', icon: I.motion, title: S.motion ? '减少动效：关闭' : '减少动效：开启', sub: S.motion ? '恢复呼吸灯、脉冲和弹出动画' : '关闭呼吸灯、脉冲和弹出动画', kw: 'reduce motion animation dongxiao',
+            run: () => window.TaktAppearance.set({ motion: !S.motion }) });
+          add({ id: 'act:nodes', group: '命令', icon: I.server, title: '管理机器', sub: '节点 · SSH · 线路 · 同步目录', kw: 'machines nodes manage jiqi', run: () => openNodeManagerModal() });
+          add({ id: 'act:refresh', group: '命令', icon: I.refresh, title: '刷新对话列表', sub: '重新扫描每台机器的会话', kw: 'refresh reload shuaxin', run: () => loadProjectTree(true) });
+          add({ id: 'act:left', group: '命令', icon: I.panel, title: '折叠 / 展开左侧栏', kw: 'sidebar toggle cebian', run: () => document.getElementById('btnToggleLeftPanel').click() });
+          add({ id: 'act:right', group: '命令', icon: I.panel, title: '折叠 / 展开右侧文件栏', kw: 'files panel toggle wenjian', run: () => document.getElementById('btnToggleRightPanel').click() });
+          add({ id: 'act:rdp', group: '命令', icon: I.desktop, title: '远程桌面', kw: 'remote desktop vnc yuancheng', run: () => openRemoteDesktopModal() });
+
+          // SSH route per node (自动 / 直连 / Tailscale): listed while searching
+          const R = window.taktRoutes;
+          if (R && R.setMode) {
+            for (const n of nodesData) {
+              if (!n.sshHost || n.enabled === false) continue;
+              const cur = R.get(n.id);
+              const name = n.badge || n.name || n.id;
+              for (const mode of ['auto', 'direct', 'tailscale']) {
+                add({ id: 'route:' + n.id + ':' + mode, group: '线路', icon: I.route, searchOnly: true,
+                  title: '线路：' + name + ' → ' + R.modeText[mode], sub: cur ? '当前 ' + cur.label + (cur.mode && cur.mode !== 'auto' ? '（手动）' : '（自动）') : '尚未测速',
+                  tag: cur && (cur.mode || 'auto') === mode ? '已选' : '', tagCls: 'on', kw: 'route line ssh xianlu ' + mode,
+                  run: () => R.setMode(n.id, mode)
+                    .then(() => { showToast(name + ' 线路：' + R.modeText[mode] + '（已打开的终端下次重连时生效）', 3200); runStatusPoll(); })
+                    .catch((err) => showToast('切换线路失败：' + err.message, 3200)) });
+              }
+            }
+          }
+
+          // conversations (the sidebar's sessions); the ones open in a tab are listed as tabs
+          const rows = [];
+          for (const f of foldersData) for (const s of (f.sessions || [])) rows.push({ s, f });
+          rows.sort((a, b) => (b.s.updatedAt || 0) - (a.s.updatedAt || 0));
+          rows.forEach(({ s, f }, i) => {
+            if (lifeFindTabForConversation(s.nodeId || f.nodeId, s.id)) return;
+            add({
+              id: 'sess:' + (s.nodeId || f.nodeId) + ':' + s.id, group: '对话', icon: I.chat, recentRank: i,
+              title: cleanSessionTitle(s.title, s.id),
+              sub: [folderDisplayName(f), multiNode ? (f.nodeBadge || nodeName(f.nodeId)) : '', formatRelativeTime(s.updatedAt)].filter(Boolean).join(' · '),
+              kw: s.lastPrompt ? String(s.lastPrompt).slice(0, 200) : '',
+              run: () => openSessionFromSidebar(s, f),
+            });
+          });
+
+          for (const f of foldersData) {
+            const key = getFolderKey(f);
+            const name = folderDisplayName(f);
+            add({ id: 'proj:' + key, group: '项目', icon: I.folder, searchOnly: true, title: name, sub: (multiNode ? nodeName(f.nodeId) + ' · ' : '') + f.path + ' · ' + (f.sessions || []).length + ' 个对话',
+              tag: '新建对话', tagCls: '', kw: 'project xiangmu',
+              run: () => startNewConversationInProject(f.path, name, f.nodeId) });
+            if (f.path !== f.remoteWorkDir) {
+              add({ id: 'xfer:' + key, group: '项目', icon: I.copy, searchOnly: true, title: '复制「' + name + '」到其他机器', sub: '项目流转' + (multiNode ? ' · 从 ' + nodeName(f.nodeId) : ''), kw: 'transfer copy move liuzhuan',
+                run: () => openProjectTransferDialog(f) });
+            }
+          }
+
+          for (const n of nodesData) {
+            const r = window.taktRoutes && window.taktRoutes.get(n.id);
+            add({ id: 'node:' + n.id, group: '机器', icon: I.server, state: n.online ? 'done' : (n.sshHost ? 'offline' : 'unknown'),
+              title: (n.badge || n.id) + (n.name && n.name !== n.badge ? '  ' + n.name : ''),
+              sub: [n.sshHost || '未绑定 SSH', n.online ? '在线' : (n.sshHost ? '离线' : '未接入'), r ? r.label : ''].filter(Boolean).join(' · '),
+              kw: 'machine node server jiqi', run: () => openNodeManagerModal(n.id) });
+          }
+          return out;
+        }
+
+        // ---- fuzzy matching: every query word must match (substring scores best, then a tight subsequence) ----
+        function matchWord(w, s) {
+          const i = s.indexOf(w);
+          if (i >= 0) {
+            const edge = i === 0 ? 40 : /[\s/·_\-.:(（「]/.test(s[i - 1]) ? 22 : 0;
+            const idx = [];
+            for (let k = i; k < i + w.length; k++) idx.push(k);
+            return { score: 100 + edge + w.length * 3 - Math.min(i, 40) * 0.4, idx };
+          }
+          let pos = 0;
+          let last = -1;
+          let gaps = 0;
+          const idx = [];
+          for (const ch of w) {
+            const j = s.indexOf(ch, pos);
+            if (j < 0) return null;
+            if (last >= 0) gaps += j - last - 1;
+            idx.push(j);
+            last = j;
+            pos = j + 1;
+          }
+          if (gaps > w.length * 5 + 8) return null;
+          return { score: 45 + w.length * 2 - gaps * 1.5, idx };
+        }
+        function score(it, words) {
+          const title = it.title.toLowerCase();
+          const hay = [title, String(it.sub || '').toLowerCase(), String(it.kw || '').toLowerCase(), it.group].join('\n');
+          let total = 0;
+          const hit = new Set();
+          for (const w of words) {
+            const inTitle = matchWord(w, title);
+            const any = inTitle || matchWord(w, hay);
+            if (!any) return null;
+            total += any.score + (inTitle ? 25 : 0);
+            if (inTitle) inTitle.idx.forEach((k) => hit.add(k));
+          }
+          return { score: total, hit };
+        }
+        function mark(text, hit) {
+          if (!hit || !hit.size) return escapeHtml(text);
+          let out = '';
+          let open = false;
+          for (let i = 0; i < text.length; i++) {
+            const on = hit.has(i);
+            if (on && !open) { out += '<mark>'; open = true; }
+            if (!on && open) { out += '</mark>'; open = false; }
+            out += escapeHtml(text[i]);
+          }
+          return open ? out + '</mark>' : out;
+        }
+
+        function compute(q) {
+          const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+          const recent = loadRecent();
+          const rIdx = new Map(recent.map((id, i) => [id, i]));
+          if (!words.length) {
+            const byId = new Map(items.map((it) => [it.id, it]));
+            const seen = new Set();
+            const groups = [];
+            const take = (name, list) => {
+              const l = list.filter((it) => it && !seen.has(it.id));
+              l.forEach((it) => seen.add(it.id));
+              if (l.length) groups.push({ name, list: l });
+            };
+            take('最近使用', recent.map((id) => byId.get(id)).filter((it) => it && !it.searchOnly).slice(0, 5));
+            take('标签页', items.filter((it) => it.group === '标签页'));
+            take('命令', items.filter((it) => it.group === '命令' && /^act:(new|view|rename|close|xfer|life|settings|theme|nodes)$/.test(it.id)));
+            take('对话', items.filter((it) => it.group === '对话').slice(0, 6));
+            take('机器', items.filter((it) => it.group === '机器'));
+            return groups;
+          }
+          const scored = [];
+          for (const it of items) {
+            const m = score(it, words);
+            if (!m) continue;
+            let s = m.score + (it.weight || 0);
+            if (rIdx.has(it.id)) s += 40 - Math.min(rIdx.get(it.id), 20) * 1.5;
+            if (it.recentRank != null) s += Math.max(0, 12 - it.recentRank * 0.25);
+            scored.push({ it, s, hit: m.hit });
+          }
+          scored.sort((a, b) => b.s - a.s);
+          return [{ name: '', list: scored.slice(0, 80).map((x) => Object.assign({}, x.it, { hit: x.hit })) }];
+        }
+
+        function render() {
+          const q = input.value.trim();
+          const groups = compute(q);
+          view = [];
+          let out = '';
+          for (const g of groups) {
+            if (g.name) out += '<div class="cmdk-group" role="presentation">' + escapeHtml(g.name) + '</div>';
+            for (const it of g.list) {
+              const i = view.length;
+              view.push(it);
+              const dot = it.state ? '<span class="st-dot" data-state="' + it.state + '"></span>' : '';
+              const tag = it.tag ? '<span class="cmdk-tag ' + (it.tagCls || '') + '">' + escapeHtml(it.tag) + '</span>' : '';
+              const right = (q && !it.tag ? '<span>' + escapeHtml(it.group) + '</span>' : '') + tag + (it.kbd ? '<kbd>' + escapeHtml(it.kbd) + '</kbd>' : '');
+              out += '<button type="button" class="cmdk-item" role="option" tabindex="-1" id="cmdk-opt-' + i + '" data-i="' + i + '">' +
+                '<span class="cmdk-ico">' + it.icon + dot + '</span>' +
+                '<span class="cmdk-txt"><span class="cmdk-title">' + mark(it.title, it.hit) + '</span>' +
+                (it.sub ? '<span class="cmdk-sub">' + escapeHtml(it.sub) + '</span>' : '') + '</span>' +
+                (right ? '<span class="cmdk-right">' + right + '</span>' : '') + '</button>';
+            }
+          }
+          listEl.innerHTML = out || '<div class="cmdk-empty">没有匹配「' + escapeHtml(q) + '」的结果</div>';
+          countEl.textContent = view.length ? view.length + ' 项' : '';
+          listEl.scrollTop = 0;
+          setActive(0);
+        }
+        function setActive(i) {
+          if (!view.length) { input.removeAttribute('aria-activedescendant'); return; }
+          active = (i + view.length) % view.length;
+          const prev = listEl.querySelector('.cmdk-item.is-active');
+          if (prev) { prev.classList.remove('is-active'); prev.setAttribute('aria-selected', 'false'); }
+          const el = listEl.querySelector('[data-i="' + active + '"]');
+          if (el) {
+            el.classList.add('is-active');
+            el.setAttribute('aria-selected', 'true');
+            el.scrollIntoView({ block: 'nearest' });
+            input.setAttribute('aria-activedescendant', el.id);
+          }
+        }
+        function runAt(i) {
+          const it = view[i];
+          if (!it) return;
+          pushRecent(it.id);
+          close();
+          // after the dialog is gone, so a dialog the action opens isn't stacked on this one
+          requestAnimationFrame(() => {
+            try { it.run(); } catch (err) { console.error(err); showToast('操作失败：' + err.message); }
+          });
+        }
+        function open() {
+          if (dlg.open) return;
+          closeTagMenu();
+          items = build();
+          input.value = '';
+          render();
+          dlg.showModal();
+          input.focus();
+        }
+        function close() {
+          if (dlg.open) dlg.close();
+        }
+        function toggle() {
+          if (dlg.open) close();
+          else open();
+        }
+
+        input.addEventListener('input', render);
+        input.addEventListener('keydown', (e) => {
+          if (e.isComposing) return;
+          if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) { e.preventDefault(); setActive(active + 1); }
+          else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) { e.preventDefault(); setActive(active - 1); }
+          else if (e.key === 'PageDown') { e.preventDefault(); setActive(Math.min(view.length - 1, active + 8)); }
+          else if (e.key === 'PageUp') { e.preventDefault(); setActive(Math.max(0, active - 8)); }
+          else if (e.key === 'Enter') { e.preventDefault(); runAt(active); }
+          else if (e.key === 'Escape') { e.preventDefault(); close(); }
+        });
+        listEl.addEventListener('click', (e) => {
+          const b = e.target.closest('.cmdk-item');
+          if (b) runAt(Number(b.dataset.i));
+        });
+        // the pointer picks the row under it only when it moves (rows scrolling under a still pointer don't steal it)
+        listEl.addEventListener('mousemove', (e) => {
+          const b = e.target.closest('.cmdk-item');
+          if (b && Number(b.dataset.i) !== active) setActive(Number(b.dataset.i));
+        });
+        dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+        document.addEventListener('keydown', (e) => {
+          if ((e.metaKey || (e.ctrlKey && !isMac)) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            toggle();
+          }
+        });
+        document.getElementById('btnHomeCmdk').addEventListener('click', open);
+        return { open, close, toggle };
+      })();
+      window.taktCommandPalette = cmdk;
+      // ==== /COMMAND PALETTE ===========================================================================
+
+      // Tab strip: edge fades while it can scroll; a vertical wheel scrolls it sideways
+      (() => {
+        const strip = document.getElementById('tabBarList');
+        const sync = () => {
+          const max = strip.scrollWidth - strip.clientWidth;
+          strip.classList.toggle('fade-l', strip.scrollLeft > 2);
+          strip.classList.toggle('fade-r', max - strip.scrollLeft > 2);
+        };
+        strip.addEventListener('scroll', sync, { passive: true });
+        new ResizeObserver(sync).observe(strip);
+        new MutationObserver(sync).observe(strip, { childList: true });
+        strip.addEventListener('wheel', (e) => {
+          if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || strip.scrollWidth <= strip.clientWidth) return;
+          strip.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }, { passive: false });
+      })();
 
       // Initial Boot
       loadProjectTree().then(() => {
