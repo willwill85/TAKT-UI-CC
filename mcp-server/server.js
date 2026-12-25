@@ -32,8 +32,8 @@ const { sshArgsFor } = require('../server/route-selector');
 
 const MAC_WORK_DIR = cfg.DEFAULT_WORK_DIR;
 const NODES_CONFIG_PATH = cfg.NODES_FILE;
-const LINUX_WORK_DIR = '/root/work';
-const LINUX_ALT_WORK_DIR = '/home/ubuntu/work';
+// TAKT's default remote work dir; each node's remoteWorkDir in nodes.json overrides it
+const DEFAULT_REMOTE_WORK_DIR = '/root/work';
 const PORT = cfg.MCP_PORT;
 const BIND_HOST = cfg.MCP_HOST;
 const EDA_PORT = cfg.EDA_PORT;
@@ -41,6 +41,19 @@ const SYNCTHING_URL = cfg.SYNCTHING_URL;
 const SSH_SOCKET_DIR = cfg.SSH_SOCKET_DIR;
 const MCP_TOKEN = cfg.getMcpToken();
 fs.mkdirSync(SSH_SOCKET_DIR, { recursive: true });
+
+/** First executable called name on PATH (plus the usual Homebrew dirs, which launchd leaves out), else the bare name */
+function findBin(name) {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const d of [...dirs, '/opt/homebrew/bin', '/usr/local/bin']) {
+    const p = path.join(d, name);
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return p;
+    } catch {}
+  }
+  return name;
+}
 
 const PATHS = {
   blenderBin: '/Applications/Blender.app/Contents/MacOS/Blender',
@@ -51,8 +64,8 @@ const PATHS = {
   chromeBin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   xcodeBuild: '/usr/bin/xcodebuild',
   xcrun: '/usr/bin/xcrun',
-  jlinkExe: '/usr/local/bin/JLinkExe',
-  dfuUtil: '/opt/homebrew/bin/dfu-util',
+  get jlinkExe() { return process.env.TAKT_JLINK_EXE || findBin('JLinkExe'); },
+  get dfuUtil() { return process.env.TAKT_DFU_UTIL || findBin('dfu-util'); },
   esptoolPy: path.join(cfg.ESP_PYTHON_ENV, 'bin/esptool.py'),
   espPython: path.join(cfg.ESP_PYTHON_ENV, 'bin/python'),
 };
@@ -103,7 +116,7 @@ function getActiveNodeConfig(nodeId = activeMcpNodeId) {
 function resolveWorkPath(inputPath = '') {
   const node = getActiveNodeConfig();
   const primaryLocalDir = (node && node.localWorkDir) || MAC_WORK_DIR;
-  const primaryRemoteDir = ((node && node.remoteWorkDir) || LINUX_WORK_DIR).replace(/\/+$/, '');
+  const primaryRemoteDir = ((node && node.remoteWorkDir) || DEFAULT_REMOTE_WORK_DIR).replace(/\/+$/, '');
   if (!inputPath) return primaryLocalDir;
 
   let p = String(inputPath).trim();
@@ -118,19 +131,15 @@ function resolveWorkPath(inputPath = '') {
   }
   for (const n of loadConfiguredNodes()) {
     const rDir = (n.remoteWorkDir || '').replace(/\/+$/, '');
-    if (rDir && rDir !== '/root/work' && (p === rDir || p.startsWith(rDir + '/'))) {
+    if (rDir && rDir !== DEFAULT_REMOTE_WORK_DIR && rDir !== primaryRemoteDir && (p === rDir || p.startsWith(rDir + '/'))) {
       const rRel = p.slice(rDir.length).replace(/^\/+/, '');
       return path.join(n.localWorkDir || primaryLocalDir, rRel);
     }
   }
   if (p === primaryRemoteDir || p.startsWith(primaryRemoteDir + '/')) {
     rel = p.slice(primaryRemoteDir.length).replace(/^\/+/, '');
-  } else if (p === LINUX_WORK_DIR || p.startsWith(LINUX_WORK_DIR + '/')) {
-    rel = p.slice(LINUX_WORK_DIR.length).replace(/^\/+/, '');
-  } else if (p === LINUX_ALT_WORK_DIR || p.startsWith(LINUX_ALT_WORK_DIR + '/')) {
-    rel = p.slice(LINUX_ALT_WORK_DIR.length).replace(/^\/+/, '');
-  } else if (p.startsWith('/home/ubuntu/Projects')) {
-    rel = p.slice('/home/ubuntu/Projects'.length).replace(/^\/+/, '');
+  } else if (p === DEFAULT_REMOTE_WORK_DIR || p.startsWith(DEFAULT_REMOTE_WORK_DIR + '/')) {
+    rel = p.slice(DEFAULT_REMOTE_WORK_DIR.length).replace(/^\/+/, '');
   } else if (!path.isAbsolute(p)) {
     rel = p;
   }
@@ -154,15 +163,20 @@ function resolveWorkPath(inputPath = '') {
 function rewriteScriptPaths(code = '') {
   const node = getActiveNodeConfig();
   const primaryLocalDir = (node && node.localWorkDir) || MAC_WORK_DIR;
-  const primaryRemoteDir = ((node && node.remoteWorkDir) || LINUX_WORK_DIR).replace(/\/+$/, '');
-  let out = String(code);
-  if (primaryRemoteDir && primaryRemoteDir !== '/root/work') {
-    out = out.replaceAll(primaryRemoteDir, primaryLocalDir);
+  const primaryRemoteDir = ((node && node.remoteWorkDir) || DEFAULT_REMOTE_WORK_DIR).replace(/\/+$/, '');
+  // every node's remote work dir -> its local mirror; the active node wins a dir that several nodes share
+  const map = new Map();
+  map.set(primaryRemoteDir, primaryLocalDir);
+  for (const n of loadConfiguredNodes()) {
+    const r = String(n.remoteWorkDir || '').replace(/\/+$/, '');
+    if (r && n.localWorkDir && !map.has(r)) map.set(r, n.localWorkDir);
   }
-  return out
-    .replaceAll('/root/work', primaryLocalDir)
-    .replaceAll('/home/ubuntu/work', primaryLocalDir)
-    .replaceAll('/home/ubuntu/Projects', primaryLocalDir);
+  if (!map.has(DEFAULT_REMOTE_WORK_DIR)) map.set(DEFAULT_REMOTE_WORK_DIR, primaryLocalDir);
+  const keys = [...map.keys()].filter((k) => k.length > 1).sort((a, b) => b.length - a.length);
+  if (!keys.length) return String(code);
+  // one pass, longest dir first, whole path segments only (/root/work never rewrites /root/workshop)
+  const re = new RegExp('(?:' + keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![A-Za-z0-9_.-])', 'g');
+  return String(code).replace(re, (m) => map.get(m));
 }
 
 function runCommand(cmd, args, options = {}) {

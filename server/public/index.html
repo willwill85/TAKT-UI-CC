@@ -5090,7 +5090,7 @@
       function tabProjectName(t) {
         const node = getNodeInfo(t.nodeId);
         const root = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '');
-        return t.cwd === root || t.cwd === '/root/work' ? (t.localWorkAlias || 'work') : t.cwd.split('/').pop();
+        return t.cwd === root ? (t.localWorkAlias || 'work') : t.cwd.split('/').pop();
       }
 
       function renderTabBar() {
@@ -5182,17 +5182,15 @@
       // ============================================================================
       function toLocalMacPath(p, nodeId = currentFilesNodeId) {
         const node = getNodeInfo(nodeId);
-        const localRoot = node.localWorkDir || '/Users/will/.takt-ai/work';
+        const localRoot = String(node.localWorkDir || '').replace(/\/+$/, '');
         const remoteRoot = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
         const clean = String(p || '').trim().replace(/\/+$/, '');
+        if (!localRoot) return clean || remoteRoot; // node without a local mirror: keep the remote path
         if (!clean || clean === remoteRoot || clean === localRoot) {
           return localRoot;
         }
         if (clean.startsWith(remoteRoot + '/')) {
           return `${localRoot}/${clean.slice(remoteRoot.length + 1)}`;
-        }
-        if (clean.startsWith('/root/work/')) {
-          return `${localRoot}/${clean.slice('/root/work/'.length)}`;
         }
         return clean;
       }
@@ -6084,7 +6082,8 @@
 
       document.getElementById('btnNewQuickSession').addEventListener('click', () => {
         const nodeObj = getNodeInfo(currentFilesNodeId);
-        const projName = currentFilesCwd === '/root/work' ? nodeObj.localWorkAlias : currentFilesCwd.split('/').pop();
+        const nodeRoot = String(nodeObj.remoteWorkDir || '/root/work').replace(/\/+$/, '');
+        const projName = currentFilesCwd === nodeRoot ? nodeObj.localWorkAlias : currentFilesCwd.split('/').pop();
         startNewConversationInProject(currentFilesCwd, projName, nodeObj.id);
       });
 

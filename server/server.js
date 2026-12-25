@@ -29,23 +29,13 @@ const { createUsagePoller } = require('./usage-probe');
 const { createRouteSelector } = require('./route-selector');
 const { createProjectTransfer } = require('./project-transfer');
 
-// node-pty and ws come from this repo's node_modules (npm install). Older installs borrowed them from a global
-// dsh package; that copy is only used as a fallback when it exists.
-const LEGACY_DEPS_DIR = '/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules';
+// node-pty and ws come from this repo's node_modules (npm install)
 function requireDependency(name) {
   let firstErr = null;
   try {
     return require(name);
   } catch (err) {
     firstErr = err;
-  }
-  const legacyPath = path.join(LEGACY_DEPS_DIR, name);
-  if (fs.existsSync(legacyPath)) {
-    try {
-      return require(legacyPath);
-    } catch (err) {
-      console.error(`[fatal] Fallback ${legacyPath} failed too: ${String(err && err.message).split('\n')[0]}`);
-    }
   }
   console.error(
     `[fatal] Cannot load the "${name}" module: ${String(firstErr && firstErr.message).split('\n')[0]}\n` +
