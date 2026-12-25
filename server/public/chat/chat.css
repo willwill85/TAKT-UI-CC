@@ -1909,3 +1909,23 @@ li > .cc-p:last-child { margin-bottom: 0; }
   margin-left: 2px;
 }
 .cc-pick-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* ==== chat fidelity (opt-fidelity): records the terminal shows that the chat used to drop ==== */
+.cc-mid-text.is-narration { color: var(--text-secondary); }
+.cc-turn-origin {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+  font-size: var(--t-meta); color: var(--text-muted); padding: 2px 0 6px;
+}
+.cc-turn-origin-tag {
+  flex-shrink: 0; padding: 0 6px; border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline); color: var(--text-secondary);
+}
+.cc-turn-origin-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-notice--error, .cc-notice--command-error, .cc-notice--hook-error { color: var(--danger); }
+.cc-notice--error::before, .cc-notice--command-error::before, .cc-notice--hook-error::before { background: var(--danger); }
+.cc-run-error .cc-notice-txt { white-space: pre-wrap; overflow: visible; }
+.cc-notice--interrupt::before { background: var(--warning); }
+.cc-notice--recap { font-style: italic; }
+.cc-notice--fork { color: var(--warning); }
+.cc-notice--fork::before { background: var(--warning); }
+/* ==== end chat fidelity ==== */

@@ -161,7 +161,7 @@
       for (const s of turn.segments) {
         if (s.kind === 'process') {
           for (const p of s.parts) if (p.kind === 'text') out.push(p.text || '');
-        } else if (s.kind === 'notice') {
+        } else if (s.kind === 'prose' || s.kind === 'notice') {
           out.push(s.text || '');
         }
       }
@@ -1077,6 +1077,13 @@
     }
 
     function segPart(seg, turn, i) {
+      if (seg.kind === 'prose') {
+        return {
+          key: `prose:${seg.id || i}`,
+          sig: `${seg.narration ? 1 : 0}:${String(seg.text || '').length}`,
+          html: () => `<div class="cc-mid-text cc-md${seg.narration ? ' is-narration' : ''}">${Md.renderMarkdown(seg.text || '')}</div>`,
+        };
+      }
       if (seg.kind === 'process') {
         if (seg.parts.length === 1 && seg.parts[0].kind === 'work' && seg.parts[0].tools.length === 1) {
           return toolPart(seg.parts[0].tools[0]);
@@ -1100,8 +1107,21 @@
       };
     }
 
-    function turnParts(turn) {
+    const ORIGIN_LABELS = { cron: '定时任务', task: '后台任务', auto: '自动继续' };
+    // set by render(): the conversation file has newer turns written by another Claude window
+    let forkNoteText = '';
+
+    function turnParts(turn, isLast = false) {
       const parts = [];
+      if (!turn.user && turn.origin) {
+        const o = turn.origin;
+        const tag = ORIGIN_LABELS[o.origin] || '自动继续';
+        parts.push({
+          key: 'origin',
+          sig: `${o.origin}:${o.label}:${(o.detail || '').length}`,
+          html: () => `<div class="cc-turn-origin cc-turn-origin--${Md.escapeHtml(o.origin || 'auto')}" title="${Md.escapeHtml(o.detail || '')}"><span class="cc-turn-origin-tag">${Md.escapeHtml(tag)}</span><span class="cc-turn-origin-txt">${Md.escapeHtml(o.label && o.label !== tag ? o.label : '')}</span></div>`,
+        });
+      }
       if (turn.user) {
         const u = turn.user;
         const expanded = Boolean(currentTab && currentTab.expandedUsers.has(u.id));
@@ -1129,6 +1149,11 @@
           html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(closingText)}</div>`,
         });
       }
+      (turn.errors || []).forEach((er, i) => parts.push({
+        key: `err:${er.id || i}`,
+        sig: String((er.message || '').length),
+        html: () => `<div class="cc-notice cc-notice--error cc-run-error"><span class="cc-notice-txt">${Md.escapeHtml(er.message || '执行失败')}</span></div>`,
+      }));
       if (Array.isArray(turn.trailingNotices)) {
         turn.trailingNotices.forEach((n, i) => parts.push({
           key: `tn:${n.id || i}`,
@@ -1143,6 +1168,9 @@
           html: () => renderTurnFooterHtml(turn),
         });
       }
+      if (isLast && forkNoteText) {
+        parts.push({ key: 'fork', sig: forkNoteText, html: () => `<div class="cc-notice cc-notice--fork"><span class="cc-notice-txt">${Md.escapeHtml(forkNoteText)}</span></div>` });
+      }
       return parts;
     }
 
@@ -1156,7 +1184,7 @@
       liveTurnId = liveId || '';
       patchChildren(turnsEl, turns.map((turn, i) => {
         turn.active = Boolean(isWorking && i === turns.length - 1);
-        const parts = turnParts(turn);
+        const parts = turnParts(turn, i === turns.length - 1);
         return {
           key: turn.id,
           shell: 'turn',
@@ -1755,7 +1783,8 @@
       const visibleTurns = hiddenTurns > 0 ? conv.turns.slice(hiddenTurns) : conv.turns;
       const expUsersCount = tabView.expandedUsers ? tabView.expandedUsers.size : 0;
       const expPlansCount = tabView.planExpanded ? tabView.planExpanded.size : 0;
-      const turnsUiSig = `${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}`;
+      forkNoteText = st.forkAhead ? '这段对话之后在另一个 Claude 窗口里继续过；这里显示的是本终端里的这一支' : '';
+      const turnsUiSig = `${forkNoteText ? 1 : 0}|${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}`;
 
       if (switched || full || turnsUiSig !== lastTurnsUiSig) {
         lastTurnsUiSig = turnsUiSig;
