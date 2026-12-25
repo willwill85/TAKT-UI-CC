@@ -209,8 +209,27 @@ function parseClaudeAsk(screenText) {
   };
 }
 
+// Claude Code's input box: the "❯" row under a rule line, closed by another rule. In the full-screen
+// layout the background-task panel sits below it, so it is searched for well above the last line.
+function findInputBox(lines) {
+  for (let i = lines.length - 1; i >= Math.max(1, lines.length - 45); i--) {
+    if (/^\s*❯/.test(unframeLine(lines[i])) && isClaudeRuleLine(String(lines[i - 1] || '').trim())) {
+      let bottom = -1;
+      for (let j = i + 1; j < Math.min(lines.length, i + 14); j++) {
+        if (isClaudeRuleLine(String(lines[j] || '').trim())) { bottom = j; break; }
+      }
+      return { top: i - 1, prompt: i, bottom };
+    }
+  }
+  return null;
+}
+
 function detectFooterPermissionMode(rawLines) {
-  const bottom = rawLines.filter((l) => l.trim()).slice(-4).join('\n');
+  const box = findInputBox(rawLines);
+  // the footer is the first lines under the box; without a box, the last lines of the screen
+  const bottom = (box && box.bottom >= 0
+    ? rawLines.slice(box.bottom + 1, box.bottom + 6)
+    : rawLines).filter((l) => l.trim()).slice(box && box.bottom >= 0 ? 0 : -4, box && box.bottom >= 0 ? 3 : undefined).join('\n');
   if (/\bplan mode on\b/i.test(bottom)) return 'plan';
   if (/accept edits on|auto-accept edits/i.test(bottom)) return 'acceptEdits';
   if (/bypass permissions/i.test(bottom)) return 'bypassPermissions';
@@ -239,9 +258,14 @@ function extractSpinnerActivity(lines) {
 const CLAUDE_DONE_TURN_RE = /^\s*[✻✽✶✳✢·]\s+(?:Worked|Cooked|Brewed|Baked|Churned|Crunched|Saut[eé]ed|Cogitated|Thought|Simmered|Stewed|Marinated)\s+for\b/i;
 const CLAUDE_FOOTER_HINT_RE = /\? for shortcuts|shift\+tab|⏵⏵|bypass permissions|auto-accept edits|plan mode on|new task\?|update installed|\/restart to apply|^esc to interrupt\b/i;
 const CLAUDE_TOOL_BULLET_RE = /^\s?[●⏺]\s+(?:Bash|Read|Edit|Write|Update|MultiEdit|Create|Delete|Search|Grep|Glob|LS|List|Agent|Task|Explore|Plan|Skill|Monitor|WebSearch|WebFetch|NotebookEdit|TodoWrite|AskUserQuestion|ExitPlanMode|EnterPlanMode|EnterWorktree|ToolSearch|REPL|Poll|mcp__[\w-]+)\s*\(/i;
-const CLAUDE_TOOL_COUNT_RE = /^\s?[●⏺]\s+(?:Read|Wrote|Edited|Updated|Created|Deleted|Searched|Listed|Ran|Called|Fetched|Loaded)\s+\d+\s+/i;
+const CLAUDE_TOOL_COUNT_RE = /^\s?[●⏺]\s+(?:(?:Read|Wrote|Edited|Updated|Created|Deleted|Searched|Listed|Ran|Called|Fetched|Loaded)\s+\d+\s+|(?:Calling|Running|Reading|Writing|Editing|Updating|Searching|Listing|Fetching|Loading|Polling|Waiting)\b.*…\s*$)/i;
 const CLAUDE_TOOL_OUTPUT_RE = /^\s*⎿/;
-const CLAUDE_CODE_MODE_SUMMARY_RE = /^\s{2}(?:(?:Called|Ran|Read|Edited|Wrote|Searched|Listed|Fetched|Loaded|Used)\s+.*\b(?:times?|commands?|files?|lines?|tools?)\b|Called\s+[\w-]+)/i;
+// Code Mode's one-line summary of a script's tool calls ("Ran 2 shell commands", "Listed 1 directory, wrote
+// 3 memories · 1 failed", "Pushed to feat/x, called project-hub 6 times")
+const CLAUDE_CODE_MODE_SUMMARY_RE = /^\s{2}(?:(?:Called|Ran|Read|Edited|Wrote|Searched|Listed|Fetched|Loaded|Used|Recalled|Pushed|Pulled|Committed|Created|Updated|Deleted|Saved|Sent|Posted|Opened|Checked|Queried|Polled|Waited|Started|Stopped|Scheduled|Installed|Cloned|Merged|Moved|Copied)\b.*(?:\b(?:times?|commands?|files?|lines?|tools?|director(?:y|ies)|memor(?:y|ies)|tasks?|agents?|messages?|searches|pages?)\b|,|\s·\s\d+\s+failed)|Called\s+[\w-]+)/i;
+// the user scrolled Claude Code's full-screen view up: what is on screen is older output
+const CLAUDE_SCROLLED_RE = /Jump to bottom|ctrl\+end/i;
+const SUMMARY_TAG_RE = /\s+·\s*summary\s*$/i;
 
 function normalizeForStreamCompare(str) {
   return String(str || '')
@@ -292,17 +316,24 @@ function isStructuralLine(line) {
 
 function extractLiveStreamText(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
+  if (CLAUDE_SCROLLED_RE.test(clean)) return '';
   const lines = clean.split('\n').map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (!lines.length) return '';
 
   // Find bottom-most empty/input prompt line within the last 12 non-empty lines
   let bodyEnd = lines.length;
+  const box = findInputBox(lines);
+  if (box) {
+    bodyEnd = box.top;
+    while (bodyEnd > 0 && !lines[bodyEnd - 1].trim()) bodyEnd -= 1;
+  }
   let nonEmptyCount = 0;
   for (let i = lines.length - 1; i >= 0 && nonEmptyCount < 12; i--) {
     const t = lines[i].trim();
     if (!t) continue;
     nonEmptyCount += 1;
+    if (box) break;
     if (/^\s*[❯›]\s*$/.test(lines[i])) {
       bodyEnd = i;
       while (bodyEnd > 0) {
@@ -366,9 +397,10 @@ function extractLiveStreamText(rawScreen) {
     }
   }
 
-  const rawBlock = [bulletLine.replace(/^\s?[●⏺]\s+/, '')];
+  const rawBlock = [bulletLine.replace(/^\s?[●⏺]\s+/, '').replace(SUMMARY_TAG_RE, '')];
   for (let i = bulletIdx + 1; i < bodyEnd; i++) {
-    rawBlock.push(lines[i].replace(/^ {1,2}/, ''));
+    if (/^\s*·\s*summary\s*$/i.test(lines[i])) continue; // the tag Claude Code puts under a progress note
+    rawBlock.push(lines[i].replace(/^ {1,2}/, '').replace(SUMMARY_TAG_RE, ''));
   }
   while (rawBlock.length && !rawBlock[rawBlock.length - 1].trim()) rawBlock.pop();
   if (!rawBlock.length) return '';
@@ -396,14 +428,9 @@ function extractLiveStreamText(rawScreen) {
 // The spinner of the running turn sits above Claude Code's input box, but a todo list or an output preview
 // can push it far up. Walk up from the input box until the previous turn's prompt or "done" line.
 function findRunningSpinner(lines) {
-  let boxTop = -1;
-  for (let i = lines.length - 1; i >= Math.max(1, lines.length - 12); i--) {
-    if (/^\s*❯/.test(unframeLine(lines[i])) && isClaudeRuleLine(String(lines[i - 1] || '').trim())) {
-      boxTop = i - 1;
-      break;
-    }
-  }
-  if (boxTop < 0) return -1;
+  const box = findInputBox(lines);
+  if (!box) return -1;
+  const boxTop = box.top;
   for (let i = boxTop - 1; i >= Math.max(0, boxTop - 60); i--) {
     const raw = String(lines[i] || '');
     const t = raw.trim();
@@ -418,11 +445,15 @@ function classifyClaudeScreen(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
   const lines = clean.split('\n').map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  const lastLines = lines.filter((l) => l.trim()).slice(-14);
+  // the last lines that matter end at the input box's footer (a background-task panel may follow it)
+  const box = findInputBox(lines);
+  const upto = box && box.bottom >= 0 ? Math.min(lines.length, box.bottom + 4) : lines.length;
+  const lastLines = lines.slice(0, upto).filter((l) => l.trim()).slice(-14);
   const lastText = lastLines.join('\n');
 
   let status = 'idle';
-  const asking = /\bEsc to cancel\b/i.test(lastText) || lastLines.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l)));
+  const screenTail = lines.filter((l) => l.trim()).slice(-14);
+  const asking = [lastLines, screenTail].some((ls) => /\bEsc to cancel\b/i.test(ls.join('\n')) || ls.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l))));
   if (asking) status = 'asking';
   else if (/\besc to interrupt\b/i.test(lastText) || lastLines.some((l) => CLAUDE_SPINNER_LINE_RE.test(l)) || findRunningSpinner(lines) >= 0) status = 'working';
 

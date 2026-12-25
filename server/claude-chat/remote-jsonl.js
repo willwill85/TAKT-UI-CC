@@ -90,6 +90,35 @@ def compact_input(inp, tool_name=""):
                 pass
     return out_d
 
+# Results whose model-facing content is empty (Code Mode's virtual tool calls keep their data only here):
+# MCP text blocks, a "text" field, or the structure itself as short JSON
+TUR_SKIP_KEYS = ("originalFile", "structuredPatch", "contentNotInModelContext", "userModified", "isImage",
+                 "noOutputExpected", "interrupted", "memdirStamped", "staysPartialView", "prompt")
+
+def tur_generic(tur):
+    if isinstance(tur, list):
+        texts = [b.get("text") for b in tur if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+        if texts:
+            return clip_str("\n".join(texts), MAX_TOOL_STR)
+    if isinstance(tur, dict):
+        if isinstance(tur.get("text"), str) and tur["text"].strip():
+            return clip_str(tur["text"], MAX_TOOL_STR)
+        if isinstance(tur.get("filePath"), str) and "structuredPatch" in tur:
+            return ("已修改 " if tur.get("oldString") is not None or tur.get("type") == "update" else "已写入 ") + tur["filePath"]
+        if isinstance(tur.get("jobs"), list):
+            rows = []
+            for j in tur["jobs"][:50]:
+                if isinstance(j, dict):
+                    rows.append("%s  %s  %s" % (j.get("id", ""), j.get("humanSchedule") or j.get("cron") or "", str(j.get("prompt") or "")[:160].replace("\n", " ")))
+            return "\n".join(rows) if rows else "（没有定时任务）"
+        tur = {k: v for k, v in tur.items() if k not in TUR_SKIP_KEYS}
+    if tur in (None, "", [], {}):
+        return ""
+    try:
+        return clip_str(json.dumps(tur, ensure_ascii=False, indent=1), 6000)
+    except Exception:
+        return ""
+
 def extract_tur_text(tur):
     if isinstance(tur, str):
         return clip_str(tur, MAX_TOOL_STR)
@@ -114,7 +143,25 @@ def extract_tur_text(tur):
             return "已加载技能 " + str(tur["commandName"])
         if tur.get("status") == "async_launched" and tur.get("description"):
             return "子代理已启动：" + str(tur["description"])
-    return ""
+    return tur_generic(tur)
+
+# Every record keeps its place in the conversation tree (parentUuid; compaction links through
+# logicalParentUuid) and the process run that wrote it (session_id), so the server can follow the branch
+# the terminal shows. Records that are not displayed travel as small "link" stubs for the same reason.
+def link_fields(obj, rec):
+    if obj.get("parentUuid"):
+        rec["parentUuid"] = obj["parentUuid"]
+    if obj.get("logicalParentUuid"):
+        rec["lp"] = obj["logicalParentUuid"]
+    if obj.get("session_id"):
+        rec["sid"] = obj["session_id"]
+    return rec
+
+def link_stub(obj):
+    u = obj.get("uuid")
+    if not u or not isinstance(u, str) or obj.get("isSidechain"):
+        return None
+    return link_fields(obj, {"type": "link", "uuid": u, "timestamp": obj.get("timestamp")})
 
 def compact_record(obj, off=None):
     t = obj.get("type")
@@ -122,30 +169,36 @@ def compact_record(obj, off=None):
     if t == "attachment" and not obj.get("isSidechain"):
         p = queued_prompt(obj)
         if p is None:
-            return None
-        obj = {"type": "user", "uuid": uuid, "timestamp": obj.get("timestamp"), "message": {"content": p}}
+            return link_stub(obj)
+        obj = link_fields(obj, {"type": "user", "uuid": uuid, "timestamp": obj.get("timestamp"), "message": {"content": p}, "origin": {"kind": "human"}})
+        if "lp" in obj:
+            obj["logicalParentUuid"] = obj.pop("lp")
+        if "sid" in obj:
+            obj["session_id"] = obj.pop("sid")
         t = "user"
 
     if t in ("file-history-snapshot", "file-history-delta", "progress", "queue-operation",
              "api-request-blob", "api-request-shape", "api-request", "data-flow-records",
              "atis-latch", "session-owner", "tools-used", "last-prompt"):
-        return None
+        return link_stub(obj)
 
     if t in ("permission-mode", "mode", "repl-mode", "ai-title", "custom-title", "cost-state"):
         return obj
 
-    if obj.get("isSidechain") or obj.get("isCompactSummary") or obj.get("isVisibleInTranscriptOnly"):
+    if obj.get("isSidechain"):
         return None
+    if obj.get("isCompactSummary") or obj.get("isVisibleInTranscriptOnly"):
+        return link_stub(obj)
 
     if t == "system":
         return obj
 
     if t not in ("user", "assistant"):
-        return None
+        return link_stub(obj)
 
     msg = obj.get("message")
     if not isinstance(msg, dict):
-        return None
+        return link_stub(obj)
     c = msg.get("content")
     k = 0
     if isinstance(c, str):
@@ -194,7 +247,7 @@ def compact_record(obj, off=None):
                 cc.append(img_ref(b, off, k, uuid))
                 k += 1
     else:
-        return None
+        return link_stub(obj)
 
     rec = {
         "type": t,
@@ -209,6 +262,12 @@ def compact_record(obj, off=None):
             "content": cc,
         },
     }
+    link_fields(obj, rec)
+    for key in ("thinkingDisplay", "apiError", "isApiErrorMessage", "isVirtual", "promptSource"):
+        if obj.get(key):
+            rec[key] = obj[key]
+    if isinstance(obj.get("origin"), dict) and obj["origin"].get("kind"):
+        rec["originKind"] = str(obj["origin"]["kind"])
     if obj.get("requestedModel"):
         rec["requestedModel"] = obj.get("requestedModel")
     if obj.get("effort"):
@@ -439,6 +498,181 @@ def screen_suggestion(tmux_sess, pane_text, claude_running):
     except Exception:
         return ""
 
+# Claude Code keeps a small status file per running process: ~/.claude/sessions/<pid>.json. Only these
+# fields are read from it; the *.key files next to it and any socket it names are never touched.
+SESS_DIR = os.path.join(home, ".claude", "sessions")
+SESS_KEYS = ("pid", "sessionId", "cwd", "tmux", "status", "statusUpdatedAt", "name", "procStart", "startedAt")
+UUID_ONLY_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+RUN_DIR_RE = re.compile(r"/claude-\d+/[^/]+/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/tasks(?:/|$)")
+
+def proc_start_ticks(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            s = f.read()
+        return s[s.rfind(")") + 2:].split()[19]
+    except Exception:
+        return ""
+
+def cli_session_file(path, want_pid=0, want_tmux=""):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    d = {k: raw.get(k) for k in SESS_KEYS if k in raw}
+    raw = None
+    try:
+        pid = int(d.get("pid") or 0)
+    except Exception:
+        return None
+    if not pid or (want_pid and pid != want_pid):
+        return None
+    if want_tmux and str(d.get("tmux") or "").split(":")[0] != want_tmux:
+        return None
+    if not os.path.isdir("/proc/%d" % pid):
+        return None
+    ps = str(d.get("procStart") or "")
+    if ps and proc_start_ticks(pid) != ps:
+        return None  # left behind by a process that is gone (the pid may belong to another one now)
+    sid_ = str(d.get("sessionId") or "")
+    if not UUID_ONLY_RE.match(sid_):
+        return None
+    d["pid"] = pid
+    return d
+
+def read_cli_session(pid=0, tmux_name=""):
+    if pid:
+        return cli_session_file(os.path.join(SESS_DIR, "%d.json" % pid), want_pid=pid)
+    if not tmux_name:
+        return None
+    try:
+        names = [n for n in os.listdir(SESS_DIR) if re.match(r"^\d+\.json$", n)]
+    except Exception:
+        return None
+    best = None
+    for n in names:
+        d = cli_session_file(os.path.join(SESS_DIR, n), want_tmux=tmux_name)
+        if d and (not best or (d.get("statusUpdatedAt") or 0) > (best.get("statusUpdatedAt") or 0)):
+            best = d
+    return best
+
+# The run id a process writes into every record ("session_id"): the name of its task directory, which it
+# keeps open (only the link names are read)
+def run_id_of(pid):
+    try:
+        fds = os.listdir("/proc/%d/fd" % pid)
+    except Exception:
+        return ""
+    for fd in fds[:512]:
+        try:
+            m = RUN_DIR_RE.search(os.readlink("/proc/%d/fd/%s" % (pid, fd)))
+        except Exception:
+            continue
+        if m:
+            return m.group(1)
+    return ""
+
+def iso_ms(ms):
+    ms = int(ms)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + ".%03dZ" % (ms % 1000)
+
+TS_KEY = b'"timestamp":"'
+
+def line_ts(line):
+    i = line.rfind(TS_KEY)
+    if i < 0:
+        return ""
+    j = line.find(b'"', i + len(TS_KEY))
+    return line[i + len(TS_KEY):j].decode("ascii", "ignore") if j > 0 else ""
+
+def aligned_end(f, size):
+    if size <= 0:
+        return 0
+    f.seek(size - 1)
+    return size if f.read(1) == b"\n" else prev_line_start(f, size)
+
+# Lines right after it that carry no run id and were written in the same moment (turn_duration and other
+# system lines, metadata) are its own
+def extend_view_end(f, end, size, needle, last_ts):
+    limit = iso_ms(iso_to_ms(last_ts) + 120000) if last_ts else ""
+    f.seek(end)
+    data = f.read(min(size - end, 4 << 20))
+    pos = 0
+    while pos < len(data):
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        ln = data[pos:nl]
+        if b'"session_id":"' in ln and needle not in ln:
+            break
+        ts = line_ts(ln)
+        if ts and limit and ts > limit:
+            break
+        pos = nl + 1
+    return end + pos
+
+def iso_to_ms(ts):
+    try:
+        import calendar
+        return calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")) * 1000
+    except Exception:
+        return 0
+
+# End offset of the newest line this process wrote (session_id == run, timestamp inside the process's
+# lifetime). Another process may have appended to the same file since (two windows on one conversation,
+# a later --resume): those lines belong to its own branch. None: not found within the scan budget.
+def find_view_end(f, size, run, since_ms, until_ms, budget=768 << 20):
+    if not run:
+        return None
+    needle = b'"session_id":"' + run.encode() + b'"'
+    since = iso_ms(since_ms - 5000)
+    until = iso_ms(until_ms) if until_ms else "9999"
+    pos = size
+    tail = b""
+    scanned = 0
+    before_start = None
+    past = 0
+    while pos > 0 and scanned < budget:
+        step = min(4 << 20, pos)
+        pos -= step
+        f.seek(pos)
+        data = f.read(step) + tail
+        scanned += step
+        if pos > 0:
+            i = data.find(b"\n")
+            if i < 0:
+                tail = data
+                continue
+            tail = data[:i + 1]
+            base = pos + i + 1
+            body = data[i + 1:]
+        else:
+            tail = b""
+            base = 0
+            body = data
+        lines = body.split(b"\n")
+        offs = []
+        o = base
+        for ln in lines:
+            o += len(ln) + 1
+            offs.append(min(o, size))
+        for k in range(len(lines) - 1, -1, -1):
+            ln = lines[k]
+            if not ln.strip():
+                continue
+            ts = line_ts(ln)
+            if needle in ln and (not ts or since <= ts <= until):
+                return extend_view_end(f, offs[k], size, needle, ts)
+            if ts and ts < since and before_start is None:
+                before_start = offs[k]
+        if before_start is not None:
+            past += step
+            if past > (8 << 20):
+                return before_start  # resumed, and has not written anything yet
+    return before_start if pos <= 0 else None
+
 def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
     pane_pid = 0
     pane_cwd = ""
@@ -485,6 +719,13 @@ def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
                 break
             queue.extend(children.get(cur, []))
 
+    cli = read_cli_session(pid=claude_pid) if claude_pid else None
+    if not cli and tmux_sess:
+        cli = read_cli_session(tmux_name=tmux_sess)
+        if cli and not claude_pid and cli["pid"] in procs:
+            claude_pid = cli["pid"]
+    run = run_id_of(claude_pid) if (cli and claude_pid) else ""
+
     claimed_by_others = set()
     for pid, pr in procs.items():
         if pid != claude_pid and CLAUDE_RE.search(pr[2]):
@@ -516,9 +757,11 @@ def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
         claude_running = True
     if sid and sid not in hint_ids:
         hint_ids.append(sid)
+    if cli:
+        hint_ids = [cli["sessionId"]]
 
     cwd_opts = []
-    for c in (claude_cwd, pane_cwd, tab_cwd):
+    for c in (claude_cwd, str((cli or {}).get("cwd") or ""), pane_cwd, tab_cwd):
         if c and c not in cwd_opts:
             cwd_opts.append(c)
     if tab_cwd.startswith("/root/") and home != "/root":
@@ -544,7 +787,24 @@ def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
             break
 
     chosen = ""
-    if claude_pid:
+    if cli:
+        # The CLI says which conversation this process has open; after /clear it may write a newer file
+        # before the status file catches up: take the newest file in the folder that carries its run id
+        chosen = hinted
+        if run:
+            for d in dirs:
+                for p in glob.glob(os.path.join(d, "*.jsonl")):
+                    if p == chosen or mtime(p) < claude_start - 5 or (chosen and mtime(p) <= mtime(chosen)):
+                        continue
+                    try:
+                        with open(p, "rb") as f:
+                            sz = os.path.getsize(p)
+                            f.seek(max(0, sz - 262144))
+                            if (b'"session_id":"' + run.encode() + b'"') in f.read():
+                                chosen = p
+                    except Exception:
+                        pass
+    elif claude_pid:
         window = claude_start - 5
         pool = []
         for d in dirs:
@@ -576,7 +836,35 @@ def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
         "chosen": chosen,
         "launchModel": launch_model,
         "launchEffort": launch_effort,
+        "proc": {
+            "pid": claude_pid,
+            "sessionId": cli["sessionId"],
+            "runId": run,
+            "status": str(cli.get("status") or ""),
+            "statusUpdatedAt": cli.get("statusUpdatedAt") or 0,
+            "startedAt": cli.get("startedAt") or int(claude_start * 1000),
+            "name": str(cli.get("name") or "")[:200],
+        } if cli else None,
     }
+
+def initial_read(f, size, proc):
+    view_end = None
+    if proc and proc.get("runId"):
+        until = int(proc.get("statusUpdatedAt") or 0) + 120000 if proc.get("status") == "idle" else 0
+        view_end = find_view_end(f, size, proc["runId"], int(proc.get("startedAt") or 0), until)
+    stop = size if view_end is None else view_end
+    start = 0 if stop <= initial_bytes else next_line_start(f, stop - initial_bytes)
+    if start is None or start >= stop:
+        start = prev_line_start(f, stop)
+    data, end = read_lines(f, start, stop)
+    ahead = 0
+    if view_end is not None and view_end < size:
+        end = aligned_end(f, size)
+        ahead = size - view_end
+    return data, start, end, ahead
+
+def run_of(st):
+    return ((st or {}).get("proc") or {}).get("runId") or ""
 
 tmux_sess = cfg.get("tmuxSess", "")
 tab_cwd = (cfg.get("cwd") or "").rstrip("/") or home
@@ -586,6 +874,7 @@ known_end = int(cfg.get("knownEnd", 0))
 claimed_paths = set(os.path.realpath(p) for p in (cfg.get("claimedPaths") or []) if p)
 max_bytes = int(cfg.get("maxBytes", 8388608))
 initial_bytes = int(cfg.get("initialBytes", 1048576))
+known_run = str(cfg.get("knownRun") or "")
 
 if mode == "watch":
     SPINNER_WATCH_RE = re.compile(r"^\s*[·✢✳✶✻✽∗*]\s+\S", re.M)
@@ -638,18 +927,18 @@ if mode == "watch":
             has_older = False
             size = 0
             jsonl_changed = False
+            ahead = 0
 
             if chosen:
                 try:
                     size = os.path.getsize(chosen)
                 except Exception:
                     size = 0
-                if chosen != known_path or size < known_end or (first_tick and known_end == 0):
+                run_now = run_of(st)
+                if chosen != known_path or size < known_end or (first_tick and known_end == 0) or (run_now and run_now != known_run):
                     with open(chosen, "rb") as f:
-                        start = 0 if size <= initial_bytes else next_line_start(f, size - initial_bytes)
-                        if start is None:
-                            start = prev_line_start(f, size)
-                        data, end = read_lines(f, start, size)
+                        data, start, end, ahead = initial_read(f, size, st.get("proc"))
+                    known_run = run_now
                     reset = True
                     chunk_start = start
                     chunk_end = end
@@ -686,6 +975,7 @@ if mode == "watch":
                 known_path,
                 st.get("launchModel") or "",
                 st.get("launchEffort") or "",
+                json.dumps(st.get("proc"), sort_keys=True),
             )
             meta_changed = first_tick or (meta_sig != last_meta_sig)
 
@@ -706,7 +996,10 @@ if mode == "watch":
                     "hasOlder": bool(has_older),
                     "size": size,
                     "records": records,
+                    "proc": st.get("proc"),
                 }
+                if reset:
+                    evt["aheadBytes"] = ahead
                 if pane_changed:
                     evt["paneText"] = pane_text
                     # (pane_busy also matches a finished "✻ … done" line left on screen; screen_suggestion checks idle itself)
@@ -745,6 +1038,7 @@ res = {
     "resolvedSessionId": os.path.splitext(os.path.basename(chosen))[0] if chosen else "",
     "launchModel": st["launchModel"],
     "launchEffort": st["launchEffort"],
+    "proc": st.get("proc"),
     "suggestion": screen_suggestion(tmux_sess, st["paneText"], st["claudeRunning"]),
     "reset": True,
     "chunkStart": 0,
@@ -758,7 +1052,7 @@ if chosen:
     size = os.path.getsize(chosen)
     res["size"] = size
     with open(chosen, "rb") as f:
-        if chosen == known_path and size >= known_end > 0:
+        if chosen == known_path and size >= known_end > 0 and (not known_run or run_of(st) == known_run):
             stop = min(size, known_end + max_bytes)
             data, end = read_lines(f, known_end, stop)
             if not data and size - known_end > max_bytes:
@@ -771,15 +1065,13 @@ if chosen:
                 "records": records_from(data, known_end),
             })
         else:
-            start = 0 if size <= initial_bytes else next_line_start(f, size - initial_bytes)
-            if start is None:
-                start = prev_line_start(f, size)
-            data, end = read_lines(f, start, size)
+            data, start, end, ahead = initial_read(f, size, st.get("proc"))
             res.update({
                 "reset": True,
                 "chunkStart": start,
                 "chunkEnd": end,
                 "hasOlder": start > 0,
+                "aheadBytes": ahead,
                 "records": records_from(data, start),
             })
 
@@ -813,6 +1105,7 @@ async function readRemoteTranscriptChunk({
   cwd,
   knownPath = '',
   knownEnd = 0,
+  knownRun = '',
   claimedPaths = [],
   initialBytes = 1024 * 1024,
   maxBytes = 8 * 1024 * 1024,
@@ -828,6 +1121,7 @@ async function readRemoteTranscriptChunk({
       cwd,
       knownPath,
       knownEnd,
+      knownRun,
       claimedPaths,
       initialBytes,
       maxBytes,
@@ -870,6 +1164,7 @@ function startRemoteStreamWatcher({
   cwd,
   knownPath = '',
   knownEnd = 0,
+  knownRun = '',
   claimedPaths = [],
   initialBytes = 1024 * 1024,
   maxBytes = 8 * 1024 * 1024,
@@ -885,6 +1180,7 @@ function startRemoteStreamWatcher({
     cwd,
     knownPath,
     knownEnd,
+    knownRun,
     claimedPaths,
     initialBytes,
     maxBytes,
