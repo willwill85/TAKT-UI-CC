@@ -72,13 +72,16 @@
     return measureIndent(/^[ \t]*/.exec(line)[0]);
   }
 
+  const COPY_ICON = '<svg class="cc-copy-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M3 11V3.8A1.8 1.8 0 0 1 4.8 2H11"/></svg>'
+    + '<svg class="cc-check-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+
   function codeBlockHtml(lang, body, closed) {
     if (closed && lang === 'svg' && /<svg[\s>]/i.test(body)) {
       const encoded = encodeURIComponent(body);
       return `<div class="md-code cc-svg-card">`
         + `<div class="cc-code-head"><span>svg</span><div class="cc-code-acts">`
         + `<button type="button" class="cc-code-btn cc-svg-toggle">查看源码</button>`
-        + `<button type="button" class="cc-code-btn md-code-copy">复制</button>`
+        + `<button type="button" class="cc-code-btn cc-code-copy" title="复制代码" aria-label="复制代码">${COPY_ICON}<span>复制</span></button>`
         + `</div></div>`
         + `<div class="cc-svg-preview"><img src="data:image/svg+xml;charset=utf-8,${encoded}" alt="SVG 预览" /></div>`
         + `<pre class="cc-code-pre cc-svg-src" hidden><code>${escapeHtml(body)}</code></pre>`
@@ -86,7 +89,7 @@
     }
     return `<div class="md-code cc-code">`
       + `<div class="cc-code-head"><span>${escapeHtml(lang || 'text')}</span>`
-      + `<button type="button" class="cc-code-btn md-code-copy">复制</button></div>`
+      + `<button type="button" class="cc-code-btn cc-code-copy" title="复制代码" aria-label="复制代码">${COPY_ICON}<span>复制</span></button></div>`
       + `<pre class="cc-code-pre"><code>${escapeHtml(body)}</code></pre>`
       + `</div>`;
   }
@@ -500,7 +503,8 @@
     return renderBlocks(text.split('\n'), tokens, 0).join('');
   }
 
-  function renderDiffHtml(oldStr, newStr, maxLines = 180) {
+  // startLine: the file line of the first line of oldStr when known (an edit's result shows a numbered snippet)
+  function renderDiffHtml(oldStr, newStr, maxLines = 180, startLine = 0) {
     const a = typeof oldStr === 'string' && oldStr ? oldStr.split('\n') : [];
     const b = typeof newStr === 'string' && newStr ? newStr.split('\n') : [];
     let head = 0;
@@ -515,24 +519,27 @@
     }
 
     const lines = [];
+    const n0 = Number.isInteger(startLine) && startLine > 0 ? startLine : 0;
+    const num = (k) => (n0 ? String(n0 + k) : '');
+    const row = (cls, sig, oldNo, newNo, text) => `<div class="cc-diff-line ${cls}"><span class="cc-diff-no">${oldNo}</span><span class="cc-diff-no">${newNo}</span><span class="cc-diff-sig">${sig}</span><code>${escapeHtml(text)}</code></div>`;
     const ctxStart = Math.max(0, head - 2);
     for (let k = ctxStart; k < head; k++) {
-      lines.push(`<div class="cc-diff-line ctx"><span class="cc-diff-sig"> </span><code>${escapeHtml(a[k])}</code></div>`);
+      lines.push(row('ctx', ' ', num(k), num(k), a[k]));
     }
     const remEnd = a.length - tail;
     for (let k = head; k < remEnd && lines.length < maxLines; k++) {
-      lines.push(`<div class="cc-diff-line del"><span class="cc-diff-sig">-</span><code>${escapeHtml(a[k])}</code></div>`);
+      lines.push(row('del', '-', num(k), '', a[k]));
     }
     const addEnd = b.length - tail;
     for (let k = head; k < addEnd && lines.length < maxLines; k++) {
-      lines.push(`<div class="cc-diff-line add"><span class="cc-diff-sig">+</span><code>${escapeHtml(b[k])}</code></div>`);
+      lines.push(row('add', '+', '', num(k), b[k]));
     }
     const tailCtxEnd = Math.min(a.length, remEnd + 2);
     for (let k = remEnd; k < tailCtxEnd && lines.length < maxLines; k++) {
-      lines.push(`<div class="cc-diff-line ctx"><span class="cc-diff-sig"> </span><code>${escapeHtml(a[k])}</code></div>`);
+      lines.push(row('ctx', ' ', num(k), num(k - remEnd + addEnd), a[k]));
     }
     const omitted = (remEnd - head) + (addEnd - head) > maxLines;
-    return `<div class="cc-diff">${lines.join('')}${omitted ? '<div class="cc-diff-more">… 其余变更已折叠</div>' : ''}</div>`;
+    return `<div class="cc-diff${n0 ? ' has-nums' : ''}">${lines.join('')}${omitted ? '<div class="cc-diff-more">… 其余变更已折叠</div>' : ''}</div>`;
   }
 
   function buildImageThumbUrl(img, tabState) {

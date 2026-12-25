@@ -466,6 +466,42 @@
     return parts.join(' · ') || `${list.length} 个操作`;
   }
 
+  // "读取 3 个文件 · 运行 5 条命令 · 编辑 2 个文件": what a turn did, its three most frequent kinds of step;
+  // more kinds end in "等 N 步" (N = all steps)
+  const WORK_PHRASES = {
+    read: (n) => `读取 ${n} 个文件`,
+    search: (n) => `搜索 ${n} 次`,
+    edit: (n) => `编辑 ${n} 个文件`,
+    write: (n) => `写入 ${n} 个文件`,
+    bash: (n) => `运行 ${n} 条命令`,
+    agent: (n) => `运行 ${n} 个子代理`,
+    web: (n) => `查阅 ${n} 个网页`,
+    skill: (n) => `加载 ${n} 个技能`,
+    plan: () => '更新计划',
+    question: () => '提问',
+    other: (n) => `调用 ${n} 个工具`,
+  };
+  const FILE_KINDS = new Set(['read', 'edit', 'write']);
+
+  function workSummary(tools) {
+    const list = (Array.isArray(tools) ? tools : []).filter(Boolean);
+    if (!list.length) return '';
+    const groups = new Map();
+    for (const t of list) {
+      const d = describe(t, false);
+      const c = Object.prototype.hasOwnProperty.call(WORK_PHRASES, d.category) ? d.category : 'other';
+      const g = groups.get(c) || { n: 0, files: new Set() };
+      g.n += 1;
+      if (d.filePath) g.files.add(d.filePath);
+      groups.set(c, g);
+    }
+    const sorted = Array.from(groups.entries()).sort((a, b) => b[1].n - a[1].n);
+    const text = sorted.slice(0, 3)
+      .map(([c, g]) => WORK_PHRASES[c](FILE_KINDS.has(c) && g.files.size ? g.files.size : g.n))
+      .join(' · ');
+    return sorted.length > 3 ? `${text} 等 ${list.length} 步` : text;
+  }
+
   function duration(ms) {
     const n = Number(ms);
     if (!Number.isFinite(n) || n < 0) return '';
@@ -507,6 +543,7 @@
     getPermissionModeMeta,
     describe,
     summarize,
+    workSummary,
     duration,
     formatTokens,
     formatModelName,

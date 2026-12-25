@@ -6,6 +6,9 @@
     const Md = window.TaktChatMarkdown;
     const Tr = window.TaktChatTranscript;
 
+    // our own "working" mark: three dots turning slowly, each breathing in turn
+    const WORK_MARK_SVG = '<svg class="cc-mark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="3.6" r="1.75"/><circle cx="11.81" cy="10.2" r="1.75"/><circle cx="4.19" cy="10.2" r="1.75"/></svg>';
+
     mountEl.innerHTML = `
       <div class="cc-reading">
         <div class="cc-launch-banner" hidden>
@@ -41,18 +44,14 @@
             <div class="cc-pending-users" hidden></div>
             <div class="cc-live-stream" hidden><span class="cc-live-text"></span><span class="cc-stream-caret" aria-hidden="true"></span></div>
             <div class="cc-run-status" hidden>
-              <span class="cc-claude-burst" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                  <path d="M12 2v20M3.34 7l17.32 10M20.66 7L3.34 17"/>
-                </svg>
-              </span>
+              <span class="cc-claude-burst" aria-hidden="true">${WORK_MARK_SVG}</span>
               <span class="cc-run-status-text">Claude 正在思考…</span>
               <span class="cc-run-status-timer"></span>
             </div>
             <div class="cc-live-ask cc-card is-pending" hidden></div>
           </div>
         </div>
-        <button type="button" class="cc-jump" hidden>↓ 回到最新</button>
+        <button type="button" class="cc-jump" title="回到最新" aria-label="回到最新" hidden><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10"/><path d="M3.5 8.5 8 13l4.5-4.5"/></svg></button>
         </div>
 
         <div class="cc-todo-dock" hidden></div>
@@ -525,10 +524,35 @@
       return { links, summaryMd: text };
     }
 
+    // An edit's result shows the edited lines numbered ("  42→text"): where the new text sits gives the line
+    // numbers of the diff; 0 when it can't be told
+    function editStartLine(oldStr, newStr, output) {
+      const b = String(newStr || '').split('\n');
+      if (!output || !String(oldStr || '').length) return 0;
+      const numbered = [];
+      for (const ln of String(output).split('\n')) {
+        const m = /^\s*(\d+)(?:→|\t)(.*)$/.exec(ln);
+        if (m) numbered.push([Number(m[1]), m[2]]);
+      }
+      if (!numbered.length) return 0;
+      // the first line of the new text that is not blank and appears once in the snippet
+      for (let k = 0; k < b.length; k++) {
+        if (!b[k].trim()) continue;
+        const hits = numbered.filter(([, t]) => t === b[k]);
+        if (hits.length !== 1) continue;
+        // the lines before the change are the same in old and new, so the start holds for both
+        const start = hits[0][0] - k;
+        return start > 0 ? start : 0;
+      }
+      return 0;
+    }
+
     function isRedundantMutationOutput(text) {
       const s = String(text || '').trim();
       if (!s) return true;
-      return /^(?:The file .+ has been (?:updated|created|written)(?:\s+successfully)?\.?|File (?:created|updated|written) successfully(?:\s+at:?.+)?)$/i.test(s);
+      // also "The file … has been updated. Here's the result of running `cat -n` on a snippet…": the diff shows it
+      return /^(?:The file .+ has been (?:updated|created|written)(?:\s+successfully)?\.?|File (?:created|updated|written) successfully(?:\s+at:?.+)?)$/i.test(s)
+        || /^The file \S.* has been (?:updated|created|written)(?: successfully)?\. Here's the result of running `cat -n`/i.test(s);
     }
 
     function formatToolOutputPre(outputText, isError) {
@@ -565,9 +589,13 @@
       other: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.5v1.3M8 12.2v1.3M2.5 8h1.3M12.2 8h1.3M4.1 4.1l.9.9M11 11l.9.9M11.9 4.1l-.9.9M5 11l-.9.9"/></svg>',
     };
 
-    function renderToolIcon(tool, category) {
+    function renderToolIcon(tool, category, quiet = false) {
       if (tool.status === 'running') {
         return '<span class="cc-ti cc-ti-spin"></span>';
+      }
+      if (tool.isError && quiet) {
+        const qc = Object.prototype.hasOwnProperty.call(TOOL_CAT_SVGS, category) ? category : 'other';
+        return `<span class="cc-ti cc-ti-cat is-${qc} has-err" title="这一步出错">${TOOL_CAT_SVGS[qc]}</span>`;
       }
       if (tool.isError) {
         return '<span class="cc-ti cc-ti-err"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></span>';
@@ -628,11 +656,12 @@
         const cmdHtml = cmd ? `<div class="cc-term-cmd"><span class="cc-term-prompt">$</span><code>${Md.escapeHtml(cmd)}</code></div>` : '';
         const outHtml = outputText ? formatToolOutputPre(outputText, tool.isError) : '';
         if (cmdHtml || outHtml) {
-          chunks.push(`<div class="cc-term-block">${cmdHtml}${outHtml}</div>`);
+          const copyBtn = `<button type="button" class="cc-code-btn cc-block-copy" data-copy-block title="复制命令和输出" aria-label="复制命令和输出">${COPY_SVG}</button>`;
+          chunks.push(`<div class="cc-term-block">${copyBtn}${cmdHtml}${outHtml}</div>`);
         }
       } else if (name === 'Edit') {
         if (inp.file_path) chunks.push(`<div class="cc-io-path">${renderFileChip(inp.file_path)}</div>`);
-        chunks.push(Md.renderDiffHtml(inp.old_string || '', inp.new_string || ''));
+        chunks.push(Md.renderDiffHtml(inp.old_string || '', inp.new_string || '', 180, editStartLine(inp.old_string, inp.new_string, outputText)));
         if (outputText && (tool.isError || !isRedundantMutationOutput(outputText))) {
           chunks.push(formatToolOutputPre(outputText, tool.isError));
         }
@@ -735,7 +764,7 @@
             ? 'is-error'
             : 'is-done';
 
-      const iconHtml = renderToolIcon(tool, d.category);
+      const iconHtml = renderToolIcon(tool, d.category, quiet);
 
       const targetHtml = d.target
         ? (d.filePath
@@ -994,14 +1023,55 @@
       `;
     }
 
+    // a long message is clamped to about ten lines with a fade; pictures sit above the bubble
+    function clockTime(ts) {
+      const d = new Date(ts);
+      if (!ts || Number.isNaN(d.getTime())) return { short: '', full: '' };
+      const pad = (n) => String(n).padStart(2, '0');
+      const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const now = new Date();
+      const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+      const diffDays = Math.round((day(now) - day(d)) / 86400000);
+      const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+      const short = diffDays === 0 ? hm
+        : diffDays === 1 ? `昨天 ${hm}`
+          : d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}年${md}`;
+      return { short, full: `${d.getFullYear()}年${md} ${hm}` };
+    }
+
+    const COPY_SVG = '<svg class="cc-copy-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M3 11V3.8A1.8 1.8 0 0 1 4.8 2H11"/></svg>'
+      + '<svg class="cc-check-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+
+    // 简洁: a small row under a finished answer (copy, when it was written); the numbers are in its tooltip
+    function renderBriefFootHtml(turn, answerText) {
+      const s = turn.stats || {};
+      const when = clockTime(turn.finishedAt || turn.startedAt);
+      const tip = [
+        when.full,
+        s.durationMs ? `用时 ${turnDuration(s.durationMs)}` : '',
+        s.outputTokens ? `输出 ${Act.formatTokens(s.outputTokens)} tokens` : '',
+        s.model ? Act.formatModelName(s.model) : '',
+      ].filter(Boolean).join(' · ');
+      return `
+        <div class="cc-stats-wrap cc-b-foot">
+          <div class="cc-turn-foot">
+            <div class="cc-turn-foot-l">
+              ${answerText ? `<button type="button" class="cc-copy-btn" data-copy-turn="${Md.escapeHtml(turn.id)}" title="复制回复" aria-label="复制回复">${COPY_SVG}<span>复制</span></button>` : ''}
+              ${when.short ? `<span class="cc-b-when" title="${Md.escapeHtml(tip)}">${Md.escapeHtml(when.short)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     function renderUserHtml(u, expanded) {
       const txt = u.text || '';
-      const long = txt.split('\n').length > 6 || txt.length > 360;
+      const long = txt.split('\n').length > 10 || txt.length > 640;
       return `
         <div class="cc-user" data-user-id="${Md.escapeHtml(u.id)}">
-          <div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.escapeHtml(txt)}</div>
-          ${long ? `<button type="button" class="cc-user-expand" data-user-expand="${Md.escapeHtml(u.id)}">${expanded ? '收起' : '展开全部'}</button>` : ''}
           ${renderImagesStrip(u.images)}
+          ${txt ? `<div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.escapeHtml(txt)}</div>` : ''}
+          ${long ? `<button type="button" class="cc-user-expand" data-user-expand="${Md.escapeHtml(u.id)}">${expanded ? '收起' : '展开'}</button>` : ''}
         </div>
       `;
     }
@@ -1036,6 +1106,7 @@
       }
     }
 
+    let enterBudget = 0;
     function patchChildren(container, parts) {
       const seen = new Set();
       for (const p of parts) {
@@ -1059,6 +1130,12 @@
           el._shell = p.shell || '';
           if (p.fill) p.fill(el);
           el._sig = p.sig;
+          // something new in a conversation already on screen rises in; a whole page drawn at once does not
+          if (enterBudget > 0) {
+            enterBudget -= 1;
+            el.classList.add('cc-enter');
+            el.addEventListener('animationend', () => el.classList.remove('cc-enter'), { once: true });
+          }
         } else if (el._sig !== p.sig && !selectionInside(el)) {
           if (p.fill && el._shell === (p.shell || '')) {
             p.fill(el);
@@ -1153,9 +1230,20 @@
         return 'brief';
       }
     }
-    // a running turn shows its newest steps only
-    const LIVE_STEPS = 4;
+    // a running turn shows its newest steps only (the one in progress is the status line itself)
+    const LIVE_STEPS = 3;
     const BRIEF_ORIGINS = { cron: '定时任务', task: '后台任务完成' };
+    // set by render(): what the status line of the running turn says when no tool runs
+    let liveHint = '';
+
+    function motionOK() {
+      if (document.documentElement.classList.contains('reduce-motion')) return false;
+      try {
+        return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch {
+        return true;
+      }
+    }
 
     function briefStepPart(step) {
       if (step.kind === 'tool') return toolPart(step.tool, true);
@@ -1171,41 +1259,65 @@
       };
     }
 
-    // "已处理 12 步 · 3 分 20 秒": the whole work of a turn behind one row; open while the turn runs
+    // what the running turn is doing right now, in a few words
+    function liveLabel(b) {
+      if (b.running) {
+        const d = Act.describe(b.running, true);
+        if (b.running.approval && b.running.approval.status === 'pending') return `等待确认 · ${d.verb}`;
+        return `${d.verb}${d.target ? ` ${d.target}` : ''}`;
+      }
+      const last = b.steps[b.steps.length - 1];
+      if (last && last.kind === 'thinking' && last.active) return '正在思考';
+      return liveHint || '正在思考';
+    }
+
+    // The work of a turn behind one quiet row: "读取 3 个文件 · 运行 5 条命令  2m 10s". While the turn runs the
+    // same row is its status line (mark, what it is doing, the time ticking) with the latest steps under it.
     function workPart(turn) {
       const b = turn.brief;
       const key = `${turn.id}:work`;
       const live = Boolean(turn.active);
       const open = isDetailsOpen(key, live || Boolean(currentTab && currentTab.globalExpand));
       const showAll = !live || Boolean(currentTab && currentTab.workShowAll && currentTab.workShowAll.has(key));
-      let steps = b.steps;
+      let steps = live && b.running ? b.steps.filter((s) => !(s.kind === 'tool' && s.tool === b.running)) : b.steps;
       let hidden = 0;
       if (!showAll && steps.length > LIVE_STEPS) {
         hidden = steps.slice(0, steps.length - LIVE_STEPS).filter((s) => s.kind === 'tool').length;
         steps = steps.slice(-LIVE_STEPS);
       }
       const inner = steps.map(briefStepPart);
-      if (steps.length < b.steps.length) {
-        const more = hidden ? `显示前面 ${hidden} 步` : '显示前面的过程';
+      if (live && steps.length < b.steps.length - (b.running ? 1 : 0)) {
+        const more = hidden ? `前面还有 ${hidden} 步` : '前面的过程';
         inner.unshift({ key: 'more', sig: more, html: () => `<button type="button" class="cc-b-more" data-work-all="${Md.escapeHtml(key)}">${more}</button>` });
       }
-      const n = b.tools;
-      const dur = turn.durationMs ? turnDuration(turn.durationMs) : '';
-      const label = live
-        ? (n ? `正在处理 · 第 ${n} 步` : '正在思考')
-        : `${n ? `已处理 ${n} 步` : '思考过程'}${dur ? ` · ${dur}` : ''}`;
-      const failed = !live && b.failed ? `${b.failed} 步出错` : '';
+      const tools = b.steps.filter((s) => s.kind === 'tool').map((s) => s.tool);
+      const label = live ? liveLabel(b) : (Act.workSummary(tools) || '思考过程');
+      const time = live
+        ? (turn.startedAt ? runTimer(turn.startedAt) : '')
+        : (turn.durationMs ? turnDuration(turn.durationMs) : '');
+      const hasBody = inner.length > 0;
       return {
         key,
         shell: 'work',
-        sig: `${open ? 1 : 0}|${live ? 1 : 0}|${label}|${failed}|${partsSig(inner)}`,
-        html: () => `<details class="cc-work" data-key="${Md.escapeHtml(key)}"><summary class="cc-work-sum"><span class="cc-work-label"></span><span class="cc-work-failed"></span>${PROC_CHEV_SVG}</summary><div class="cc-process-body cc-work-body"></div></details>`,
+        sig: `${open ? 1 : 0}|${live ? 1 : 0}|${label}|${live ? '' : time}|${hasBody ? 1 : 0}|${partsSig(inner)}`,
+        html: () => `<details class="cc-work" data-key="${Md.escapeHtml(key)}"><summary class="cc-work-sum"><span class="cc-work-mark" aria-hidden="true">${WORK_MARK_SVG}</span><span class="cc-work-label"></span><span class="cc-work-time"></span>${PROC_CHEV_SVG}</summary><div class="cc-process-body cc-work-body"></div></details>`,
         fill: (el) => {
           el.classList.toggle('is-live', live);
+          el.classList.toggle('is-empty', !hasBody);
           const lbl = el.querySelector('.cc-work-label');
-          if (lbl && lbl.textContent !== label) lbl.textContent = label;
-          const fl = el.querySelector('.cc-work-failed');
-          if (fl && fl.textContent !== failed) fl.textContent = failed;
+          if (lbl && lbl.textContent !== label) {
+            const had = Boolean(lbl.textContent);
+            lbl.textContent = label;
+            lbl.classList.toggle('shimmer-text', live);
+            // a new step: the words cross-fade instead of jumping
+            if (had && live && motionOK() && typeof lbl.animate === 'function') {
+              try { lbl.animate([{ opacity: 0.25, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: 'ease-out' }); } catch {}
+            }
+          } else if (lbl) {
+            lbl.classList.toggle('shimmer-text', live);
+          }
+          const tm = el.querySelector('.cc-work-time');
+          if (tm && tm.textContent !== time) tm.textContent = time;
           const body = el.querySelector(':scope > .cc-work-body');
           if (open) {
             lazyBodies.delete(key);
@@ -1270,18 +1382,25 @@
       } else if (turn.user) {
         parts.push(userPart(turn.user));
       }
-      if (b.steps.length) parts.push(workPart(turn));
+      if (b.steps.length || turn.active) parts.push(workPart(turn));
       b.cards.forEach((seg, i) => parts.push(segPart(seg, turn, i)));
       const answer = b.answer ? b.answer.text : '';
       if (answer) {
         parts.push({ key: 'closing', sig: String(answer.length), html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(answer)}</div>` });
       }
-      b.marks.forEach((m, i) => parts.push(briefMarkPart(m, i)));
-      if ((answer || turn.stats) && !b.command) {
+      // the same error reported twice (the screen and the transcript) is one line
+      const seenMarks = new Set();
+      b.marks.forEach((m, i) => {
+        const k = m.kind === 'compact' ? `c:${m.id || i}` : `${m.noticeKind || ''}:${String(m.text || '').trim()}`;
+        if (seenMarks.has(k)) return;
+        seenMarks.add(k);
+        parts.push(briefMarkPart(m, i));
+      });
+      if (answer && !b.command && !turn.active) {
         parts.push({
           key: 'foot',
-          sig: `${answer ? 1 : 0}|${turn.stats ? JSON.stringify(turn.stats) : ''}|${openStatsTurnId === turn.id ? 1 : 0}`,
-          html: () => renderTurnFooterHtml(turn, answer),
+          sig: `${turn.finishedAt || 0}|${turn.stats ? JSON.stringify(turn.stats) : ''}`,
+          html: () => renderBriefFootHtml(turn, answer),
         });
       }
       if (isLast && forkNoteText) {
@@ -1360,19 +1479,73 @@
       return tool.status === 'running' && (!tool._turnId || tool._turnId === liveTurnId);
     }
 
+    // A scheduled run that only said a line ("没有新的。"): several in a row fold into one quiet row
+    const NOTHING_NEW_RE = /没有(?:新|变化|更新|需要)|无(?:新|变化)|一切正常|nothing new|no (?:new|change)/i;
+    function quietCronTurn(turn) {
+      const b = turn.brief;
+      if (!b || turn.user || turn.active || !turn.origin || turn.origin.origin !== 'cron') return false;
+      if (b.cards.length || b.marks.length || b.command) return false;
+      const a = b.answer ? String(b.answer.text || '').trim() : '';
+      return a.length <= 80 && !a.includes('\n');
+    }
+
+    function cronGroupPart(group) {
+      const first = group[0];
+      const answers = group.map((t) => String((t.brief.answer && t.brief.answer.text) || '').trim());
+      const allQuiet = answers.every((a) => !a || NOTHING_NEW_RE.test(a));
+      const last = answers.filter(Boolean).pop() || '';
+      const label = allQuiet ? `${group.length} 次定时任务，没有新内容` : `${group.length} 次定时任务 · 最近一次：${last}`;
+      const from = clockTime(first.startedAt).short;
+      const to = clockTime(group[group.length - 1].finishedAt || group[group.length - 1].startedAt).short;
+      const span = from && to && from !== to ? `${from} – ${to}` : (to || from);
+      return {
+        key: `${viewMode()}:cron:${first.id}`,
+        sig: `${group.length}|${label}|${span}`,
+        html: () => `<section class="cc-turn is-brief cc-cron-group" data-turn-id="${Md.escapeHtml(first.id)}"><button type="button" class="cc-b-divider cc-cron-btn" data-cron-group="${Md.escapeHtml(first.id)}" aria-expanded="false"><span class="cc-cron-txt">${Md.escapeHtml(label)}</span>${span ? `<span class="cc-cron-when">${Md.escapeHtml(span)}</span>` : ''}${PROC_CHEV_SVG}</button></section>`,
+      };
+    }
+
+    function turnItem(turn, isLast) {
+      const parts = turnParts(turn, isLast);
+      return {
+        key: `${viewMode()}:${turn.id}`,
+        shell: 'turn',
+        sig: `${turn.active ? 1 : 0}|${partsSig(parts)}`,
+        html: () => `<section class="cc-turn${viewMode() === 'brief' ? ' is-brief' : ''}" data-turn-id="${Md.escapeHtml(turn.id)}"></section>`,
+        fill: (el) => patchChildren(el, parts),
+      };
+    }
+
     function renderTurns(turns, isWorking, liveId) {
       liveTurnId = liveId || '';
-      patchChildren(turnsEl, turns.map((turn, i) => {
-        turn.active = Boolean(isWorking && i === turns.length - 1);
-        const parts = turnParts(turn, i === turns.length - 1);
-        return {
-          key: `${viewMode()}:${turn.id}`,
-          shell: 'turn',
-          sig: `${turn.active ? 1 : 0}|${partsSig(parts)}`,
-          html: () => `<section class="cc-turn${viewMode() === 'brief' ? ' is-brief' : ''}" data-turn-id="${Md.escapeHtml(turn.id)}"></section>`,
-          fill: (el) => patchChildren(el, parts),
-        };
-      }));
+      // a finished turn (it has its stats) is not the one running: the new prompt just hasn't arrived yet
+      turns.forEach((turn, i) => { turn.active = Boolean(isWorking && i === turns.length - 1 && !turn.stats); });
+      const grouping = viewMode() === 'brief' && !(findBar && !findBar.hidden && findInput.value.trim());
+      const items = [];
+      for (let i = 0; i < turns.length; i++) {
+        if (grouping && quietCronTurn(turns[i])) {
+          let j = i;
+          while (j + 1 < turns.length && quietCronTurn(turns[j + 1])) j++;
+          if (j > i) {
+            const group = turns.slice(i, j + 1);
+            const gid = group[0].id;
+            if (currentTab && currentTab.cronOpen && currentTab.cronOpen.has(gid)) {
+              items.push({
+                key: `${viewMode()}:cron-open:${gid}`,
+                sig: String(group.length),
+                html: () => `<div class="cc-b-divider cc-cron-btn is-open" role="button" tabindex="0" data-cron-group="${Md.escapeHtml(gid)}" aria-expanded="true"><span class="cc-cron-txt">收起 ${group.length} 次定时任务</span>${PROC_CHEV_SVG}</div>`,
+              });
+              group.forEach((t, k) => items.push(turnItem(t, i + k === turns.length - 1)));
+            } else {
+              items.push(cronGroupPart(group));
+            }
+            i = j;
+            continue;
+          }
+        }
+        items.push(turnItem(turns[i], i === turns.length - 1));
+      }
+      patchChildren(turnsEl, items);
     }
 
     function renderPendingUsers(pendingList, outbox, afterLive) {
@@ -1563,12 +1736,39 @@
     // The live text is scraped from the terminal screen (no markdown markers, tables drawn with box characters),
     // so it is shown as plain text until the transcript delivers the real reply
     let streamRendered = '';
+    // newly shown words fade in (spans), and settle into the plain text node once their fade is over
+    let freshSpans = [];
+    function settleFresh(force) {
+      const now = performance.now();
+      let merged = false;
+      while (freshSpans.length && (force || now - freshSpans[0]._t > 420)) {
+        const sp = freshSpans.shift();
+        if (sp.parentNode === liveTextEl) {
+          sp.replaceWith(document.createTextNode(sp.textContent));
+          merged = true;
+        }
+      }
+      if (merged) liveTextEl.normalize();
+    }
     function renderLiveStreamFrame() {
       const slice = streamTarget.slice(0, streamShown);
-      const node = liveTextEl.firstChild;
-      if (node && node.nodeType === 3 && slice.startsWith(streamRendered) && streamRendered) {
-        if (slice.length > streamRendered.length) node.appendData(slice.slice(streamRendered.length));
+      if (streamRendered && slice.startsWith(streamRendered) && liveTextEl.firstChild) {
+        const add = slice.slice(streamRendered.length);
+        if (add) {
+          if (motionOK()) {
+            const sp = document.createElement('span');
+            sp.className = 'cc-fresh';
+            sp.textContent = add;
+            sp._t = performance.now();
+            liveTextEl.appendChild(sp);
+            freshSpans.push(sp);
+          } else {
+            liveTextEl.appendChild(document.createTextNode(add));
+          }
+        }
+        settleFresh(false);
       } else {
+        freshSpans = [];
         liveTextEl.textContent = slice;
       }
       streamRendered = slice;
@@ -1584,6 +1784,7 @@
       streamTarget = '';
       streamShown = 0;
       streamRendered = '';
+      freshSpans = [];
       streamLastRenderTs = 0;
       streamLastTs = 0;
       if (resetPeak) streamPeakChars = 0;
@@ -1707,9 +1908,10 @@
             if (st.status !== 'working') return;
             const turns = lastConversation.turns || [];
             const lastTurn = turns[turns.length - 1];
-            runStatusTimer.textContent = lastTurn && lastTurn.startedAt
-              ? runTimer(lastTurn.startedAt)
-              : '';
+            const t = lastTurn && lastTurn.startedAt ? runTimer(lastTurn.startedAt) : '';
+            runStatusTimer.textContent = t;
+            const liveTime = turnsEl.querySelector('.cc-work.is-live .cc-work-time');
+            if (liveTime && liveTime.textContent !== t) liveTime.textContent = t;
           }, 1000);
         }
       } else if (statusTickTimer) {
@@ -1965,7 +2167,7 @@
       const expUsersCount = tabView.expandedUsers ? tabView.expandedUsers.size : 0;
       const expPlansCount = tabView.planExpanded ? tabView.planExpanded.size : 0;
       forkNoteText = st.forkAhead ? '这段对话之后在另一个 Claude 窗口里继续过；这里显示的是本终端里的这一支' : '';
-      const turnsUiSig = `${viewMode()}|${Number(tabView.fullOutputsVer || 0)}|${tabView.workShowAll ? tabView.workShowAll.size : 0}|${forkNoteText ? 1 : 0}|${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}`;
+      const turnsUiSig = `${viewMode()}|${st.liveStreamText ? 1 : 0}|${tabView.cronOpen ? tabView.cronOpen.size : 0}|${Number(tabView.fullOutputsVer || 0)}|${tabView.workShowAll ? tabView.workShowAll.size : 0}|${forkNoteText ? 1 : 0}|${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}`;
 
       if (switched || full || turnsUiSig !== lastTurnsUiSig) {
         lastTurnsUiSig = turnsUiSig;
@@ -1984,7 +2186,10 @@
         beginEl.hidden = Boolean(hiddenTurns > 0 || st.hasOlder || conv.turns.length === 0);
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
 
+        liveHint = String(st.liveStreamText || '') ? '正在回复' : '';
+        enterBudget = (!switched && !full && motionOK()) ? 8 : 0;
         renderTurns(visibleTurns, isWorking, liveId);
+        enterBudget = 0;
         renderOutline(visibleTurns);
         renderTodoDock(conv, Boolean(isWorking || isAsking), lastTurn);
 
@@ -2015,7 +2220,12 @@
         streamPeakChars = 0;
       }
 
-      runStatusEl.hidden = !isWorking;
+      // 简洁: the running turn's own row is the status line; this one only stands in while that turn has no
+      // row yet (the prompt was just sent)
+      const brief = viewMode() === 'brief';
+      mountEl.classList.toggle('cc-brief', brief);
+      const statusInTurn = brief && isWorking && lastTurn && !lastTurn.stats && Boolean(turnsEl.querySelector('.cc-work.is-live'));
+      runStatusEl.hidden = !isWorking || statusInTurn;
       syncStatusTicker(tabView, isWorking);
       if (isWorking) {
         let label = '';
@@ -2076,13 +2286,57 @@
       }
     }, true);
 
+    // Opening and closing a work row or a step by hand: the body slides open / shut (its height) and fades,
+    // instead of appearing at once
+    const ANIM_DETAILS = '.cc-work, .cc-tool.is-quiet, .cc-thinking';
+    function detailsBody(det) {
+      return det.querySelector(':scope > .cc-process-body, :scope > .cc-tool-body, :scope > .cc-thinking-body');
+    }
+    function slideBody(det, opening) {
+      const body = detailsBody(det);
+      if (!body || typeof body.animate !== 'function') return null;
+      const h = body.getBoundingClientRect().height;
+      if (!h) return null;
+      body.style.overflow = 'hidden';
+      const frames = opening
+        ? [{ height: '0px', opacity: 0 }, { height: `${h}px`, opacity: 1 }]
+        : [{ height: `${h}px`, opacity: 1 }, { height: '0px', opacity: 0 }];
+      try {
+        const anim = body.animate(frames, { duration: opening ? Math.min(220, 140 + h / 12) : 150, easing: opening ? 'cubic-bezier(0.16, 1, 0.3, 1)' : 'ease-in' });
+        anim.onfinish = () => { body.style.overflow = ''; };
+        anim.oncancel = () => { body.style.overflow = ''; };
+        return anim;
+      } catch {
+        body.style.overflow = '';
+        return null;
+      }
+    }
+    mountEl.addEventListener('click', (e) => {
+      const sum = e.target.closest && e.target.closest('summary');
+      if (!sum || e.defaultPrevented || e.target.closest('a, button')) return;
+      const det = sum.parentElement;
+      if (!det || det.tagName !== 'DETAILS' || !det.open || !det.matches(ANIM_DETAILS) || !motionOK()) return;
+      e.preventDefault();
+      const anim = slideBody(det, false);
+      if (!anim) {
+        det.open = false;
+        return;
+      }
+      det._userToggleAt = Date.now();
+      anim.onfinish = () => {
+        const body = detailsBody(det);
+        if (body) body.style.overflow = '';
+        det.open = false;
+      };
+    });
+
     // Delegated <details> lazy hydration + open/closed preservation
     mountEl.addEventListener('toggle', (e) => {
       const det = e.target;
       if (!det || det.tagName !== 'DETAILS' || !det.dataset.key) return;
       if (det.open && det.dataset.lazy === '1') {
         const fill = lazyBodies.get(det.dataset.key);
-        const bodyEl = det.querySelector(':scope > .cc-process-body, :scope > .cc-tool-body, :scope > .cc-thinking-body');
+        const bodyEl = detailsBody(det);
         if (fill && bodyEl) {
           fill(bodyEl);
           delete det.dataset.lazy;
@@ -2092,6 +2346,7 @@
       if (det._userToggleAt && Date.now() - det._userToggleAt < 1500) {
         det._userToggleAt = 0;
         setDetailsOpen(det.dataset.key, det.open);
+        if (det.open && det.matches(ANIM_DETAILS) && motionOK()) slideBody(det, true);
       }
     }, true);
 
@@ -2163,6 +2418,40 @@
     mountEl.addEventListener('click', (e) => {
       if (!currentTab) return;
 
+      const codeCopy = e.target.closest('.cc-code-copy, [data-copy-block]');
+      if (codeCopy) {
+        const block = codeCopy.closest('.md-code, .cc-svg-card, .cc-term-block');
+        let text = '';
+        if (block && block.classList.contains('cc-term-block')) {
+          const cmd = block.querySelector('.cc-term-cmd code');
+          const out = block.querySelector('.cc-io-pre');
+          text = [cmd ? `$ ${cmd.textContent}` : '', out ? out.textContent : ''].filter(Boolean).join('\n');
+        } else {
+          const pre = block && block.querySelector('pre');
+          text = pre ? pre.textContent : '';
+        }
+        if (text && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            codeCopy.classList.add('is-copied');
+            const sp = codeCopy.querySelector('span');
+            if (sp) sp.textContent = '已复制';
+            setTimeout(() => {
+              codeCopy.classList.remove('is-copied');
+              if (sp) sp.textContent = '复制';
+            }, 1400);
+          }).catch(() => {});
+        }
+        return;
+      }
+      const cronBtn = e.target.closest('[data-cron-group]');
+      if (cronBtn) {
+        if (!currentTab.cronOpen) currentTab.cronOpen = new Set();
+        const gid = cronBtn.dataset.cronGroup;
+        if (currentTab.cronOpen.has(gid)) currentTab.cronOpen.delete(gid);
+        else currentTab.cronOpen.add(gid);
+        render(currentTab);
+        return;
+      }
       const workAll = e.target.closest('[data-work-all]');
       if (workAll) {
         if (!currentTab.workShowAll) currentTab.workShowAll = new Set();
