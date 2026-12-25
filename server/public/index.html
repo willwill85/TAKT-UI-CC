@@ -2153,7 +2153,7 @@
       transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
     }
     .node-link:hover { background: var(--bg-hover); color: var(--text-secondary); }
-    .node-link b { font-weight: 650; letter-spacing: 0.03em; color: var(--text-secondary); }
+    .node-link b { font-weight: 650; letter-spacing: 0.03em; color: var(--text-secondary); text-decoration: underline 2px var(--node-color, transparent); text-underline-offset: 4px; }
     .node-link .lat { color: var(--text-secondary); }
     .node-link .node-swatch { width: 3px; height: 10px; border-radius: 2px; background: var(--node-color, transparent); margin-right: -2px; }
     .link-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
@@ -5983,10 +5983,6 @@
           btn.className = `term-tab${tabId === activeTabId ? ' active' : ''}`;
           btn.dataset.tabId = tabId;
           const isChat = t.viewMode === 'chat';
-          btn.innerHTML = `
-            <span class="term-tab-dot"></span>
-            ${multiNode ? `<span class="term-tab-badge">${escapeHtml(t.nodeBadge || '')}</span>` : ''}
-            <span class="term-tab-label">${escapeHtml(t.title || tabProjectName(t))}</span>
           const termConnected = terminalEngine === 'native' || (t.ws && t.ws.readyState === WebSocket.OPEN);
           const chatConnected = Boolean(t.chat && t.chat.connected);
           const chatStatus = t.chat && t.chat.status;
@@ -6851,7 +6847,7 @@
         if (sig === statusNodesSig) return;
         statusNodesSig = sig;
         box.innerHTML = rows.map((x) => `<button type="button" class="node-link${x.online ? '' : ' is-down'}" data-node-id="${escapeHtml(x.id)}" title="${escapeHtml(x.tip)}\n点击管理这台机器和线路">` +
-          `<span class="node-swatch" style="--node-color:${escapeHtml(nodeColor(x.id))}"></span><span class="link-dot ${x.shape}"></span><b>${escapeHtml(x.name)}</b>` +
+          `<span class="link-dot ${x.shape}"></span><b style="--node-color:${escapeHtml(nodeColor(x.id))}">${escapeHtml(x.name)}</b>` +
           (x.online ? `${x.route ? `<span class="route">${escapeHtml(x.route)}</span>` : ''}${x.lat != null ? `<span class="lat">${x.lat}ms</span>` : ''}${x.relayed ? '<span class="relay-tag">中继</span>' : ''}` : '<span>离线</span>') +
           '</button>').join('');
       }
@@ -9054,15 +9050,6 @@
       })();
       // ==== /TAB STRIP ==============================================================================
 
-      // Initial Boot
-      loadProjectTree().then(() => {
-        // A restored tab already pointed the file panel at its own project
-        const t = activeTabId && tabs.get(activeTabId);
-        if (t) {
-          if (currentFilesCwd !== t.cwd || currentFilesNodeId !== t.nodeId) loadSessionFiles(t.cwd, t.nodeId);
-          return;
-        }
-
       // ==== SESSION STATE — 会话实时状态（server/session-state.js）==============================
       // Tab / sidebar dots, the pinned 需要你 group, the 等你 N pill, ⌘J, (N) in the window title,
       // ?tab=<id>, focus reports (so the server knows what you are looking at) and the 通知 settings.
@@ -9390,6 +9377,12 @@
       // Initial Boot
       loadProjectTree().then(() => {
         ssHandleTabParam(); // SESSION STATE
+        // A restored tab already pointed the file panel at its own project
+        const t = activeTabId && tabs.get(activeTabId);
+        if (t) {
+          if (currentFilesCwd !== t.cwd || currentFilesNodeId !== t.nodeId) loadSessionFiles(t.cwd, t.nodeId);
+          return;
+        }
         const firstNode = nodesData[0];
         loadSessionFiles(
           (firstNode && firstNode.remoteWorkDir) || '/root/work',
