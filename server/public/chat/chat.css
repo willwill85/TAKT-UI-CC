@@ -2008,24 +2008,36 @@ li > .cc-p:last-child { margin-bottom: 0; }
   html:not(.reduce-motion) .cc-slash-menu:not([hidden]) { animation: ccPop 140ms var(--ease-out, ease-out); }
   html:not(.reduce-motion) .cc-run-status.is-asking .cc-breath-dot { animation: none; }
 }
+/* while a card waits for you it sticks to the bottom: the jump-to-latest button moves to the top instead */
+.cc-chat:has(.cc-live-ask) .cc-jump { bottom: auto; top: 12px; }
 /* the reading area is hidden (other tab / terminal view): nothing in it animates */
 .dockterm-panechat.cc-chat[hidden] *, .cc-process:not([open]) .cc-process-body * { animation-play-state: paused !important; }
 /* ==== chat fidelity (opt-fidelity): records the terminal shows that the chat used to drop ==== */
-.cc-mid-text.is-narration { color: var(--text-secondary); }
+/* narration between tool calls ("Now I'll…"): quieter than the closing answer */
+.cc-mid-text.is-narration { color: var(--text-secondary); font-size: var(--t-ui); line-height: 1.6; }
+/* where a turn came from when it wasn't typed (cron, wake-up, task notification, ! bash, /command) */
 .cc-turn-origin {
-  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+  display: flex; align-items: center; gap: 8px; min-width: 0;
   font-size: var(--t-meta); color: var(--text-muted); padding: 2px 0 6px;
 }
 .cc-turn-origin-tag {
-  flex-shrink: 0; padding: 0 6px; border-radius: var(--radius-xs);
-  border: 1px solid var(--border-hairline); color: var(--text-secondary);
+  flex-shrink: 0; display: inline-flex; align-items: center; height: 18px; padding: 0 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-size: var(--t-micro); font-weight: 600; letter-spacing: 0.02em;
 }
 .cc-turn-origin-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cc-notice--error, .cc-notice--command-error, .cc-notice--hook-error { color: var(--danger); }
-.cc-notice--error::before, .cc-notice--command-error::before, .cc-notice--hook-error::before { background: var(--danger); }
-.cc-run-error .cc-notice-txt { white-space: pre-wrap; overflow: visible; }
-.cc-notice--interrupt::before { background: var(--warning); }
-.cc-notice--recap { font-style: italic; }
-.cc-notice--fork { color: var(--warning); }
-.cc-notice--fork::before { background: var(--warning); }
+/* errors: red line; a failed run gets a small tinted box so it can't be missed */
+.cc-notice--error, .cc-notice--command-error, .cc-notice--hook-error { color: var(--st-error); }
+.cc-notice--error::before, .cc-notice--command-error::before, .cc-notice--hook-error::before { background: var(--st-error); }
+.cc-run-error {
+  padding: 7px 10px; border-radius: var(--radius-md); background: var(--st-error-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-error) 25%, transparent);
+}
+.cc-run-error .cc-notice-txt { white-space: pre-wrap; overflow: visible; color: var(--text-primary); }
+.cc-run-error::before { transform: translateY(1px); }
+/* interrupted by you: a grey dash, not a status colour */
+.cc-notice--interrupt::before { width: 8px; height: 2px; border-radius: 1px; background: var(--st-offline); transform: translateY(-3px); }
+.cc-notice--recap { color: var(--text-secondary); }
+/* the conversation forks here (another branch / writer): accent, it's information, not a warning */
+.cc-notice--fork { color: var(--text-secondary); }
+.cc-notice--fork::before { background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 /* ==== end chat fidelity ==== */
