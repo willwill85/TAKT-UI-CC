@@ -141,15 +141,16 @@ function paneSessionOf(pid, procs, paneByPid, maxDepth = 64) {
 
 /**
  * Claude processes running conversation convId, with the tmux session they run in ('' = not in tmux).
- * panes: [{ pid, session }], procs: parsePs() result.
+ * panes: [{ pid, session }], procs: parsePs() result, pidFilePids: pids whose ~/.claude/sessions/<pid>.json
+ * names convId (a plain "claude" that was /resume'd has no id in its arguments).
  */
-function findConversationProcesses({ panes, procs, convId }) {
+function findConversationProcesses({ panes, procs, convId, pidFilePids = new Set() }) {
   const id = String(convId || '').trim();
   if (!id) return [];
   const paneByPid = new Map((panes || []).map((p) => [Number(p.pid), String(p.session)]));
   const out = [];
   for (const p of procs.values()) {
-    if (!isClaudeArgs(p.args) || !argsHaveConversation(p.args, id)) continue;
+    if (!isClaudeArgs(p.args) || !(argsHaveConversation(p.args, id) || pidFilePids.has(p.pid))) continue;
     out.push({ pid: p.pid, session: paneSessionOf(p.pid, procs, paneByPid) });
   }
   return out.sort((a, b) => a.pid - b.pid);
@@ -157,23 +158,27 @@ function findConversationProcesses({ panes, procs, convId }) {
 
 /**
  * Input format of the on-node check (DUP_AWK): "P <pane_pid> <session>" lines from
- * `tmux list-panes -a`, then `ps -eo pid=,ppid=,args=` lines.
+ * `tmux list-panes -a`, "C <pid>" lines (Claude's own ~/.claude/sessions/<pid>.json names the
+ * conversation), then `ps -eo pid=,ppid=,args=` lines.
  */
 function parseGuardInput(text) {
   const panes = [];
   const psLines = [];
+  const pidFilePids = new Set();
   for (const raw of String(text || '').split('\n')) {
     const m = raw.match(/^P\s+(\d+)\s+(\S+)\s*$/);
+    const c = raw.match(/^C\s+(\d+)\s*$/);
     if (m) panes.push({ pid: Number(m[1]), session: m[2] });
+    else if (c) pidFilePids.add(Number(c[1]));
     else psLines.push(raw);
   }
-  return { panes, procs: parsePs(psLines.join('\n')) };
+  return { panes, procs: parsePs(psLines.join('\n')), pidFilePids };
 }
 
 // JS twin of DUP_AWK: "<session|-> <pid>" lines, sorted
 function findConversationInGuardInput(text, convId) {
-  const { panes, procs } = parseGuardInput(text);
-  return findConversationProcesses({ panes, procs, convId })
+  const { panes, procs, pidFilePids } = parseGuardInput(text);
+  return findConversationProcesses({ panes, procs, convId, pidFilePids })
     .map((r) => `${r.session || '-'} ${r.pid}`);
 }
 
@@ -200,6 +205,7 @@ const AWK_ISCLAUDE = [
 const DUP_AWK = [
   AWK_ISCLAUDE,
   '$1 == "P" && NF == 3 { pane[$2] = $3; next }',
+  '$1 == "C" && NF == 2 { named[$2] = 1; next }',
   '{',
   '  nw = split($0, f, " ")',
   '  if (nw < 3) next',
@@ -207,6 +213,7 @@ const DUP_AWK = [
   '  if (!isclaude(f[3], (nw >= 4 ? f[4] : ""), $0)) next',
   '  cl[pid] = 1',
   '  if (id == "") next',
+  '  if (pid in named) { cand[pid] = 1; next }',
   '  for (i = 3; i <= nw; i++) {',
   '    if ((f[i] == "-r" || f[i] == "--resume" || f[i] == "--session-id") && i < nw && f[i + 1] == id) { cand[pid] = 1; break }',
   '    if (f[i] == ("-r=" id) || f[i] == ("--resume=" id) || f[i] == ("--session-id=" id)) { cand[pid] = 1; break }',
@@ -226,7 +233,77 @@ const DUP_AWK = [
   '}',
 ].join('\n');
 
+/**
+ * Claude Code (2.1.3xx+) keeps ~/.claude/sessions/<pid>.json for every running interactive CLI: the exact
+ * conversation (sessionId), its tmux pane, display name and busy/idle status. Only these fields are read
+ * (never the *.key files next to them); a file whose pid is gone or was reused (procStart != the
+ * process's start time) is skipped. argv: Claude pids. Prints one JSON object per pid. No single quotes:
+ * it runs as python3 -c '...'.
+ */
+const PIDS_PY = [
+  'import json, os, sys',
+  'd = os.path.expanduser("~/.claude/sessions")',
+  'KEYS = ("sessionId", "cwd", "tmux", "name", "nameSource", "status", "statusUpdatedAt", "updatedAt", "kind")',
+  'for pid in sys.argv[1:]:',
+  '    if not pid.isdigit():',
+  '        continue',
+  '    try:',
+  '        with open(os.path.join(d, pid + ".json")) as f:',
+  '            o = json.load(f)',
+  '    except Exception:',
+  '        continue',
+  '    if not isinstance(o, dict) or str(o.get("pid")) != pid:',
+  '        continue',
+  '    ps = o.get("procStart")',
+  '    if ps is not None:',
+  '        try:',
+  '            with open("/proc/%s/stat" % pid) as f:',
+  '                if f.read().rsplit(")", 1)[1].split()[19] != str(ps):',
+  '                    continue',
+  '        except Exception:',
+  '            pass',
+  '    r = {"pid": int(pid)}',
+  '    for k in KEYS:',
+  '        if k in o and (isinstance(o[k], (str, int, float)) and not isinstance(o[k], bool)):',
+  '            r[k] = o[k]',
+  '    print(json.dumps(r))',
+].join('\n');
+
+/** PIDS_PY output -> Map pid -> { sessionId, status, statusUpdatedAt, name, nameSource, tmux, cwd } */
+function parsePidFiles(lines) {
+  const out = new Map();
+  for (const raw of lines || []) {
+    const l = String(raw || '').trim();
+    if (!l.startsWith('{')) continue;
+    try {
+      const o = JSON.parse(l);
+      const pid = Number(o && o.pid);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      out.set(pid, {
+        sessionId: isUuid(o.sessionId) ? String(o.sessionId).toLowerCase() : '',
+        status: typeof o.status === 'string' ? o.status : '',
+        statusUpdatedAt: Number(o.statusUpdatedAt) || 0,
+        name: typeof o.name === 'string' ? o.name.slice(0, 300) : '',
+        nameSource: typeof o.nameSource === 'string' ? o.nameSource : '',
+        tmux: typeof o.tmux === 'string' ? o.tmux : '',
+        cwd: typeof o.cwd === 'string' ? o.cwd : '',
+      });
+    } catch {}
+  }
+  return out;
+}
+
+/** "takt_x:@4.%4" -> "takt_x" */
+function tmuxSessionOfPidFile(tmux) {
+  const s = String(tmux || '');
+  const i = s.lastIndexOf(':');
+  return i > 0 ? s.slice(0, i) : s;
+}
+
 module.exports = {
+  PIDS_PY,
+  parsePidFiles,
+  tmuxSessionOfPidFile,
   UUID_RE,
   isUuid,
   shSingleQuote,

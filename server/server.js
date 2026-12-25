@@ -29,6 +29,7 @@ const { createUsagePoller } = require('./usage-probe');
 const { createRouteSelector } = require('./route-selector');
 const { createProjectTransfer } = require('./project-transfer');
 const { createSessionLife, createTmuxAliases } = require('./session-life');
+const { createSessionState } = require('./session-state');
 
 // node-pty and ws come from this repo's node_modules (npm install)
 function requireDependency(name) {
@@ -2020,6 +2021,37 @@ const sessionLife = createSessionLife({
 });
 sessionLife.start();
 
+// Live state of every takt_* session (asking / working / idle / done-unread) + desktop notifications (session-state.js)
+let customTitlesCache = { mtimeMs: -1, map: {} };
+function customTitlesMap() {
+  let mtimeMs = 0;
+  try { mtimeMs = fs.statSync(SESSION_TITLES_FILE).mtimeMs; } catch {}
+  if (mtimeMs !== customTitlesCache.mtimeMs) customTitlesCache = { mtimeMs, map: mtimeMs ? loadCustomSessionTitles() : {} };
+  return customTitlesCache.map;
+}
+const sessionState = createSessionState({
+  loadNodes,
+  runCmd,
+  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
+  routeStatus: () => routeSelector.snapshot().nodes,
+  openTabsOnNode: (nodeId) => sessionLife.openTabsOnNode(nodeId),
+  aliasEntries: () => tmuxAliases.entries(),
+  tmuxNameOf: sanitizeTmuxSessionId,
+  userTitleFor: ({ conversationId, tabIds }) => {
+    const map = customTitlesMap();
+    for (const id of [conversationId, ...(tabIds || [])]) if (id && map[id]) return map[id];
+    return '';
+  },
+  reaper: sessionLife.reaper,
+  settingsFile: path.join(BASE_TAKT_DIR, 'notify.json'),
+  port: PORT,
+  // TAKT_NOTIFY=0: no desktop notifications (dev / test instances)
+  ...(process.env.TAKT_NOTIFY === '0' ? { notifyExec: (cmd, args, cb) => cb(null) } : {}),
+  sendJson: (...a) => sendJson(...a),
+  readJsonBody: (...a) => readJsonBody(...a),
+});
+sessionState.start();
+
 // Claude usage per account: Claude Code's own /usage, run in a hidden tmux on each node (see usage-probe.js)
 const usagePoller = createUsagePoller({
   loadNodes,
@@ -2551,6 +2583,11 @@ const server = http.createServer(async (req, res) => {
       if (await sessionLife.handleHttp(req, res, u)) return;
     }
 
+    // API: live session states (snapshot + SSE), viewed / focus reports, notification settings (session-state.js)
+    if (u.pathname.startsWith('/api/session-state') || u.pathname === '/api/ui/focus') {
+      if (await sessionState.handleHttp(req, res, u)) return;
+    }
+
     // API: Get Multi-Node Projects & Conversations Tree + Active Tabs (Served from Local SQLite in <1ms)
     if (req.method === 'GET' && u.pathname === '/api/tree') {
       const forceSync = u.searchParams.get('sync') === '1';
@@ -2800,6 +2837,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       saveCustomSessionTitle(sid, title);
+      sessionState.noteRename(sid, title);
       if (activePtyTabs.has(sid)) {
         activePtyTabs.get(sid).title = title;
       }
