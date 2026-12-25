@@ -129,3 +129,20 @@ test('a finished turn whose last words came before a little housekeeping still s
   assert.equal(b.answer.text, '发好了。');
   assert.deepEqual(stepKinds(b), ['tool:Bash', 'tool:TodoWrite']);
 });
+
+test('a finished turn is summed up by its most frequent kinds of step', () => {
+  const actx = { window: {}, console, Math, Number, String, Array, Object, Set, Map, JSON, Boolean, Date };
+  vm.createContext(actx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'server', 'public', 'chat', 'activity.js'), 'utf8'), actx, { filename: 'activity.js' });
+  const Act = actx.window.TaktChatActivity;
+  const tool = (toolName, input) => ({ toolName, input, status: 'done' });
+  const tools = [
+    tool('Bash', { command: 'npm test' }), tool('Bash', { command: 'git status' }), tool('Bash', { command: 'ls' }),
+    tool('Read', { file_path: '/a.js' }), tool('Read', { file_path: '/a.js' }), tool('Read', { file_path: '/b.js' }),
+    tool('Edit', { file_path: '/a.js', old_string: 'x', new_string: 'y' }),
+  ];
+  assert.equal(Act.workSummary(tools), '运行 3 条命令 · 读取 2 个文件 · 编辑 1 个文件');
+  tools.push(tool('Grep', { pattern: 'foo' }));
+  assert.equal(Act.workSummary(tools), '运行 3 条命令 · 读取 2 个文件 · 编辑 1 个文件 等 8 步');
+  assert.equal(Act.workSummary([]), '');
+});

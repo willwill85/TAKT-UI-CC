@@ -35,16 +35,24 @@
             <textarea
               class="cc-input"
               rows="1"
-              placeholder="给 Claude 发消息… 输入 / 查看命令，支持粘贴或拖入图片和文件"
+              placeholder="回复 Claude…"
+              aria-label="给 Claude 发消息（输入 / 查看命令，可粘贴或拖入图片和文件）"
             ></textarea>
             <div class="cc-composer-foot">
               <div class="cc-foot-left">
+                <button type="button" class="cc-attach-btn" title="添加图片或文件（也可以粘贴或拖进来）" aria-label="添加图片或文件">
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+                </button>
+                <input type="file" class="cc-file-input" multiple hidden />
                 <button type="button" class="cc-pick-btn cc-perm-btn" title="切换终端 Claude 权限模式 (⇧Tab)">
                   <span class="cc-perm-dot"></span>
                   <span class="cc-perm-label">默认模式</span>
                   <span class="cc-perm-kbd">⇧Tab</span>
                 </button>
+              </div>
 
+              <div class="cc-foot-right">
+                <button type="button" class="cc-suggest-btn" tabindex="-1" title="Claude Code 猜你接下来要说的话，按 Tab 填入输入框" hidden><kbd>Tab</kbd>填入</button>
                 <div class="cc-pick cc-model-pick">
                   <button type="button" class="cc-pick-btn cc-model-btn" aria-haspopup="true" aria-expanded="false" title="模型与思考强度">
                     <span class="cc-model-label">模型</span>
@@ -53,10 +61,6 @@
                   </button>
                   <div class="cc-popover cc-model-menu scroller" hidden></div>
                 </div>
-              </div>
-
-              <div class="cc-foot-right">
-                <button type="button" class="cc-suggest-btn" tabindex="-1" title="Claude Code 猜你接下来要说的话，按 Tab 填入输入框" hidden><kbd>Tab</kbd>填入</button>
                 <div class="cc-pick cc-ctx-pick">
                   <button type="button" class="cc-ctx-btn" title="上下文与用量" hidden>
                     <svg class="cc-ctx-svg" viewBox="0 0 24 24">
@@ -68,12 +72,14 @@
                   <div class="cc-popover cc-ctx-menu" hidden></div>
                 </div>
 
-                <button type="button" class="cc-stop-btn" title="中断 Claude (Esc)" aria-label="中断 Claude" hidden>
-                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>
-                </button>
-                <button type="button" class="cc-send-btn" title="发送 (Enter)" aria-label="发送" disabled>
-                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3"/><path d="M3.5 7.5 8 3l4.5 4.5"/></svg>
-                </button>
+                <div class="cc-send-slot">
+                  <button type="button" class="cc-stop-btn" title="中断 Claude (Esc Esc)" aria-label="中断 Claude" hidden>
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>
+                  </button>
+                  <button type="button" class="cc-send-btn" title="发送 (Enter)" aria-label="发送" disabled>
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3"/><path d="M3.5 7.5 8 3l4.5 4.5"/></svg>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -107,6 +113,12 @@
     let lastRenderSig = '';
 
     const DEFAULT_PLACEHOLDER = textarea.placeholder;
+    const attachBtn = mountEl.querySelector('.cc-attach-btn');
+    const fileInput = mountEl.querySelector('.cc-file-input');
+    // a conversation with nothing in it yet asks what to do today
+    function basePlaceholder() {
+      return currentTab && !(currentTab.events && currentTab.events.length) ? '今天想做什么？' : DEFAULT_PLACEHOLDER;
+    }
 
     function closePopovers() {
       openPopover = '';
@@ -132,7 +144,7 @@
       const sug = !textarea.value ? currentSuggestion() : '';
       composerBox.classList.toggle('has-suggestion', Boolean(sug));
       suggestBtn.hidden = !sug;
-      textarea.placeholder = sug || DEFAULT_PLACEHOLDER;
+      textarea.placeholder = sug || basePlaceholder();
     }
 
     function acceptSuggestion() {
@@ -157,7 +169,7 @@
 
     function autoGrow() {
       textarea.style.height = 'auto';
-      const next = Math.min(200, Math.max(38, textarea.scrollHeight));
+      const next = Math.min(Math.max(200, Math.round(window.innerHeight * 0.4)), Math.max(38, textarea.scrollHeight));
       textarea.style.height = `${next}px`;
     }
 
@@ -168,9 +180,12 @@
       const hasAtt = currentTab.attachments.length > 0;
       const uploading = currentTab.attachments.some((a) => a.uploading);
       const isBusy = st.status === 'working' || st.status === 'asking';
-      stopBtn.hidden = !isBusy;
-      sendBtn.hidden = isBusy && !hasText && !hasAtt;
+      // one round button: send (muted while empty), turning into stop while Claude works and nothing is typed
+      const stopping = isBusy && !hasText && !hasAtt;
+      stopBtn.hidden = !stopping;
+      sendBtn.hidden = stopping;
       sendBtn.disabled = uploading || (!hasText && !hasAtt);
+      composerBox.classList.toggle('has-text', hasText || hasAtt);
       updateSuggestion();
     }
 
@@ -494,6 +509,13 @@
         renderAttachments();
       }
     }
+
+    attachBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => {
+      const files = fileInput.files;
+      if (files && files.length) handleFiles(Array.from(files));
+      fileInput.value = '';
+    });
 
     textarea.addEventListener('paste', (e) => {
       const files = e.clipboardData && e.clipboardData.files;

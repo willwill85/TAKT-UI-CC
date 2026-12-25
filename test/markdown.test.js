@@ -113,15 +113,13 @@ test('fences: tildes, longer backtick fences and info strings', () => {
 
 test('code blocks keep the copy button markup and svg preview', () => {
   const html = render(F3 + 'js\nconst a = "<b>";\n' + F3);
-  assert.equal(
-    html,
-    '<div class="md-code cc-code"><div class="cc-code-head"><span>js</span><button type="button" class="cc-code-btn md-code-copy">复制</button></div>'
-      + '<pre class="cc-code-pre"><code>const a = &quot;&lt;b&gt;&quot;;</code></pre></div>',
-  );
+  assert.ok(html.startsWith('<div class="md-code cc-code"><div class="cc-code-head"><span>js</span><button type="button" class="cc-code-btn cc-code-copy" title="复制代码" aria-label="复制代码"><svg class="cc-copy-ico"'));
+  assert.ok(html.includes('<span>复制</span></button></div>'));
+  assert.ok(html.endsWith('<pre class="cc-code-pre"><code>const a = &quot;&lt;b&gt;&quot;;</code></pre></div>'));
   const svg = render(F3 + 'svg\n<svg viewBox="0 0 10 10"></svg>\n' + F3);
   assert.ok(svg.includes('class="md-code cc-svg-card"'));
   assert.ok(svg.includes('<img src="data:image/svg+xml;charset=utf-8,%3Csvg'));
-  assert.ok(svg.includes('class="cc-code-btn md-code-copy"'));
+  assert.ok(svg.includes('class="cc-code-btn cc-code-copy"'));
 });
 
 test('bare URLs stop at CJK text and are linked after CJK characters', () => {

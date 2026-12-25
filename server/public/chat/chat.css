@@ -2069,10 +2069,6 @@ li > .cc-p:last-child { margin-bottom: 0; }
 .cc-work-failed:empty { display: none; }
 .cc-work-failed::before { content: "· "; color: var(--text-muted); }
 .cc-work[open] > .cc-work-sum .cc-process-chev { transform: rotate(180deg); }
-.cc-work.is-live > .cc-work-sum::before {
-  content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--st-working);
-  animation: ccBreath 1.6s ease-in-out infinite;
-}
 .cc-work-body.cc-process-body {
   gap: 0;
   margin: 2px 0 2px 5px;
@@ -2126,7 +2122,6 @@ li > .cc-p:last-child { margin-bottom: 0; }
 .cc-b-more:hover { color: var(--text-primary); background: var(--bg-hover); }
 /* the step Claude is on: its verb shimmers */
 @keyframes ccShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
-.cc-work.is-live > .cc-work-sum .cc-work-label,
 .cc-tool.is-quiet.is-running .cc-tool-verb {
   background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-primary) 45%, var(--text-muted) 90%);
   background-size: 200% 100%;
@@ -2136,7 +2131,6 @@ li > .cc-p:last-child { margin-bottom: 0; }
   animation: ccShimmer 1.8s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .cc-work.is-live > .cc-work-sum .cc-work-label,
   .cc-tool.is-quiet.is-running .cc-tool-verb { animation: none; color: var(--text-secondary); background: none; }
 }
 /* the answer reads like a document */
@@ -2216,3 +2210,457 @@ li > .cc-p:last-child { margin-bottom: 0; }
 .chat-view-toggle button:hover { color: var(--text-primary); }
 .chat-view-toggle button[aria-pressed="true"] { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--inner-hi); }
 /* ==== end 简洁 view ==== */
+
+/* ==== chat3: the conversation reads and moves like a desktop chat (column, type, bubbles, status line, composer).
+   Our own marks and icons; system fonts. Animates transform / opacity only (plus the height of a disclosure being
+   opened by hand); off with 减少动效 or prefers-reduced-motion. ==== */
+.dockterm-panechat.cc-chat {
+  --chat-width: 744px;
+  --t-body: calc(15.5px * var(--fs));
+  --cc-read-lh: 1.68;
+  --cc-bubble: color-mix(in srgb, #ffffff 7.5%, var(--bg-app));
+  --cc-code-bg: color-mix(in srgb, #ffffff 3.5%, var(--bg-app));
+  --cc-chip: rgba(255, 255, 255, 0.075);
+  --cc-step-ink: var(--text-secondary);
+  --cc-shadow-composer: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 30px -12px rgba(0, 0, 0, 0.55);
+  --cc-shadow-pop: 0 14px 36px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-strong);
+  --cc-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+/* light: warm neutral paper instead of blue-grey */
+html[data-theme="light"] .dockterm-panechat.cc-chat {
+  --ov: 41, 37, 31;
+  --bg-app: #fbfaf8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f3f1ed;
+  --bg-input: #ffffff;
+  --bg-code: #f6f4f0;
+  --bg-hover: rgba(41, 37, 31, 0.045);
+  --bg-active: rgba(41, 37, 31, 0.075);
+  --border-hairline: rgba(41, 37, 31, 0.09);
+  --border-strong: rgba(41, 37, 31, 0.15);
+  --border-crisp: rgba(41, 37, 31, 0.26);
+  --text-primary: #1f1d1a;
+  --text-prose: #2b2823;
+  --text-soft: #36322b;
+  --text-secondary: #57524a;
+  --text-muted: #857f74;
+  --text-faint: #b5afa4;
+  --cc-bubble: #efece6;
+  --cc-code-bg: #f6f4f0;
+  --cc-chip: rgba(41, 37, 31, 0.065);
+  --cc-shadow-composer: 0 1px 2px rgba(41, 37, 31, 0.05), 0 8px 26px -12px rgba(41, 37, 31, 0.22);
+  --cc-shadow-pop: 0 14px 36px -10px rgba(41, 37, 31, 0.25), 0 0 0 1px var(--border-hairline);
+}
+html[data-theme="paper"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubble); --cc-code-bg: var(--bg-code); --cc-chip: rgba(var(--ov), 0.08); }
+
+/* -- reading column and type -- */
+.cc-chat .cc-scroll { padding: 28px 28px 36px; }
+.cc-chat .cc-turns { gap: 30px; }
+.cc-chat .cc-turn.is-brief { gap: 12px; }
+.cc-chat .cc-closing,
+.cc-chat .cc-mid-text,
+.cc-chat .cc-live-stream {
+  font-size: var(--t-body);
+  line-height: var(--cc-read-lh);
+  color: var(--text-prose);
+  letter-spacing: 0.002em;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.cc-chat .cc-md .cc-p { margin: 0 0 0.75em; }
+.cc-chat .cc-md .cc-h { margin: 1.2em 0 0.5em; font-weight: 600; line-height: 1.45; letter-spacing: 0; color: var(--text-primary); }
+.cc-chat .cc-md .cc-h1 { font-size: 1.2em; }
+.cc-chat .cc-md .cc-h2 { font-size: 1.1em; }
+.cc-chat .cc-md .cc-h3, .cc-chat .cc-md .cc-h4, .cc-chat .cc-md .cc-h5, .cc-chat .cc-md .cc-h6 { font-size: 1em; }
+.cc-chat .cc-md > .cc-h:first-child { margin-top: 0; }
+.cc-chat .cc-md .cc-ul, .cc-chat .cc-md .cc-ol { margin: 0 0 0.75em; padding-left: 1.5em; }
+.cc-chat .cc-md .cc-ul .cc-ul, .cc-chat .cc-md .cc-ol .cc-ul, .cc-chat .cc-md .cc-ul .cc-ol, .cc-chat .cc-md .cc-ol .cc-ol { margin: 0.2em 0; padding-left: 1.35em; }
+.cc-chat .cc-md li { margin: 0.3em 0; padding-left: 0.15em; }
+.cc-chat .cc-md li::marker { color: var(--text-muted); }
+.cc-chat .cc-md .cc-ol > li::marker { font-variant-numeric: tabular-nums; }
+.cc-chat .cc-md strong, .cc-chat .cc-md b { font-weight: 600; color: var(--text-primary); }
+.cc-chat .cc-inline-code {
+  padding: 0.12em 0.38em;
+  border-radius: 5px;
+  background: var(--cc-chip);
+  color: var(--text-primary);
+  font-size: 0.86em;
+}
+.cc-chat .cc-ext-link { text-decoration: none; }
+.cc-chat .cc-ext-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.cc-chat .cc-file-chip.md-file-link { background: transparent; padding: 0; font-size: 0.9em; }
+.cc-chat .cc-file-chip.md-file-link:hover { background: transparent; }
+.cc-chat .cc-quote { border-left: 2px solid var(--border-strong); background: transparent; padding: 2px 0 2px 14px; color: var(--text-secondary); }
+.cc-chat .cc-hr { margin: 1.2em 0; }
+
+/* -- your message: a soft neutral bubble on the right; pictures above it -- */
+.cc-chat .cc-user { max-width: 80%; gap: 6px; }
+.cc-chat .cc-user-bubble {
+  padding: 10px 16px;
+  border-radius: 18px;
+  background: var(--cc-bubble);
+  box-shadow: none;
+  color: var(--text-primary);
+  font-size: var(--t-body);
+  line-height: 1.6;
+}
+.cc-chat .cc-user-bubble.is-clamped {
+  -webkit-line-clamp: 10;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3.4em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3.4em), transparent);
+}
+.cc-chat .cc-user-expand { padding: 0 6px; height: 20px; border-radius: 6px; font-size: var(--t-meta); color: var(--text-muted); }
+.cc-chat .cc-user-expand:hover { background: var(--bg-hover); color: var(--text-primary); }
+.cc-chat .cc-user .cc-thumbs { justify-content: flex-end; margin: 0; gap: 8px; }
+.cc-chat .cc-user .cc-thumb { width: 96px; height: 96px; border-radius: 12px; border: 1px solid var(--border-hairline); }
+
+/* -- under a finished answer: copy and the time, shown on hover (always under the newest) -- */
+.cc-b-foot .cc-turn-foot { justify-content: flex-start; min-height: 26px; }
+.cc-b-foot .cc-turn-foot-l { gap: 2px; margin-left: -6px; }
+.cc-b-foot .cc-copy-btn { width: 28px; height: 26px; padding: 0; justify-content: center; border-radius: 7px; }
+.cc-b-foot .cc-copy-btn span { display: none; }
+.cc-copy-btn .cc-check-ico, .cc-code-btn .cc-check-ico { display: none; }
+.cc-copy-btn.is-copied .cc-copy-ico, .cc-code-btn.is-copied .cc-copy-ico { display: none; }
+.cc-copy-btn.is-copied .cc-check-ico, .cc-code-btn.is-copied .cc-check-ico { display: inline-block; }
+.cc-code-btn.is-copied { color: var(--st-done); }
+.cc-b-when { padding: 0 4px; font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; cursor: default; }
+.cc-turn.is-brief .cc-b-foot .cc-turn-foot { opacity: 0; transition: opacity 160ms ease-out; }
+.cc-turn.is-brief:hover .cc-b-foot .cc-turn-foot,
+.cc-turn.is-brief:focus-within .cc-b-foot .cc-turn-foot,
+.cc-turn.is-brief:last-child .cc-b-foot .cc-turn-foot { opacity: 1; }
+
+/* -- the work row: one quiet line ("读取 3 个文件 · 运行 5 条命令  2m 10s") and, while running, the status line -- */
+.cc-chat .cc-work-sum {
+  gap: 8px;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border-radius: 8px;
+  font-size: var(--t-ui);
+  line-height: 20px;
+  color: var(--text-muted);
+}
+.cc-chat .cc-work-sum:hover { color: var(--text-secondary); background: var(--bg-hover); }
+.cc-work-mark { display: none; flex-shrink: 0; width: 14px; height: 14px; color: var(--cc-brand); }
+.cc-work.is-live .cc-work-mark { display: inline-flex; }
+.cc-work.is-live > .cc-work-sum { color: var(--text-secondary); }
+.cc-work-time { flex-shrink: 0; font-size: var(--t-meta); color: var(--text-muted); opacity: 0.85; font-variant-numeric: tabular-nums; }
+.cc-work-time:empty { display: none; }
+.cc-work .cc-process-chev { width: 13px; height: 13px; opacity: 0.7; transition: transform 180ms var(--cc-ease-out), opacity 120ms ease-out; }
+.cc-work.is-empty > .cc-work-sum { cursor: default; }
+.cc-work.is-empty > .cc-work-sum:hover { background: transparent; }
+.cc-work.is-empty .cc-process-chev, .cc-work.is-empty > .cc-work-body { display: none; }
+.cc-chat .cc-work-body.cc-process-body {
+  gap: 1px;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 13px;
+  border-left: 1px solid var(--border-hairline);
+}
+.cc-work-failed { display: none; }
+/* our working mark: three dots turning slowly, each breathing in turn */
+.cc-mark { display: block; fill: currentColor; overflow: visible; }
+.cc-mark circle { transform-box: fill-box; transform-origin: center; }
+.cc-claude-burst { animation: none !important; }
+
+/* -- steps when open: small icon, verb in plain text, target muted and monospace -- */
+.cc-chat .cc-tool.is-quiet > .cc-tool-head { padding: 3px 6px; border-radius: 6px; line-height: 20px; }
+.cc-chat .cc-tool.is-quiet .cc-ti { width: 14px; height: 14px; margin-right: 9px; }
+.cc-chat .cc-tool.is-quiet .cc-ti svg { width: 13px; height: 13px; }
+.cc-chat .cc-tool.is-quiet .cc-ti-cat { color: var(--text-muted); }
+.cc-chat .cc-tool.is-quiet .cc-tool-verb { font-weight: 400; color: var(--cc-step-ink); max-width: none; flex-shrink: 0; }
+.cc-chat .cc-tool.is-quiet .cc-tool-target,
+.cc-chat .cc-tool.is-quiet .cc-tool-target.md-file-link {
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--fs));
+  color: var(--text-muted);
+}
+.cc-chat .cc-tool.is-quiet .cc-tool-target.md-file-link:hover { color: var(--cc-link-hover); text-decoration: none; }
+.cc-chat .cc-tool.is-quiet.is-error .cc-tool-verb { color: var(--cc-step-ink); }
+.cc-ti.has-err { position: relative; }
+.cc-ti.has-err::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st-error);
+  box-shadow: 0 0 0 2px var(--bg-app);
+}
+.cc-chat .cc-tool.is-quiet .cc-tool-chev { margin-left: 8px; }
+.cc-chat .cc-tool.is-quiet > .cc-tool-body {
+  margin: 4px 0 8px 23px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--cc-code-bg);
+}
+.cc-chat .cc-b-note { padding: 2px 6px 5px 29px; font-size: var(--t-ui); line-height: 1.62; color: var(--text-muted); }
+.cc-chat .cc-b-note--out { margin: 2px 0 4px 29px; padding: 6px 10px; border-radius: 8px; background: var(--cc-code-bg); }
+.cc-chat .cc-b-more { margin: 0 0 2px 23px; height: 22px; font-size: var(--t-meta); color: var(--text-muted); }
+.cc-chat .cc-work .cc-thinking-sum { padding: 3px 6px; line-height: 20px; }
+.cc-chat .cc-work .cc-thinking-body { margin: 4px 0 8px 23px; border-radius: 10px; background: var(--cc-code-bg); }
+/* command and its output: one calm block, copy on hover */
+.cc-chat .cc-term-block { position: relative; gap: 8px; }
+.cc-chat .cc-term-cmd { padding: 0 30px 8px 0; border-bottom-color: var(--border-hairline); font-size: calc(12.5px * var(--fs)); }
+/* a failed step's output: plain text with a thin red edge, not a red slab */
+.cc-chat .cc-tool.is-quiet .cc-io-pre.is-error { padding: 0 0 0 10px; border-radius: 0; background: transparent; color: var(--text-soft); border-left: 2px solid color-mix(in srgb, var(--st-error) 70%, transparent); }
+.cc-chat .cc-io-pre { max-height: 280px; font-size: calc(12.5px * var(--fs)); line-height: 1.55; }
+.cc-block-copy { position: absolute; top: -4px; right: -6px; width: 26px; height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity 140ms ease-out; }
+.cc-term-block:hover .cc-block-copy, .cc-block-copy:focus-visible, .cc-block-copy.is-copied { opacity: 1; }
+/* diff: red and green rows, line numbers when the edit's result tells them */
+.cc-chat .cc-diff { border-radius: 8px; font-size: calc(12.5px * var(--fs)); line-height: 1.55; max-height: 360px; }
+.cc-chat .cc-diff-line { gap: 0; padding: 0 8px 0 0; }
+.cc-chat .cc-diff-line code { padding-left: 6px; }
+.cc-diff-no { flex: 0 0 auto; min-width: 3.2em; padding-right: 6px; text-align: right; color: var(--text-faint); user-select: none; font-variant-numeric: tabular-nums; }
+.cc-diff-no + .cc-diff-no { min-width: 2.8em; }
+.cc-diff:not(.has-nums) .cc-diff-no { display: none; }
+.cc-chat .cc-diff-sig { width: 14px; text-align: center; }
+.cc-chat .cc-diff-line.add { background: color-mix(in srgb, var(--st-done) 13%, transparent); }
+.cc-chat .cc-diff-line.del { background: color-mix(in srgb, var(--st-error) 12%, transparent); }
+.cc-chat .cc-diff-line.add .cc-diff-no { color: color-mix(in srgb, var(--st-done) 60%, var(--text-faint)); }
+.cc-chat .cc-diff-line.del .cc-diff-no { color: color-mix(in srgb, var(--st-error) 60%, var(--text-faint)); }
+
+/* -- the one status line while Claude works (before its turn has a row) -- */
+.cc-chat .cc-run-status { gap: 8px; padding: 2px 0; font-size: var(--t-ui); color: var(--text-secondary); }
+.cc-chat .cc-claude-burst { width: 14px; height: 14px; color: var(--cc-brand); }
+.cc-chat .cc-run-status-timer { font-family: inherit; font-size: var(--t-meta); color: var(--text-muted); }
+
+/* -- streaming answer: words fade in, no caret -- */
+.cc-chat .cc-stream-caret { display: none; }
+.cc-chat .cc-live-stream { margin-bottom: 2px; }
+
+/* -- "回到最新": a small round button over the composer, fading in and out -- */
+.cc-chat .cc-jump {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  left: 50%;
+  bottom: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.4);
+  transform: translateX(-50%);
+  transition: opacity 160ms ease-out, transform 180ms var(--cc-ease-out), visibility 0s linear 0s, color 120ms ease-out;
+}
+.cc-chat .cc-jump:hover { color: var(--text-primary); background: var(--bg-surface); }
+.cc-chat .cc-jump[hidden] {
+  display: inline-flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 8px) scale(0.92);
+  transition: opacity 140ms ease-in, transform 140ms ease-in, visibility 0s linear 140ms;
+}
+/* (the card that waits for you sits at the bottom; only then does the button move up) */
+.cc-chat:has(.cc-live-ask[hidden]) .cc-jump { top: auto; bottom: 14px; }
+
+/* -- code blocks and tables -- */
+.cc-chat .cc-code, .cc-chat .cc-svg-card {
+  margin: 0.85em 0;
+  border-radius: 11px;
+  border: 1px solid var(--border-hairline);
+  background: var(--cc-code-bg);
+}
+.cc-chat .cc-code-head {
+  height: 32px;
+  padding: 0 6px 0 14px;
+  border-bottom: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.cc-chat .cc-code-btn { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 7px; font-family: var(--font-sans); }
+.cc-chat .cc-code .cc-code-copy { opacity: 0; transition: opacity 140ms ease-out, color 120ms ease-out; }
+.cc-chat .cc-code:hover .cc-code-copy, .cc-chat .cc-code-copy:focus-visible, .cc-chat .cc-code-copy.is-copied { opacity: 1; }
+.cc-chat .cc-code-pre { padding: 0 16px 14px; font-size: calc(12.5px * var(--fs)); line-height: 1.6; color: var(--text-soft); }
+.cc-chat .cc-table-wrap { margin: 0.85em 0; border: none; border-radius: 0; }
+.cc-chat .cc-table { font-size: calc(14px * var(--fs)); line-height: 1.55; }
+.cc-chat .cc-table th, .cc-chat .cc-table td { padding: 8px 18px 8px 0; border-bottom: 1px solid var(--border-hairline); }
+.cc-chat .cc-table th { background: transparent; border-bottom-color: var(--border-strong); color: var(--text-primary); font-weight: 600; }
+.cc-chat .cc-table tr:last-child td { border-bottom: none; }
+
+/* -- dividers: small, centred, short hairlines -- */
+.cc-chat .cc-begin { font-size: var(--t-meta); color: var(--text-faint); }
+.cc-chat .cc-compact { justify-content: center; gap: 12px; font-size: var(--t-meta); color: var(--text-muted); }
+.cc-chat .cc-compact-line { flex: 0 0 36px; }
+.cc-chat .cc-b-divider { justify-content: center; gap: 12px; font-size: var(--t-meta); color: var(--text-muted); }
+.cc-chat .cc-b-divider::before, .cc-chat .cc-b-divider::after { flex: 0 0 36px; }
+.cc-cron-btn {
+  width: 100%;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: var(--t-meta);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.cc-cron-btn:hover { color: var(--text-secondary); }
+.cc-cron-btn .cc-process-chev { width: 12px; height: 12px; margin-left: -6px; transition: transform 180ms var(--cc-ease-out); }
+.cc-cron-btn.is-open .cc-process-chev { transform: rotate(180deg); }
+.cc-cron-when { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.cc-turn.cc-cron-group { gap: 0; }
+
+/* -- the composer: a rounded box, text on top, one row of quiet controls under it -- */
+.cc-chat .cc-composer { padding: 4px 22px 18px; }
+.cc-chat .cc-composer-box {
+  border-radius: 20px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--cc-shadow-composer);
+  transition: border-color 160ms ease-out, box-shadow 160ms ease-out;
+}
+.cc-chat .cc-composer-box:hover { border-color: color-mix(in srgb, var(--border-strong) 60%, var(--border-crisp)); }
+.cc-chat .cc-composer-box:focus-within { border-color: var(--border-crisp); box-shadow: var(--cc-shadow-composer); }
+.cc-chat .cc-input {
+  display: block;
+  min-height: 50px;
+  max-height: 40vh;
+  padding: 14px 18px 4px;
+  font-size: calc(15px * var(--fs));
+  line-height: 1.55;
+}
+.cc-chat .cc-input::placeholder { color: var(--text-muted); opacity: 0.9; }
+.cc-chat .cc-attach-strip { padding: 12px 14px 0; gap: 8px; }
+.cc-chat .cc-att-chip { border-radius: 10px; padding: 4px 8px 4px 4px; background: var(--bg-elevated); border-color: transparent; }
+.cc-chat .cc-att-thumb { width: 40px; height: 40px; border-radius: 7px; }
+.cc-chat .cc-composer-foot { flex-wrap: nowrap; gap: 6px; padding: 6px 10px 10px; }
+.cc-chat .cc-foot-left, .cc-chat .cc-foot-right { flex-wrap: nowrap; gap: 4px; min-width: 0; }
+.cc-chat .cc-foot-left { flex: 1 1 auto; }
+.cc-attach-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
+}
+.cc-attach-btn:hover { background: var(--bg-hover); color: var(--text-primary); border-color: var(--border-strong); }
+.cc-chat .cc-pick-btn { height: 30px; padding: 0 9px; border-radius: 9px; border: none; color: var(--text-secondary); font-size: var(--t-ui); }
+.cc-chat .cc-pick-btn:hover { background: var(--bg-hover); border: none; }
+.cc-chat .cc-perm-btn { color: var(--text-muted); gap: 6px; }
+.cc-chat .cc-perm-kbd { display: none; }
+.cc-chat .cc-perm-btn:hover .cc-perm-kbd { display: inline; }
+.cc-chat .cc-model-btn { gap: 4px; }
+.cc-chat .cc-effort-label::before { margin: 0 4px 0 1px; }
+.cc-chat .cc-ctx-btn { height: 30px; padding: 0 7px; border: none; border-radius: 9px; }
+.cc-chat .cc-ctx-pct { display: none; }
+.cc-chat .cc-ctx-svg { width: 16px; height: 16px; }
+.cc-chat .cc-ctx-track { stroke: var(--border-strong); }
+.cc-send-slot { position: relative; width: 34px; height: 34px; flex-shrink: 0; margin-left: 2px; }
+.cc-chat .cc-send-slot > .cc-send-btn,
+.cc-chat .cc-send-slot > .cc-stop-btn {
+  position: absolute;
+  inset: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  box-shadow: none;
+  cursor: pointer;
+  transition: opacity 160ms ease-out, transform 200ms var(--cc-ease-out), background-color 160ms ease-out, color 160ms ease-out, visibility 0s linear 0s;
+}
+.cc-chat .cc-send-slot > [hidden] {
+  display: inline-flex;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: scale(0.55);
+  transition: opacity 120ms ease-in, transform 140ms ease-in, visibility 0s linear 140ms;
+}
+.cc-chat .cc-send-btn { background: var(--cc-brand); color: var(--cc-brand-ink); }
+.cc-chat .cc-send-btn:hover:not(:disabled) { background: var(--cc-brand-hover); box-shadow: none; }
+.cc-chat .cc-send-btn:disabled { background: rgba(var(--ov), 0.09); color: var(--text-faint); cursor: default; }
+.cc-chat .cc-stop-btn { background: var(--text-primary); color: var(--bg-app); }
+.cc-chat .cc-stop-btn:hover { background: var(--text-secondary); color: var(--bg-app); border: none; }
+/* menus: a popover that rises 4px and fades */
+.cc-chat .cc-popover, .cc-chat .cc-slash-menu {
+  border: none;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--cc-shadow-pop);
+  padding: 6px;
+}
+.cc-chat .cc-foot-right .cc-model-menu { left: auto; right: 0; transform-origin: bottom right; }
+.cc-chat .cc-menu-item { border-radius: 8px; padding: 7px 9px; }
+.cc-chat .cc-slash-item { border-radius: 8px; }
+
+/* -- prompt ticks on the right edge: hidden until the pointer comes near -- */
+.cc-brief .cc-outline { padding: 8px 4px 8px 26px; opacity: 0; transition: opacity 200ms ease-out; }
+.cc-brief .cc-outline:hover, .cc-brief .cc-outline:focus-within { opacity: 1; }
+
+/* -- a card that waits for you: one calm card, options as full rows with their number -- */
+.cc-brief .cc-live-ask.cc-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 14px 14px 12px;
+  gap: 10px;
+  box-shadow: 0 12px 34px -14px rgba(0, 0, 0, 0.45), 0 0 0 4px color-mix(in srgb, var(--st-wait) 10%, transparent);
+}
+.cc-brief .cc-live-ask.cc-card::before { display: none; }
+.cc-brief .cc-live-ask.cc-card::after { display: none; }
+.cc-brief .cc-live-ask.cc-card { background: var(--bg-surface); }
+.cc-brief .cc-live-ask .cc-card-badge--ask { padding: 0; background: transparent; color: var(--text-secondary); font-size: var(--t-meta); font-weight: 500; }
+.cc-brief .cc-live-ask-title { font-size: calc(14.5px * var(--fs)); font-weight: 500; line-height: 1.55; }
+.cc-brief .cc-live-ask-opts { flex-direction: column; flex-wrap: nowrap; gap: 4px; }
+.cc-brief .cc-live-opt {
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  box-shadow: none;
+  font-size: calc(14px * var(--fs));
+}
+.cc-brief .cc-live-opt:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.cc-brief .cc-live-opt.is-selected { background: var(--accent-soft); border-color: var(--border-accent); }
+.cc-brief .cc-live-opt.cc-btn--primary { background: var(--cc-brand); border-color: transparent; color: var(--cc-brand-ink); box-shadow: none; }
+.cc-brief .cc-live-opt.cc-btn--primary:hover { background: var(--cc-brand-hover); box-shadow: none; }
+.cc-brief .cc-live-opt.cc-btn--danger { color: var(--text-primary); border-color: var(--border-hairline); background: transparent; }
+.cc-brief .cc-live-opt.cc-btn--danger:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.cc-brief .cc-live-key { min-width: 20px; height: 20px; border-radius: 6px; background: rgba(var(--ov), 0.08); }
+.cc-brief .cc-live-opt-lbl { font-weight: 450; }
+.cc-brief .cc-card { border-radius: 14px; }
+
+/* -- motion -- */
+@keyframes ccRise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes ccFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ccMarkTurn { to { transform: rotate(360deg); } }
+@keyframes ccMarkDot { 0%, 100% { opacity: 0.3; transform: scale(0.78); } 45% { opacity: 1; transform: scale(1.08); } }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.reduce-motion) .cc-chat .cc-enter { animation: ccRise 180ms var(--cc-ease-out) both; }
+  html:not(.reduce-motion) .cc-chat .cc-fresh { animation: ccFadeIn 320ms ease-out both; }
+  html:not(.reduce-motion) .cc-chat .cc-mark { animation: ccMarkTurn 2.6s linear infinite; }
+  html:not(.reduce-motion) .cc-chat .cc-mark circle { animation: ccMarkDot 1.2s ease-in-out infinite; }
+  html:not(.reduce-motion) .cc-chat .cc-mark circle:nth-child(2) { animation-delay: 0.4s; }
+  html:not(.reduce-motion) .cc-chat .cc-mark circle:nth-child(3) { animation-delay: 0.8s; }
+  html:not(.reduce-motion) .cc-chat .cc-popover:not([hidden]),
+  html:not(.reduce-motion) .cc-chat .cc-slash-menu:not([hidden]) { animation: ccPop 150ms var(--cc-ease-out); }
+  html:not(.reduce-motion) .cc-chat .cc-work[open] > .cc-work-sum .cc-process-chev { transform: rotate(180deg); }
+}
+.cc-chat .cc-work[open] > .cc-work-sum .cc-process-chev { transform: rotate(180deg); }
+/* ==== end chat3 ==== */
