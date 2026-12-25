@@ -499,6 +499,8 @@ function parseJsonlRecordsToEvents(records, {
               isError: Boolean(b.is_error),
               images,
               parentToolUseId: null,
+              // the output was clipped: the record's byte offset, to fetch it whole when the step is opened
+              ...(Number.isInteger(b.full) && b.full >= 0 ? { fullOff: b.full } : {}),
             }, ts);
 
             if (toolName === 'AskUserQuestion') {
@@ -664,10 +666,8 @@ function parseJsonlRecordsToEvents(records, {
               continue;
             }
             const input = b.input && typeof b.input === 'object' ? b.input : {};
+            // (the input travels once: a separate tool.input event would only repeat it)
             push('tool.requested', { toolUseId, toolName, input, parentToolUseId: null }, ts);
-            if (Object.keys(input).length > 0) {
-              push('tool.input', { toolUseId, toolName, input, parentToolUseId: null }, ts);
-            }
           }
         }
       }

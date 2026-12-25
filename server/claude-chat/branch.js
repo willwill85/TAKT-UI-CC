@@ -159,6 +159,22 @@ function acceptIncrement(st, records) {
   return { records: out, rewind };
 }
 
+/**
+ * A page the node already cut out of the branch (the turn index, remote-jsonl.js): every record of it is
+ * accepted as it is; only the bookkeeping for later increments (order, last prompt, leaf) is set up.
+ */
+function stateFromPage(records, run) {
+  const list = Array.isArray(records) ? records : [];
+  const st = newState((run && run.runId) || '', run && Number(run.startedAt) > 0 ? Number(run.startedAt) - 5000 : 0);
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.uuid) mark(st, r, true);
+    if (r.type !== 'link') out.push(r);
+  }
+  return { records: out, state: st };
+}
+
 /** An older page of the same file: continues the branch upward from where the newer pages stopped. */
 function selectOlder(st, records) {
   const list = Array.isArray(records) ? records : [];
@@ -173,4 +189,4 @@ function selectOlder(st, records) {
   return { records: out, done: !head };
 }
 
-module.exports = { selectSnapshot, acceptIncrement, selectOlder, isHumanPrompt };
+module.exports = { selectSnapshot, acceptIncrement, selectOlder, stateFromPage, isHumanPrompt };
