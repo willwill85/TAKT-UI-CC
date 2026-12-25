@@ -356,6 +356,8 @@ function createUsagePoller({ loadNodes, runCmd, configFile, sshOpts = [], isNode
     if (timer.unref) timer.unref();
   }
 
+  let kick = null;
+
   function snapshot() {
     lastViewedAt = Date.now();
     const nodes = loadNodes() || [];
@@ -387,6 +389,11 @@ function createUsagePoller({ loadNodes, runCmd, configFile, sshOpts = [], isNode
       }
     }
     const pending = eligibleNodes().filter((n) => !byNode.has(n.id)).map((n) => n.id);
+    // a node never read yet (fresh start: the timed first round only runs if the page had already asked):
+    // read it now instead of leaving "读取用量…" up until the next interval
+    if (pending.length && !kick) {
+      kick = refreshAll().catch(() => {}).finally(() => { kick = null; });
+    }
     return { ok: true, intervalMin: config.intervalMin, accounts: Array.from(accounts.values()), unavailable, pending };
   }
 
