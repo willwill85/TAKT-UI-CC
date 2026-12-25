@@ -15,6 +15,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const P = require('./remote-procs');
 
+// pids whose ~/.claude/sessions/<pid>.json names conversation $ID, as "C <pid>" lines for DUP_AWK
+const PIDFILE_GREP = String.raw`grep -l "\"sessionId\":\"$ID\"" "$HOME"/.claude/sessions/*.json 2>/dev/null | sed -n 's#.*/\([0-9][0-9]*\)\.json$#C \1#p'`;
+
 const TMUX_NAME_RE = /^takt_[A-Za-z0-9_-]{1,64}$/;
 
 // same characters native-ssh-session.sh keeps (tr -cd 'a-zA-Z0-9_-'), not truncated
@@ -125,7 +128,8 @@ function buildGuardScript({ convId = '', self, cwd = '', launchCmd = '', launchC
     ...(launchChoice && launchCmd ? [launchChoice] : []),
     'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"',
     'command -v tmux >/dev/null 2>&1 || { echo "@@ERR no-tmux"; exit 0; }',
-    `FOUND=$({ tmux list-panes -a -F 'P #{pane_pid} #{session_name}' 2>/dev/null; ps -eo pid=,ppid=,args= 2>/dev/null; } | awk -v id="$ID" -v self="$SELF" "$AWK")`,
+    // Claude's own ~/.claude/sessions/<pid>.json names the conversation of a plain "claude" too ("C <pid>")
+    `FOUND=$({ tmux list-panes -a -F 'P #{pane_pid} #{session_name}' 2>/dev/null; ${PIDFILE_GREP}; ps -eo pid=,ppid=,args= 2>/dev/null; } | awk -v id="$ID" -v self="$SELF" "$AWK")`,
     `MINE=$(printf '%s\\n' "$FOUND" | awk -v s="$SELF" '$1 == s && NF == 2 { print $2; exit }')`,
     `OTHER=$(printf '%s\\n' "$FOUND" | awk -v s="$SELF" '$1 != s && $1 ~ /^takt_/ && NF == 2 { print $1; exit }')`,
     `ELSEWHERE=$(printf '%s\\n' "$FOUND" | awk '$1 !~ /^takt_/ && $1 != "@SELF" && NF == 2 { print "elsewhere"; exit }')`,

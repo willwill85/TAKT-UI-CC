@@ -478,6 +478,7 @@ function createSessionLife({
     handleHttp,
     treeExtras,
     findOpenTabForConversation,
+    openTabsOnNode,
     launchGuard,
     guardTab,
     isMemoryLow: (nodeId) => reaper.isMemoryLow(nodeId),

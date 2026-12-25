@@ -2744,6 +2744,27 @@
       .panel-left.collapsed *, .project-group.collapsed .session-items * { animation-play-state: paused !important; }
     }
     /* ==== /UI v2 ==== */
+
+    /* ==== SESSION STATE — 会话实时状态点 / 需要你 / 等你 N（server/session-state.js）==== */
+    .st-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; box-sizing: border-box; background: transparent; border: 1.5px solid var(--text-faint); }
+    .st-dot[data-state="asking"] { background: var(--warning); border-color: var(--warning); animation: stDotPulse 1.1s infinite ease-in-out; }
+    .st-dot[data-state="working"] { background: var(--accent); border-color: var(--accent); animation: stDotBreathe 2.4s infinite ease-in-out; }
+    .st-dot[data-state="done"] { background: var(--status-online); border-color: var(--status-online); }
+    .st-dot[data-state="idle"] { border-color: var(--text-muted); }
+    .st-dot[data-state="exited"] { height: 2px; border: 0; border-radius: 1px; background: var(--text-faint); }
+    .st-dot[data-state="offline"] { border-color: var(--danger); }
+    .st-dot[data-state="unknown"] { border-style: dotted; }
+    @keyframes stDotPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .5; transform: scale(.8); } }
+    @keyframes stDotBreathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+    html.reduce-motion .st-dot { animation: none; }
+    @media (prefers-reduced-motion: reduce) { .st-dot { animation: none; } }
+    .term-tab-node { width: 3px; height: 12px; border-radius: 2px; flex-shrink: 0; background: var(--node-color, var(--text-faint)); }
+    .sidebar-group.need-you { flex-shrink: 0; display: flex; flex-direction: column; gap: 1px; padding: 4px 0 6px; border-bottom: 1px solid var(--border-hairline); }
+    .need-you-head { font-size: var(--t-micro); color: var(--text-muted); padding: 2px 10px; }
+    .need-you .session-item .session-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    button.status-pill.wait-pill { border: 0; background: transparent; font: inherit; font-size: var(--t-meta); cursor: pointer; color: var(--warning); }
+    .wait-pill kbd { font-family: var(--font-mono); font-size: var(--t-micro); color: var(--text-muted); }
+    /* ==== /SESSION STATE ==== */
   </style>
 <script>
 /* TAKT appearance module: theme / accent / font / layout settings, persisted in localStorage. */
@@ -2949,6 +2970,9 @@
           <span id="sessionTotalBadge"></span>
           <button type="button" class="link-btn" id="btnClearFilters" hidden>清除筛选</button>
         </div>
+        <!-- SESSION STATE: 需要你（等你确认 / 已完成未看），固定在侧栏顶部 -->
+        <div class="sidebar-group need-you" id="needYouGroup" hidden></div>
+        <!-- /SESSION STATE -->
         <div class="project-list scroller" id="projectList"></div>
         <div class="sb-foot">
           <button class="sb-foot-btn" id="btnSettings" type="button" title="外观与偏好设置">
@@ -3192,6 +3216,9 @@
       </div>
 
       <div class="status-group">
+        <!-- SESSION STATE: 等你 N -->
+        <button type="button" class="status-pill wait-pill" id="waitPill" title="跳到下一个等你处理的标签" hidden>等你 <b>0</b> <kbd>⌘J</kbd></button>
+        <!-- /SESSION STATE -->
         <button type="button" class="status-usage" id="statusUsage" title="Claude 用量" hidden></button>
         <span id="activePtySummary" style="font-size: var(--t-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap;">标签 0</span>
         <button class="btn" id="btnHealLinks" style="height: 20px; font-size: var(--t-meta); padding: 0 7px;" title="重建所有节点的 SSH / MCP 隧道" hidden>
@@ -3270,6 +3297,15 @@
           </select></label>
           <div class="st-note">在每台机器的隐藏终端里启动 Claude Code、输入 <code>/usage</code> 读取用量后退出，和你手动输入一样；不调用接口、不读登录凭据。只在 TAKT 开着时刷新。</div>
         </div>
+        <!-- SESSION STATE: 通知 -->
+        <div class="st-sec" id="stNotifySec">
+          <h4>通知</h4>
+          <label class="st-switch"><span>等你确认时通知</span><input type="checkbox" id="stNotifyAsking" /></label>
+          <label class="st-switch"><span>完成时通知</span><input type="checkbox" id="stNotifyDone" /></label>
+          <label class="st-switch"><span>声音</span><input type="checkbox" id="stNotifySound" /></label>
+          <div class="st-note">由运行 TAKT 的这台电脑发系统通知（macOS / Linux 桌面）。你正在看的标签不通知；同一会话 30 秒内最多一条。</div>
+        </div>
+        <!-- /SESSION STATE -->
         <div class="st-sec">
           <h4>预览</h4>
           <div class="st-preview"><p>这是一段对话文字，用来预览字号与字体。The quick brown fox jumps over <code>lazy_dog()</code>.</p></div>
@@ -4543,6 +4579,7 @@
         const item = document.createElement('div');
         item.className = `session-item${flat ? ' flat' : ''}${isCurrent ? ' active' : ''}`;
         item.dataset.sessionId = sess.id;
+        item.dataset.nodeId = sess.nodeId || folder.nodeId || ''; // SESSION STATE
         const displayTitle = cleanSessionTitle(sess.title, sess.id);
         const projName = folderDisplayName(folder);
         const multiNode = nodesData.length > 1;
@@ -4552,7 +4589,7 @@
           : `<span class="session-meta">${formatRelativeTime(sess.updatedAt)}</span>`;
         item.innerHTML = `
           <div class="session-info">
-            ${isOpen ? '<span class="session-live-dot"></span>' : ''}
+            ${ssSidebarDotHtml(sess.nodeId || folder.nodeId, sess.id, lifeOpenTabId)}
             <span class="session-title">${highlightHtml(displayTitle, sidebarQuery)}</span>
             ${isOpen ? '' : lifeDormantBadge(sess.nodeId || folder.nodeId, sess.id)}
           </div>
@@ -5781,6 +5818,8 @@
         renderTabBar();
         renderProjectTree();
         renderContextBar();
+        ssReportFocus(); // SESSION STATE
+        ssRenderNeedYou();
         if (typeof syncDocktermViewUI === 'function') {
           syncDocktermViewUI();
         }
@@ -5888,6 +5927,18 @@
             <span class="term-tab-dot"></span>
             ${multiNode ? `<span class="term-tab-badge">${escapeHtml(t.nodeBadge || '')}</span>` : ''}
             <span class="term-tab-label">${escapeHtml(t.title || tabProjectName(t))}</span>
+          const termConnected = terminalEngine === 'native' || (t.ws && t.ws.readyState === WebSocket.OPEN);
+          const chatConnected = Boolean(t.chat && t.chat.connected);
+          const chatStatus = t.chat && t.chat.status;
+          const isOnline = isChat ? chatConnected : (termConnected && !t.exited);
+          const dotState = ssTabState(tabId, t, { isOnline, chatStatus }); // SESSION STATE
+          btn.dataset.state = dotState;
+          btn.style.setProperty('--node-color', nodeColor(t.nodeId));
+          btn.title = `${t.title}\n[${t.nodeBadge || ''} · ${t.sshHost}] ${t.cwd}\n双击重命名 · 中键关闭`;
+          btn.innerHTML = `
+            <span class="st-dot" data-state="${dotState}"></span>
+            ${multiNode ? `<span class="term-tab-node" title="${escapeHtml(t.nodeBadge || '')}"></span>` : ''}
+            <span class="term-tab-label">${escapeHtml(ssTabTitle(tabId, t))}</span>
             ${isChat ? '<span class="term-tab-mode-icon" title="对话视图"><svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>' : ''}
             <button class="term-tab-close" title="关闭标签页（同时结束远端 tmux 会话）">${SVG_ICONS.close}</button>
           `;
@@ -7011,6 +7062,7 @@
           if (data.ok) {
             if (tabs.has(renamingSessionId)) {
               tabs.get(renamingSessionId).title = name;
+              tabs.get(renamingSessionId).ssUserTitle = true; // SESSION STATE: keep the user's name
               renderTabBar();
             }
             showToast(`会话已重命名为: ${name}`);
@@ -8803,6 +8855,334 @@
           if (currentFilesCwd !== t.cwd || currentFilesNodeId !== t.nodeId) loadSessionFiles(t.cwd, t.nodeId);
           return;
         }
+
+      // ==== SESSION STATE — 会话实时状态（server/session-state.js）==============================
+      // Tab / sidebar dots, the pinned 需要你 group, the 等你 N pill, ⌘J, (N) in the window title,
+      // ?tab=<id>, focus reports (so the server knows what you are looking at) and the 通知 settings.
+      // Markup contract: <span class="st-dot" data-state="working|asking|done|idle|exited|offline|unknown">.
+      function ssState() {
+        if (!window.__taktSessionState) {
+          window.__taktSessionState = {
+            byKey: new Map(), byTab: new Map(), byConv: new Map(), byName: new Map(),
+            settings: null, es: null, needsYou: 0, baseTitle: String(document.title || 'TAKT').replace(/^\(\d+\) /, ''),
+            clientId: Math.random().toString(36).slice(2) + Date.now().toString(36), focusSig: '', focusAt: 0,
+          };
+        }
+        return window.__taktSessionState;
+      }
+
+      // stable colour per machine (8-colour palette; node.color overrides)
+      function nodeColor(nodeId) {
+        const palette = ['#60a5fa', '#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#f87171', '#22d3ee', '#a3e635'];
+        const n = (nodesData || []).find((x) => x && x.id === nodeId);
+        if (n && n.color) return n.color;
+        let h = 0;
+        for (const ch of String(nodeId || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        return palette[h % palette.length];
+      }
+
+      function ssDefaultTmux(tabId) {
+        const safe = String(tabId || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 28) || 'main';
+        return 'takt_' + safe;
+      }
+
+      function ssEntryForTab(tabId, t) {
+        const s = ssState();
+        const nid = (t && t.nodeId) || '';
+        const list = s.byTab.get(tabId) || [];
+        const hit = list.find((e) => !nid || e.nodeId === nid) || null;
+        if (hit) return hit;
+        return s.byName.get(nid + '/' + ssDefaultTmux(tabId)) || null;
+      }
+
+      function ssEntryForConv(nodeId, convId) {
+        return convId ? ssState().byConv.get((nodeId || '') + '::' + convId) || null : null;
+      }
+
+      // dot state for a tab: the server feed, else what the tab itself knows
+      function ssTabState(tabId, t, { isOnline = true, chatStatus = '' } = {}) {
+        const e = ssEntryForTab(tabId, t);
+        if (e) return e.dot || e.state || 'unknown';
+        if (chatStatus === 'working' || chatStatus === 'asking') return chatStatus;
+        return isOnline ? 'idle' : 'unknown';
+      }
+
+      function ssTabTitle(tabId, t) {
+        return t.title || tabProjectName(t);
+      }
+
+      function ssSidebarState(nodeId, convId, openTabId) {
+        const e = ssEntryForConv(nodeId, convId) || (openTabId && tabs.has(openTabId) ? ssEntryForTab(openTabId, tabs.get(openTabId)) : null);
+        if (e) return e.dot || e.state;
+        return openTabId ? 'idle' : '';
+      }
+
+      function ssSidebarDotHtml(nodeId, convId, openTabId) {
+        const st = ssSidebarState(nodeId, convId, openTabId);
+        return st ? '<span class="st-dot" data-state="' + st + '"></span>' : '';
+      }
+
+      function ssNeedsYou(e) {
+        return e && (e.dot === 'asking' || e.dot === 'done');
+      }
+
+      function ssReindex() {
+        const s = ssState();
+        s.byTab = new Map();
+        s.byConv = new Map();
+        s.byName = new Map();
+        for (const e of s.byKey.values()) {
+          for (const id of (e.tabIds || [])) {
+            if (!s.byTab.has(id)) s.byTab.set(id, []);
+            s.byTab.get(id).push(e);
+          }
+          if (e.conversationId) s.byConv.set(e.nodeId + '::' + e.conversationId, e);
+          s.byName.set(e.nodeId + '/' + e.session, e);
+        }
+      }
+
+      // open tabs follow the session title (Claude's own names / TAKT renames), unless renamed in this tab
+      function ssFollowTitles() {
+        let changed = false;
+        for (const [tabId, t] of tabs) {
+          if (t.ssUserTitle) continue;
+          const e = ssEntryForTab(tabId, t);
+          if (!e || !e.title || e.titleSource === 'id' || e.title === t.title) continue;
+          t.title = e.title;
+          changed = true;
+        }
+        return changed;
+      }
+
+      function ssRefreshSidebarDots() {
+        const list = document.getElementById('projectList');
+        if (!list) return;
+        list.querySelectorAll('.session-item[data-session-id]').forEach((item) => {
+          const convId = item.dataset.sessionId;
+          const nodeId = item.dataset.nodeId || '';
+          const openTabId = lifeFindTabForConversation(nodeId, convId);
+          const st = ssSidebarState(nodeId, convId, openTabId);
+          const info = item.querySelector('.session-info');
+          let dot = info && info.querySelector('.st-dot');
+          if (!st) {
+            if (dot) dot.remove();
+            delete item.dataset.state;
+            return;
+          }
+          item.dataset.state = st;
+          if (!dot && info) {
+            dot = document.createElement('span');
+            dot.className = 'st-dot';
+            info.insertBefore(dot, info.firstChild);
+          }
+          if (dot) dot.dataset.state = st;
+        });
+      }
+
+      function ssNeedList() {
+        const order = { asking: 0, done: 1 };
+        return Array.from(ssState().byKey.values()).filter(ssNeedsYou)
+          .sort((a, b) => (order[a.dot] - order[b.dot]) || ((a.since || 0) - (b.since || 0)) || a.key.localeCompare(b.key));
+      }
+
+      function ssRenderNeedYou() {
+        const box = document.getElementById('needYouGroup');
+        if (!box) return;
+        const list = ssNeedList();
+        box.hidden = list.length === 0;
+        box.innerHTML = '';
+        if (!list.length) return;
+        const head = document.createElement('div');
+        head.className = 'need-you-head';
+        head.textContent = '需要你 · ' + list.length;
+        box.appendChild(head);
+        const multiNode = (nodesData || []).length > 1;
+        for (const e of list) {
+          const row = document.createElement('div');
+          const openTab = ssOpenTabOf(e);
+          row.className = 'session-item flat' + (openTab && openTab === activeTabId ? ' active' : '');
+          row.dataset.state = e.dot;
+          row.dataset.key = e.key;
+          const what = e.dot === 'asking' ? ((e.ask && e.ask.question) || '等你确认') : '已完成';
+          row.title = e.title + '\n' + (e.nodeBadge || '') + ' · ' + e.session + '\n' + what;
+          row.innerHTML = '<div class="session-info"><span class="st-dot" data-state="' + e.dot + '"></span><span class="session-title">' +
+            escapeHtml(e.title || e.session) + '</span></div><span class="session-where">' +
+            (multiNode ? '<span class="sw-badge">' + escapeHtml(e.nodeBadge || '') + '</span> ' : '') + escapeHtml(what) + '</span>';
+          row.addEventListener('click', () => ssOpenEntry(e));
+          box.appendChild(row);
+        }
+      }
+
+      function ssRenderCounters() {
+        const s = ssState();
+        const n = ssNeedList().length;
+        s.needsYou = n;
+        const pill = document.getElementById('waitPill');
+        if (pill) {
+          pill.hidden = n === 0;
+          const b = pill.querySelector('b');
+          if (b) b.textContent = String(n);
+        }
+        const want = (n ? '(' + n + ') ' : '') + s.baseTitle;
+        if (document.title !== want) document.title = want;
+      }
+
+      function ssRender({ titlesChanged = false } = {}) {
+        const changed = ssFollowTitles() || titlesChanged;
+        renderTabBar();
+        if (changed) renderContextBar();
+        ssRefreshSidebarDots();
+        ssRenderNeedYou();
+        ssRenderCounters();
+      }
+
+      function ssOpenTabOf(e) {
+        for (const id of (e.tabIds || [])) if (tabs.has(id)) return id;
+        for (const [id, t] of tabs) if ((t.nodeId || '') === e.nodeId && ssDefaultTmux(id) === e.session) return id;
+        if (e.conversationId) return lifeFindTabForConversation(e.nodeId, e.conversationId) || '';
+        return '';
+      }
+
+      function ssOpenEntry(e) {
+        const tabId = ssOpenTabOf(e);
+        if (tabId) {
+          activateTerminalTab(tabId);
+          return true;
+        }
+        if (e.conversationId) {
+          for (const f of (foldersData || [])) {
+            if ((f.nodeId || '') !== e.nodeId) continue;
+            const sess = (f.sessions || []).find((x) => x.id === e.conversationId);
+            if (sess) {
+              openSessionFromSidebar(sess, f);
+              return true;
+            }
+          }
+        }
+        showToast('这个会话在 ' + (e.nodeBadge || e.nodeId) + ' 上运行，但这里没有打开它的标签');
+        return false;
+      }
+
+      // ⌘J: the next tab that is asking or finished-unread (asking first)
+      function ssJumpNext() {
+        const list = ssNeedList();
+        if (!list.length) return;
+        const cur = activeTabId && tabs.has(activeTabId) ? ssEntryForTab(activeTabId, tabs.get(activeTabId)) : null;
+        const i = cur ? list.findIndex((e) => e.key === cur.key) : -1;
+        ssOpenEntry(list[(i + 1) % list.length]);
+      }
+
+      // what this window is looking at → /api/ui/focus (done-unread clears, notifications stay quiet)
+      function ssReportFocus(force = false) {
+        const s = ssState();
+        const t = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
+        const visible = document.visibilityState === 'visible' && document.hasFocus();
+        const body = { clientId: s.clientId, tabId: t ? activeTabId : '', nodeId: t ? (t.nodeId || '') : '', visible };
+        const sig = JSON.stringify(body);
+        if (!force && sig === s.focusSig && Date.now() - s.focusAt < 30000) return;
+        s.focusSig = sig;
+        s.focusAt = Date.now();
+        fetch('/api/ui/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sig, keepalive: true }).catch(() => {});
+      }
+
+      function ssApplySettings(st) {
+        if (!st) return;
+        ssState().settings = st;
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+        set('stNotifyAsking', st.notifyAsking);
+        set('stNotifyDone', st.notifyDone);
+        set('stNotifySound', st.sound);
+      }
+
+      function ssBindSettings() {
+        const ids = { stNotifyAsking: 'notifyAsking', stNotifyDone: 'notifyDone', stNotifySound: 'sound' };
+        for (const [id, key] of Object.entries(ids)) {
+          const el = document.getElementById(id);
+          if (!el) continue;
+          el.addEventListener('change', async () => {
+            const next = { ...(ssState().settings || {}), [key]: el.checked };
+            try {
+              const r = await fetch('/api/session-state/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
+              const data = await r.json();
+              if (data && data.settings) ssApplySettings(data.settings);
+            } catch {
+              showToast('通知设置没有保存，请重试');
+            }
+          });
+        }
+      }
+
+      function ssConnect() {
+        const s = ssState();
+        if (s.es || typeof EventSource !== 'function') return;
+        const es = new EventSource('/api/session-state/stream');
+        s.es = es;
+        es.addEventListener('snapshot', (ev) => {
+          let data;
+          try { data = JSON.parse(ev.data); } catch { return; }
+          s.byKey = new Map((data.sessions || []).map((e) => [e.key, e]));
+          ssReindex();
+          ssApplySettings(data.settings);
+          ssRender();
+          ssReportFocus(true);
+        });
+        es.addEventListener('change', (ev) => {
+          let data;
+          try { data = JSON.parse(ev.data); } catch { return; }
+          for (const k of (data.removed || [])) s.byKey.delete(k);
+          for (const e of (data.upserts || [])) s.byKey.set(e.key, e);
+          ssReindex();
+          ssRender();
+        });
+        es.addEventListener('settings', (ev) => {
+          try { ssApplySettings(JSON.parse(ev.data)); } catch {}
+        });
+      }
+
+      // ?tab=<id> (from a notification): focus that tab once the open tabs are restored
+      function ssHandleTabParam() {
+        let want = '';
+        try { want = new URL(location.href).searchParams.get('tab') || ''; } catch {}
+        if (!want) return;
+        const tryOpen = () => {
+          if (tabs.has(want)) { activateTerminalTab(want); return true; }
+          for (const id of tabs.keys()) if (id.startsWith(want) || want.startsWith(id)) { activateTerminalTab(id); return true; }
+          const e = Array.from(ssState().byKey.values()).find((x) => (x.tabIds || []).includes(want) || x.conversationId === want);
+          return e ? ssOpenEntry(e) : false;
+        };
+        const done = () => {
+          try {
+            const u = new URL(location.href);
+            u.searchParams.delete('tab');
+            history.replaceState(null, '', u.pathname + u.search + u.hash);
+          } catch {}
+        };
+        let tries = 0;
+        const tick = () => {
+          if (tryOpen() || ++tries > 10) done();
+          else setTimeout(tick, 1000);
+        };
+        tick();
+      }
+
+      document.addEventListener('keydown', (e) => {
+        if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.code !== 'KeyJ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        ssJumpNext();
+      }, true);
+      document.getElementById('waitPill').addEventListener('click', ssJumpNext);
+      document.addEventListener('visibilitychange', () => ssReportFocus());
+      window.addEventListener('focus', () => ssReportFocus());
+      window.addEventListener('blur', () => ssReportFocus());
+      setInterval(() => ssReportFocus(), 30000);
+      ssBindSettings();
+      ssConnect();
+      // ==== /SESSION STATE ========================================================================
+
+      // Initial Boot
+      loadProjectTree().then(() => {
+        ssHandleTabParam(); // SESSION STATE
         const firstNode = nodesData[0];
         loadSessionFiles(
           (firstNode && firstNode.remoteWorkDir) || '/root/work',

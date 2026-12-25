@@ -59,39 +59,67 @@ const JSONL_PY = [
   '    except Exception:',
   '        pass',
 ].join('\n');
-const SNAPSHOT_SH = [
-  'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"',
-  'echo "@@TAKT_SNAPSHOT 1"',
-  'echo "@@NOW $(date +%s)"',
-  'echo "@@MEM"',
-  "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null",
-  'if command -v tmux >/dev/null 2>&1; then echo "@@TMUX 1"; else echo "@@TMUX 0"; fi',
-  'echo "@@SESSIONS"',
-  `tmux list-sessions -F '#{session_name}${TAB}#{session_attached}${TAB}#{session_activity}${TAB}#{session_created}' 2>/dev/null`,
-  'echo "@@PANES"',
-  `tmux list-panes -a -F '#{session_name}${TAB}#{pane_pid}${TAB}#{window_activity}${TAB}#{pane_active}${TAB}#{window_active}${TAB}#{pane_current_path}' 2>/dev/null`,
-  'echo "@@PS"',
-  'ps -eo pid=,ppid=,rss=,etimes=,args= 2>/dev/null | cut -c1-600',
-  'echo "@@PROBE"',
-  `tmux -L takt-usage list-panes -a -F '#{pane_pid}${TAB}#{session_created}' 2>/dev/null`,
-  // Claude processes: their cwd, and the newest transcripts of that project (conversation id of a plain
-  // "claude" launch, see resolveConversationIds)
-  `CL=$(ps -eo pid=,args= 2>/dev/null | awk '${P.AWK_ISCLAUDE}
+/**
+ * The snapshot script. The reaper uses the defaults; the session-state feed (session-state.js) asks for more:
+ *   screenHistory  also capture this many lines of scrollback above the visible screen (tmux -S -N)
+ *   screenLines    last N lines of each takt_* screen (trailing blank lines dropped when screenHistory is set)
+ *   screenCols     cut every screen line to this many bytes (0 = no cut)
+ *   paneCommands   add "@@PANECMD" lines: session, pane_active, window_active, pane_current_command
+ *   jsonlCmd       replaces the transcript lookup that fills "@@JSONL"; runs with $CL = the Claude pids
+ */
+function buildSnapshotScript({ screenHistory = 0, screenLines = 40, screenCols = 0, paneCommands = false, jsonlCmd = '' } = {}) {
+  const hist = Math.max(0, Math.trunc(Number(screenHistory) || 0));
+  const n = Math.max(1, Math.trunc(Number(screenLines) || 40));
+  const cols = Math.max(0, Math.trunc(Number(screenCols) || 0));
+  const capture = hist
+    ? `  tmux capture-pane -p -J -t "=$s:" -S -${hist} 2>/dev/null | awk -v n=${n} -v w=${cols} '{ a[NR] = $0 } END { e = NR; while (e > 0 && a[e] ~ /^[ \t]*$/) e--; b = e - n + 1; if (b < 1) b = 1; for (i = b; i <= e; i++) print "|" (w > 0 ? substr(a[i], 1, w) : a[i]) }'`
+    : `  tmux capture-pane -p -J -t "=$s:" 2>/dev/null | tail -n ${n} | sed 's/^/|/'`;
+  return [
+    'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"',
+    'echo "@@TAKT_SNAPSHOT 1"',
+    'echo "@@NOW $(date +%s)"',
+    'echo "@@MEM"',
+    "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null",
+    'if command -v tmux >/dev/null 2>&1; then echo "@@TMUX 1"; else echo "@@TMUX 0"; fi',
+    'echo "@@SESSIONS"',
+    `tmux list-sessions -F '#{session_name}${TAB}#{session_attached}${TAB}#{session_activity}${TAB}#{session_created}' 2>/dev/null`,
+    'echo "@@PANES"',
+    `tmux list-panes -a -F '#{session_name}${TAB}#{pane_pid}${TAB}#{window_activity}${TAB}#{pane_active}${TAB}#{window_active}${TAB}#{pane_current_path}' 2>/dev/null`,
+    ...(paneCommands ? [
+      'echo "@@PANECMD"',
+      `tmux list-panes -a -F '#{session_name}${TAB}#{pane_active}${TAB}#{window_active}${TAB}#{pane_current_command}' 2>/dev/null`,
+    ] : []),
+    'echo "@@PS"',
+    'ps -eo pid=,ppid=,rss=,etimes=,args= 2>/dev/null | cut -c1-600',
+    'echo "@@PROBE"',
+    `tmux -L takt-usage list-panes -a -F '#{pane_pid}${TAB}#{session_created}' 2>/dev/null`,
+    // Claude processes: their cwd, and the newest transcripts of that project (conversation id of a plain
+    // "claude" launch, see resolveConversationIds)
+    `CL=$(ps -eo pid=,args= 2>/dev/null | awk '${P.AWK_ISCLAUDE}
 { if (isclaude($2, $3, $0)) print $1 }')`,
-  'echo "@@CWD"',
-  'for p in $CL; do',
-  `  printf '%s\\t%s\\n' "$p" "$(readlink "/proc/$p/cwd" 2>/dev/null)"`,
-  'done',
-  'echo "@@JSONL"',
-  'if [ -n "$CL" ] && command -v python3 >/dev/null 2>&1; then',
-  `  python3 -c '${JSONL_PY}' $CL 2>/dev/null`,
-  'fi',
-  `for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^takt_'); do`,
-  '  echo "@@SCREEN $s"',
-  `  tmux capture-pane -p -J -t "=$s:" 2>/dev/null | tail -n 40 | sed 's/^/|/'`,
-  'done',
-  'echo "@@END"',
-].join('\n');
+    'echo "@@CWD"',
+    'for p in $CL; do',
+    `  printf '%s\\t%s\\n' "$p" "$(readlink "/proc/$p/cwd" 2>/dev/null)"`,
+    'done',
+    'echo "@@JSONL"',
+    ...(jsonlCmd ? [jsonlCmd] : [
+      'if [ -n "$CL" ] && command -v python3 >/dev/null 2>&1; then',
+      `  python3 -c '${JSONL_PY}' $CL 2>/dev/null`,
+      'fi',
+    ]),
+    // Claude Code's own record of each running CLI (exact conversation id, busy/idle, name)
+    'echo "@@PIDS"',
+    'if [ -n "$CL" ] && [ -d "$HOME/.claude/sessions" ] && command -v python3 >/dev/null 2>&1; then',
+    `  python3 -c '${P.PIDS_PY}' $CL 2>/dev/null`,
+    'fi',
+    `for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^takt_'); do`,
+    '  echo "@@SCREEN $s"',
+    capture,
+    'done',
+    'echo "@@END"',
+  ].join('\n');
+}
+const SNAPSHOT_SH = buildSnapshotScript();
 
 function buildSnapshotCommand() {
   return `sh -c ${P.shSingleQuote(SNAPSHOT_SH)}`;
@@ -103,7 +131,8 @@ function toInt(v, dflt = 0) {
 }
 
 function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
-  const sections = { MEM: [], SESSIONS: [], PANES: [], PS: [], PROBE: [], CWD: [], JSONL: [] };
+  const sections = { MEM: [], SESSIONS: [], PANES: [], PS: [], PROBE: [], CWD: [], JSONL: [], PANECMD: [], PIDS: [] };
+  const extra = {}; // any other "@@NAME" section (raw lines), e.g. the session-state feed's transcripts
   const screens = new Map();
   let cur = null;
   let screenName = '';
@@ -126,9 +155,18 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
       if (line.trim() === '@@END') { end = true; cur = null; continue; }
       const name = line.slice(2).trim();
       if (Object.prototype.hasOwnProperty.call(sections, name)) { cur = name; continue; }
+      if (/^[A-Z][A-Z0-9_]{0,31}$/.test(name)) {
+        if (!extra[name]) extra[name] = [];
+        cur = `+${name}`;
+        continue;
+      }
     }
     if (cur === 'SCREEN') {
       if (line.startsWith('|')) screens.get(screenName).push(line.slice(1));
+      continue;
+    }
+    if (cur && cur[0] === '+') {
+      extra[cur.slice(1)].push(line);
       continue;
     }
     if (cur) sections[cur].push(line);
@@ -143,6 +181,7 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
   if (mem.totalKb > 0) mem.availablePct = Math.round((mem.availableKb * 1000) / mem.totalKb) / 10;
 
   const procs = P.parsePs(sections.PS.join('\n'), { withStats: true });
+  const pidFiles = P.parsePidFiles(sections.PIDS);
   const children = P.childrenMap(procs);
   const cwdByPid = new Map();
   for (const l of sections.CWD) {
@@ -166,6 +205,15 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
     if (!panesBySession.has(pane.session)) panesBySession.set(pane.session, []);
     panesBySession.get(pane.session).push(pane);
     paneByPid.set(pane.pid, pane.session);
+  }
+
+  // pane_current_command of each session's active pane (only when the script asked for it)
+  const paneCmdBySession = new Map();
+  for (const l of sections.PANECMD) {
+    const f = l.split('\t');
+    if (f.length < 4 || !f[0]) continue;
+    const active = f[1] === '1' && f[2] === '1';
+    if (active || !paneCmdBySession.has(f[0])) paneCmdBySession.set(f[0], f.slice(3).join('\t').trim());
   }
 
   const sessions = [];
@@ -207,9 +255,13 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
         claudeAncestors.add(up);
         up = (procs.get(up) || {}).ppid || 0;
       }
+      const pf = pidFiles.get(claudePid) || null;
       claude = {
         pid: claudePid,
-        conversationId: P.conversationIdFromArgs(pr.args),
+        // the CLI's own record wins (a /resume or /clear changes the conversation, the arguments stay)
+        conversationId: (pf && pf.sessionId) || P.conversationIdFromArgs(pr.args),
+        conversationSource: pf && pf.sessionId ? 'pidfile' : '',
+        pidFile: pf,
         rssKb: P.treeRssKb(claudePid, procs, children),
         cwd: cwdByPid.get(claudePid) || (claudePane && claudePane.cwd) || '',
         uptimeSec: pr.etimes || 0,
@@ -250,6 +302,7 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
       busyReason: status === 'working' ? 'claude-working' : otherJobs.length ? 'jobs' : '',
       otherJobs: otherJobs.slice(0, 5),
       screenTail: screenLines.filter((x) => x.trim()).slice(-3).join('\n').slice(0, 400),
+      paneCommand: paneCmdBySession.get(name) || '',
     });
   }
 
@@ -274,7 +327,8 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
   const needId = sessions
     .filter((s) => s.claude && !s.claude.conversationId)
     .sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0));
-  for (const s of sessions) if (s.claude && s.claude.conversationId) s.claude.conversationSource = 'args';
+  for (const s of sessions) if (s.claude && s.claude.conversationId && !s.claude.conversationSource) s.claude.conversationSource = 'args';
+  for (const pf of pidFiles.values()) if (pf.sessionId) claimed.add(pf.sessionId);
   for (const s of needId) {
     const startedAt = now - (s.claude.uptimeSec || 0);
     const tabPrefix = s.name.slice('takt_'.length).toLowerCase();
@@ -333,6 +387,8 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
     otherSessionCount,
     outsideClaude: { count: outsideClaudeCount, rssKb: outsideClaudeRssKb },
     runningConversations: Array.from(runningConversations),
+    screens,
+    extra,
     usageProbe: {
       running: probePids.length > 0,
       pids: probePids,
@@ -471,6 +527,7 @@ function createSessionReaper({
   firstRunDelayMs = 60 * 1000,
   warmupMs = 10 * 60 * 1000,
   snapshotTimeoutMs = 20000,
+  freshSnapshotMs = 30 * 1000,
   closeTimeoutMs = 30000,
   log = (msg) => console.log(`[reaper] ${msg}`),
 } = {}) {
@@ -556,6 +613,7 @@ function createSessionReaper({
         }
         st.snapshot = snap;
         st.takenAt = Date.now();
+        st.ingested = false;
         st.error = snap.tmuxAvailable ? '' : '节点上没有 tmux';
         // a conversation that runs again is no longer "dormant"
         if (snap.runningConversations.length) markRunning(node.id, snap.runningConversations);
@@ -649,8 +707,21 @@ function createSessionReaper({
     return { ...parsed, records, exitCode: r.exitCode, error: parsed.complete ? '' : (String(r.stderr || '').trim().slice(0, 200) || 'SSH 失败') };
   }
 
+  // a snapshot taken by someone else on this node (the session-state feed takes one every few seconds)
+  function ingest(nodeId, snap, takenAt = Date.now()) {
+    if (!snap || !snap.ok) return;
+    const st = state(nodeId);
+    st.snapshot = snap;
+    st.takenAt = takenAt;
+    st.ingested = true;
+    st.error = snap.tmuxAvailable ? '' : '节点上没有 tmux';
+    if (snap.runningConversations && snap.runningConversations.length) markRunning(nodeId, snap.runningConversations);
+  }
+
   async function runNode(node) {
-    const st = await takeSnapshot(node);
+    const cur = state(node.id);
+    const fresh = cur.ingested && cur.snapshot && !cur.error && !cur.inflight && Date.now() - cur.takenAt < freshSnapshotMs;
+    const st = fresh ? cur : await takeSnapshot(node);
     if (!st || !st.snapshot || st.error === '节点上没有 tmux') return;
     const decision = decide(node.id);
     st.lastDecision = decision;
@@ -768,6 +839,7 @@ function createSessionReaper({
     tick,
     refresh,
     cached,
+    ingest,
     decide,
     isMemoryLow,
     getSettings,
@@ -791,6 +863,7 @@ module.exports = {
   normalizeIdleSetting,
   idleThresholdSec,
   SNAPSHOT_SH,
+  buildSnapshotScript,
   buildSnapshotCommand,
   parseSnapshot,
   decideClosures,
