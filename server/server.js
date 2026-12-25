@@ -41,7 +41,12 @@ const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'index.html'))
 const VENDOR_DIR = path.join(PUBLIC_DIR, 'vendor');
 const CHAT_PUBLIC_DIR = path.join(PUBLIC_DIR, 'chat');
 
-fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
+try {
+  fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
+} catch (err) {
+  if (err && err.code !== 'ENOENT') throw err;
+  console.warn(`[warn] Skipping mkdir for unavailable default work dir: ${LOCAL_WORK_DIR}`);
+}
 fs.mkdirSync(path.dirname(DSH_WEB_LOG), { recursive: true });
 
 // Local-only guard helpers (see SECURITY.md): loopback Host blocks DNS rebinding,
@@ -1116,11 +1121,12 @@ function getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId,
   registerSessionInSqlite({ id: sid, nodeId: node.id, cwd: targetCwd, title });
 
   const launcherScript = path.join(__dirname, 'native-ssh-session.sh');
+  const requestedPtyCwd = node.localWorkDir || LOCAL_WORK_DIR;
   const ptyProc = pty.spawn('/bin/bash', [launcherScript, String(tabId), targetCwd, targetSshHost], {
     name: 'xterm-256color',
     cols: 120,
     rows: 36,
-    cwd: node.localWorkDir || LOCAL_WORK_DIR,
+    cwd: fs.existsSync(requestedPtyCwd) ? requestedPtyCwd : BASE_TAKT_DIR,
     env: {
       ...process.env,
       TERM: 'xterm-256color',

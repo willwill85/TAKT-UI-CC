@@ -55,10 +55,11 @@ while true; do
     -o ControlMaster=no \
     -o ControlPath=none \
     -o ClearAllForwardings=yes \
-    -o ServerAliveInterval=10 \
-    -o ServerAliveCountMax=3 \
+    -o ServerAliveInterval=15 \
+    -o ServerAliveCountMax=4 \
     -o TCPKeepAlive=yes \
-    -o ConnectTimeout=8 \
+    -o IPQoS=none \
+    -o ConnectTimeout=10 \
     "$SSH_HOST" "$REMOTE_SCRIPT"
   EXIT_CODE=$?
   reset_term_modes

@@ -55,7 +55,12 @@ const PATHS = {
   espPython: path.join(cfg.ESP_PYTHON_ENV, 'bin/python'),
 };
 
-fs.mkdirSync(MAC_WORK_DIR, { recursive: true });
+try {
+  fs.mkdirSync(MAC_WORK_DIR, { recursive: true });
+} catch (err) {
+  if (err && err.code !== 'ENOENT') throw err;
+  console.warn(`[warn] Skipping mkdir for unavailable default work dir: ${MAC_WORK_DIR}`);
+}
 
 let activeMcpNodeId = null;
 
@@ -160,7 +165,10 @@ function rewriteScriptPaths(code = '') {
 
 function runCommand(cmd, args, options = {}) {
   const timeoutMs = options.timeoutMs || 180000;
-  const cwd = options.cwd || MAC_WORK_DIR;
+  const requestedCwd = options.cwd || MAC_WORK_DIR;
+  const cwd = fs.existsSync(requestedCwd)
+    ? requestedCwd
+    : (fs.existsSync(cfg.TAKT_HOME) ? cfg.TAKT_HOME : os.homedir());
   const isBgSsh = cmd === 'ssh' && Array.isArray(args) && args.includes('-Nf');
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
@@ -2086,10 +2094,10 @@ function nodeTunnelSock(node) {
   return path.join(SSH_SOCKET_DIR, `takt-mcp-tunnel-${String(node.id).replace(/[^a-zA-Z0-9_-]/g, '')}.sock`);
 }
 
-async function probeNode(node, timeoutMs = 5500) {
+async function probeNode(node, timeoutMs = 9500) {
   const sock = nodeTunnelSock(node);
   const t0 = Date.now();
-  const res = await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=4', node.sshHost, REMOTE_PROBE_CMD], { timeoutMs });
+  const res = await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none', node.sshHost, REMOTE_PROBE_CMD], { timeoutMs });
   const rtt = Date.now() - t0;
   let data = null;
   if (res.exitCode === 0 && res.stdout) {
@@ -2099,6 +2107,7 @@ async function probeNode(node, timeoutMs = 5500) {
 }
 
 const nodeHealInFlight = new Map();
+const nodeConsecFails = new Map();
 
 /** Rebuilds the dedicated MCP reverse-tunnel ControlMaster for one node. Never touches interactive terminals. */
 async function healNodeTunnel(node, refreshRemoteClaudeConfig = false) {
@@ -2163,28 +2172,30 @@ if os.path.exists(auth_cache):
 `.trim() : '';
 
     await runCommand('ssh', [
-      '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=4',
+      '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=8', '-o', 'IPQoS=none',
       node.sshHost,
-      `ss -tlnp '( sport = :${PORT} or sport = :${EDA_PORT} )' 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | xargs -r kill -9 2>/dev/null || true; (sudo -n true 2>/dev/null && SUDO="sudo -n" || SUDO=""); $SUDO fuser -k ${PORT}/tcp ${EDA_PORT}/tcp >/dev/null 2>&1 || true`,
-    ], { timeoutMs: 5000 });
+      `SUDO=""; if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi; $SUDO ss -tlnp '( sport = :${PORT} or sport = :${EDA_PORT} )' 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | xargs -r $SUDO kill -9 2>/dev/null || true; $SUDO fuser -k -9 ${PORT}/tcp ${EDA_PORT}/tcp >/dev/null 2>&1 || true`,
+    ], { timeoutMs: 9000 });
 
     await runCommand('ssh', [
       '-M', '-S', sock, '-Nf',
       '-o', 'ExitOnForwardFailure=yes',
+      '-o', 'ConnectTimeout=8',
       '-o', 'ServerAliveInterval=15',
-      '-o', 'ServerAliveCountMax=2',
+      '-o', 'ServerAliveCountMax=4',
       '-o', 'TCPKeepAlive=yes',
+      '-o', 'IPQoS=none',
       '-R', `${PORT}:127.0.0.1:${PORT}`,
       '-R', `${EDA_PORT}:127.0.0.1:${EDA_PORT}`,
       ...(node.syncthingTunnelPort ? ['-L', `127.0.0.1:${node.syncthingTunnelPort}:127.0.0.1:22000`] : []),
       ...(node.desktopWebPort ? ['-L', `127.0.0.1:${node.desktopWebPort}:127.0.0.1:6080`] : []),
       ...(node.desktopVncPort ? ['-L', `127.0.0.1:${node.desktopVncPort}:127.0.0.1:5901`] : []),
       node.sshHost,
-    ], { timeoutMs: 6000 });
+    ], { timeoutMs: 10000 });
 
     if (remoteRefreshPy) {
       const b64 = Buffer.from(remoteRefreshPy, 'utf8').toString('base64');
-      await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=4', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 4500 });
+      await runCommand('ssh', ['-S', sock, '-o', 'ConnectTimeout=8', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 8000 });
     }
   })().finally(() => {
     nodeHealInFlight.delete(node.id);
@@ -2209,12 +2220,23 @@ async function runSystemWatchdogCycle(forceHeal = false) {
         ({ data, pingMs } = await probeNode(node));
       }
       const needHeal = forceHeal || !data || !data.mcpOk;
+      if (!needHeal) {
+        nodeConsecFails.set(node.id, 0);
+      } else {
+        nodeConsecFails.set(node.id, (nodeConsecFails.get(node.id) || 0) + 1);
+      }
+      const fails = nodeConsecFails.get(node.id) || 0;
+      const hasSock = fs.existsSync(nodeTunnelSock(node));
       const sinceHeal = Date.now() - (lastNodeHealAt.get(node.id) || 0);
-      if (needHeal && (forceHeal || sinceHeal > 15000)) {
+      const shouldHeal = forceHeal
+        || (!hasSock && needHeal && sinceHeal > 15000)
+        || (fails >= 2 && sinceHeal > 30000);
+      if (shouldHeal) {
         systemStatusState.healing = true;
         lastNodeHealAt.set(node.id, Date.now());
         await healNodeTunnel(node, forceHeal);
         ({ data, pingMs } = await probeNode(node));
+        if (data && data.mcpOk) nodeConsecFails.set(node.id, 0);
         systemStatusState.healCount += 1;
         systemStatusState.lastHealAt = Date.now();
       }
@@ -2279,7 +2301,7 @@ function startBridgeAndTunnelWatchdog() {
   runSystemWatchdogCycle(false).catch(() => {});
   setInterval(() => {
     runSystemWatchdogCycle(false).catch(() => {});
-  }, 5000);
+  }, 8000);
 }
 
 
