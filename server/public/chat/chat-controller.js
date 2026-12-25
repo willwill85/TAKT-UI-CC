@@ -17,18 +17,69 @@
       return activeTabId ? (tabViews.get(activeTabId) || null) : null;
     }
 
-    function sendWs(tv, payload) {
+    // queue: a message typed while the socket reconnects waits in tv.outbox (shown as 等待连接…)
+    // and goes out once the server sent its snapshot, instead of being dropped
+    function sendWs(tv, payload, { queue = false } = {}) {
       if (!tv || !tv.ws || tv.ws.readyState !== WebSocket.OPEN) {
-        if (callbacks.showToast) callbacks.showToast('对话连接尚未就绪，正在重连…');
         if (tv) ensureConnected(tv);
+        if (queue && tv) {
+          tv.outbox = (tv.outbox || []).concat([payload]);
+          if (activeView() === tv) scheduleRender(false);
+          return true;
+        }
+        if (callbacks.showToast) callbacks.showToast('对话连接尚未就绪，正在重连…');
         return false;
       }
       try {
         tv.ws.send(JSON.stringify(payload));
         return true;
       } catch {
+        if (queue) {
+          tv.outbox = (tv.outbox || []).concat([payload]);
+          return true;
+        }
         return false;
       }
+    }
+
+    function flushOutbox(tv) {
+      if (!tv.outbox || !tv.outbox.length || !tv.ws || tv.ws.readyState !== WebSocket.OPEN) return;
+      const items = tv.outbox;
+      tv.outbox = [];
+      for (const p of items) {
+        try {
+          tv.ws.send(JSON.stringify(p));
+        } catch {
+          tv.outbox.push(p);
+        }
+      }
+    }
+
+    // A background tab's socket (and the server-side watcher polling its node) is closed after a minute
+    // of idling; it reconnects when the tab is shown again. Busy tabs stay connected.
+    const PARK_AFTER_MS = 60 * 1000;
+    function scheduleParking(tv) {
+      if (!tv) return;
+      clearTimeout(tv.parkTimer);
+      tv.parkTimer = setTimeout(() => {
+        tv.parkTimer = null;
+        if (!tabViews.has(tv.tabId) || activeTabId === tv.tabId) return;
+        const st = tv.state || {};
+        const busy = st.status === 'working' || st.status === 'asking'
+          || (Array.isArray(st.pendingUsers) && st.pendingUsers.length > 0)
+          || (tv.outbox && tv.outbox.length > 0);
+        if (busy) {
+          scheduleParking(tv);
+          return;
+        }
+        tv.parked = true;
+        if (tv.reconnectTimer) {
+          clearTimeout(tv.reconnectTimer);
+          tv.reconnectTimer = null;
+        }
+        try { if (tv.ws) tv.ws.close(); } catch {}
+        syncTabObj(tv);
+      }, PARK_AFTER_MS);
     }
 
     function syncTabObj(tv) {
@@ -41,11 +92,15 @@
       const changed = prev.status !== status
         || prev.connected !== tv.connected
         || prev.jsonlPath !== tv.jsonlPath
-        || prev.claudeRunning !== Boolean(st.claudeRunning);
+        || prev.claudeRunning !== Boolean(st.claudeRunning)
+        || prev.stale !== Boolean(st.stale)
+        || prev.parked !== Boolean(tv.parked);
       tv.tabObj.chat = {
         status,
         connected: tv.connected,
         claudeRunning: Boolean(st.claudeRunning),
+        stale: Boolean(st.stale),
+        parked: Boolean(tv.parked),
         resolvedSessionId: st.sessionId || tv.tabObj.sessionId,
         jsonlPath: tv.jsonlPath,
       };
@@ -137,6 +192,7 @@
       ws.addEventListener('open', () => {
         if (tv.ws !== ws) return;
         tv.connected = true;
+        tv.parked = false;
         tv.reconnectDelay = 1000;
         if (activeTabId === tv.tabId) {
           try { ws.send(JSON.stringify({ type: 'focus', active: true })); } catch {}
@@ -156,12 +212,15 @@
         if (!msg || typeof msg !== 'object') return;
 
         if (msg.type === 'snapshot') {
+          // a reconnect keeps how much history was shown and where the reader was (the render restores it)
+          const firstLoad = !tv.events.length;
           tv.events = Array.isArray(msg.events) ? msg.events : [];
           tv.state = msg.state || {};
           tv.lastLiveTextId = '';
           tv.eventsVersion = (tv.eventsVersion || 0) + 1;
-          tv.visibleTurnLimit = 24;
+          if (firstLoad) tv.visibleTurnLimit = 24;
           syncTabObj(tv);
+          flushOutbox(tv);
           if (activeView() === tv) scheduleRender(true);
           return;
         }
@@ -213,6 +272,8 @@
       ws.addEventListener('close', () => {
         if (tv.ws !== ws) return;
         tv.connected = false;
+        // nothing reported from here on is current: no spinner, no ticking timer, no live prompt
+        if (!tv.parked) tv.state = { ...(tv.state || {}), status: 'offline', liveStreamText: '' };
         syncTabObj(tv);
         if (activeView() === tv) scheduleRender(false);
         if (tabViews.has(tv.tabId) && activeTabId === tv.tabId) {
@@ -294,13 +355,11 @@
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'launch_claude' });
           },
+          // askSig names the card the user saw; the server refuses the answer if the prompt changed since
+          onAnswerAsk: (action) => sendAnswer(action),
           onLoadOlder: () => {
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'load_older' });
-          },
-          onAnswerAsk: (action) => {
-            const tv = activeView();
-            if (tv) sendWs(tv, { type: 'answer_ask', action });
           },
           onInterrupt: () => {
             const tv = activeView();
@@ -315,16 +374,18 @@
       compView = window.TaktChatComposer.createComposerView({
         mountEl: compSlot,
         actions: {
+          // true when the message was sent or queued; the composer only clears its text then
           onSend: ({ text, attachments }) => {
             const tv = activeView();
-            if (!tv) return;
+            if (!tv) return false;
             const sent = sendWs(tv, {
               type: 'send',
               text,
               attachments: (attachments || []).map((a) => ({ name: a.name, remotePath: a.remotePath })),
               clientId: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-            });
+            }, { queue: true });
             if (sent && convView) convView.scrollToBottom(false);
+            return sent;
           },
           onInterrupt: () => {
             const tv = activeView();
@@ -343,9 +404,11 @@
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'set_effort', effort });
           },
-          onAnswerAsk: (action) => {
+          onToast: (message) => { if (callbacks.showToast) callbacks.showToast(message); },
+          onAnswerAsk: (action) => sendAnswer(action),
+          getAskShownAt: () => {
             const tv = activeView();
-            if (tv) sendWs(tv, { type: 'answer_ask', action });
+            return tv && tv.renderedAskSig ? Number(tv.askShownAt || 0) : 0;
           },
           onSwitchTerminal: () => {
             if (callbacks.onSwitchToTerminal && activeTabId) {
@@ -371,21 +434,37 @@
       });
     }
 
+    function sendAnswer(action) {
+      const tv = activeView();
+      if (!tv) return;
+      const payload = { type: 'answer_ask', action };
+      if (tv.renderedAskSig) payload.askSig = tv.renderedAskSig;
+      sendWs(tv, payload);
+    }
+
+    let renderedTabId = '';
     function activateTab(tabObj) {
       if (!tabObj || !mountEl) return;
       const prevView = activeView();
       if (prevView && prevView.tabObj && prevView.tabObj.tabId !== tabObj.tabId && prevView.ws && prevView.ws.readyState === WebSocket.OPEN) {
         try { prevView.ws.send(JSON.stringify({ type: 'focus', active: false })); } catch {}
       }
+      for (const other of tabViews.values()) {
+        if (other.tabId !== tabObj.tabId && !other.parked && !other.parkTimer) scheduleParking(other);
+      }
       activeTabId = tabObj.tabId;
       const tv = getOrCreateView(tabObj);
+      clearTimeout(tv.parkTimer);
+      tv.parkTimer = null;
       ensureConnected(tv);
       if (tv.ws && tv.ws.readyState === WebSocket.OPEN) {
         try { tv.ws.send(JSON.stringify({ type: 'focus', active: true })); } catch {}
       }
       syncTabObj(tv);
       if (convView && compView) {
-        convView.render(tv, { full: true });
+        // the tab already on screen (clicked again, or back from the terminal) is updated, not rebuilt
+        convView.render(tv, { full: renderedTabId !== tv.tabId });
+        renderedTabId = tv.tabId;
         compView.render(tv);
         compView.focusInput();
       }
@@ -395,6 +474,7 @@
     function deactivate() {
       const prevView = activeView();
       activeTabId = '';
+      if (convView) convView.pause();
       if (prevView && prevView.ws && prevView.ws.readyState === WebSocket.OPEN) {
         try { prevView.ws.send(JSON.stringify({ type: 'focus', active: false })); } catch {}
       }
@@ -411,8 +491,10 @@
       const tv = tabViews.get(tabId);
       if (!tv) return;
       if (tv.reconnectTimer) clearTimeout(tv.reconnectTimer);
+      clearTimeout(tv.parkTimer);
       try { if (tv.ws) tv.ws.close(); } catch {}
       tabViews.delete(tabId);
+      if (renderedTabId === tabId) renderedTabId = '';
       if (activeTabId === tabId) activeTabId = '';
     }
 
