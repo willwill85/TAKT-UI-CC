@@ -10,7 +10,7 @@
 const { shSingleQuote } = require('./shell-quote');
 
 const COMPOSE_PY = String.raw`
-import base64, json, re, subprocess, sys, time
+import base64, fcntl, json, os, re, subprocess, sys, tempfile, time
 cfg = json.loads(base64.b64decode("CFG_B64").decode("utf-8"))
 sess = "=" + cfg["sess"] + ":"
 text = cfg["text"]
@@ -126,6 +126,23 @@ def pane_runs():
 
 if tm("has-session", "-t", "=" + cfg["sess"]).returncode != 0:
     done(False, "no_session")
+if cfg.get("id"):
+    # A retry after a dropped connection: the first try may still be at work here, or have sent the message already
+    try:
+        lock = os.open(os.path.join(tempfile.gettempdir(), "takt-compose-%d-%s.lock" % (os.getuid(), re.sub(r"[^\w-]", "", cfg["sess"]))), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        lock = None
+    t0 = time.time()
+    while lock is not None:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.time() - t0 > float(cfg.get("wait", 20)):
+                done(False, "starting")
+            time.sleep(0.2)
+    if tm("show-options", "-qv", "-t", sess, "@takt_sent").stdout.strip() == cfg["id"]:
+        done(True, "", verified=False, again=True)
 if tm("display-message", "-p", "-t", sess, "#{pane_in_mode}").stdout.strip() not in ("", "0"):
     tm("send-keys", "-t", sess, "-X", "cancel")
     time.sleep(0.08)
@@ -144,7 +161,7 @@ while find_box(p) is None and not has_panel(p) and not is_asking(p):
             if cfg.get("claude"):                      # e.g. inside a container: the workbench saw Claude's screen
                 break
             done(False, "busy", program=runs)
-        if not starting or time.time() - t0 > 12:
+        if not starting or time.time() - t0 > 20:
             done(False, "not_running")
     if time.time() - t0 > float(cfg.get("wait", 20)):
         if cfg.get("claude"):
@@ -220,6 +237,8 @@ if had_box:
             break
         time.sleep(0.05)
 
+if cfg.get("id"):
+    tm("set-option", "-t", sess, "@takt_sent", cfg["id"])
 tm("send-keys", "-t", sess, "Enter")
 if not (had_box and seen):
     done(True, "", verified=False, stashed=stashed, closedPanels=closed)

@@ -691,14 +691,14 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
 }
 
 /** A message from the conversation view: see compose-send.js */
-async function sendComposed({ sshHost, tmuxSess, text, claudeRunning = true, isAsk = false, booting = false, waitSec = 20, runCmd, sshOpts = [] }) {
+async function sendComposed({ sshHost, tmuxSess, text, id = '', claudeRunning = true, isAsk = false, booting = false, waitSec = 20, runCmd, sshOpts = [] }) {
   if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
   const delay = Math.min(1.5, 0.09 + text.length / 20000);
   const r = await runCmd('ssh', [
     ...sshArgsFor(sshHost, { mux: true }),
     ...sshOpts,
     sshHost,
-    buildComposeCommand({ sess: tmuxSess, text, delay, claude: Boolean(claudeRunning), isAsk: Boolean(isAsk), booting: Boolean(booting), wait: waitSec }),
+    buildComposeCommand({ sess: tmuxSess, text, id, delay, claude: Boolean(claudeRunning), isAsk: Boolean(isAsk), booting: Boolean(booting), wait: waitSec }),
   ], (waitSec + 20) * 1000);
   return parseComposeResult(r);
 }

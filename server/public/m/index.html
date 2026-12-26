@@ -19,28 +19,75 @@
 </head>
 <body>
   <div class="m-app" id="app">
-    <main class="m-list" id="list">
+    <main class="m-screen" id="home">
       <header class="m-bar">
-        <h1>TAKT</h1>
+        <h1 id="pageName">运行</h1>
         <span class="m-net" id="net" role="status"></span>
+        <button type="button" class="m-ico" id="new" aria-label="新对话"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       </header>
-      <div class="m-scroll" id="rows"><p class="m-empty">正在读取会话…</p></div>
+      <div class="m-scroll" id="pRun"><p class="m-empty">正在读取会话…</p></div>
+      <div class="m-scroll" id="pAll" hidden>
+        <div class="m-find"><input type="search" id="q" placeholder="搜索对话或项目" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="搜索对话或项目" /></div>
+        <div class="m-chips" id="chips"></div>
+        <div id="all"></div>
+      </div>
+      <div class="m-scroll" id="pFiles" hidden></div>
+      <div class="m-scroll" id="pNodes" hidden></div>
+      <nav class="m-nav" id="nav">
+        <button type="button" data-page="run"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>运行</span><i id="navN" hidden></i></button>
+        <button type="button" data-page="all"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-8 8H4l1.8-3A8 8 0 1 1 20 12z"/></svg><span>对话</span></button>
+        <button type="button" data-page="files"><svg viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><span>文件</span></button>
+        <button type="button" data-page="nodes"><svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="6" rx="1.8"/><rect x="4" y="13.5" width="16" height="6" rx="1.8"/><path d="M8 7.5h.01M8 16.5h.01"/></svg><span>机器</span></button>
+      </nav>
     </main>
-    <section class="m-chat" id="chat" hidden>
-      <header class="m-bar m-bar--chat">
-        <button type="button" class="m-ico" id="back" aria-label="返回列表"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <section class="m-screen" id="chat" hidden>
+      <header class="m-bar m-bar--sub">
+        <button type="button" class="m-ico" data-back aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
         <div class="m-title"><b id="title"></b><span id="sub"></span></div>
         <button type="button" class="m-ico" id="tasks" aria-label="后台任务" disabled><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M14.5 5v14"/></svg><i id="tasksN" hidden></i></button>
         <button type="button" class="m-ico" id="more" aria-label="更多" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg></button>
         <div class="m-menu" id="menu" hidden>
           <button type="button" data-view="brief">简洁</button>
           <button type="button" data-view="full">详细</button>
+          <hr />
+          <button type="button" data-act="find">在对话里查找</button>
+          <button type="button" data-act="expand">展开或折叠全部步骤</button>
+          <button type="button" data-act="files">项目文件</button>
+          <button type="button" data-act="term">终端</button>
+          <hr />
+          <button type="button" data-act="rename">重命名</button>
           <button type="button" data-act="reload">重新读取对话</button>
-          <button type="button" data-act="logout" class="is-danger">退出这台设备</button>
+          <button type="button" data-act="close" class="is-danger">关闭会话</button>
         </div>
       </header>
       <div class="m-stage"><div class="dockterm-panechat cc-chat" id="stage"></div></div>
     </section>
+    <section class="m-screen" id="dir" hidden>
+      <header class="m-bar m-bar--sub">
+        <button type="button" class="m-ico" data-back aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="m-title"><b id="dirName"></b><span id="dirPath"></span></div>
+        <button type="button" class="m-ico" id="dirAdd" aria-label="上传或新建文件夹"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      </header>
+      <div class="m-scroll" id="dirRows"></div>
+      <input type="file" id="dirPick" multiple hidden />
+    </section>
+    <section class="m-screen" id="file" hidden>
+      <header class="m-bar m-bar--sub">
+        <button type="button" class="m-ico" data-back aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="m-title"><b id="fileName"></b><span id="filePath"></span></div>
+        <button type="button" class="m-ico" id="fileMore" aria-label="文件操作"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg></button>
+      </header>
+      <div class="m-scroll m-file" id="fileBody"></div>
+    </section>
+    <section class="m-screen" id="term" hidden>
+      <header class="m-bar m-bar--sub">
+        <button type="button" class="m-ico" data-back aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="m-title"><b id="termName"></b><span id="termSub"></span></div>
+      </header>
+      <div class="m-term" id="termBox"></div>
+      <div class="m-keys" id="termKeys"></div>
+    </section>
+    <div class="m-sheet" id="sheet" hidden></div>
     <div class="m-toast" id="toast" role="status" hidden></div>
   </div>
   <script src="/chat/activity.js"></script>
@@ -52,5 +99,9 @@
   <script src="/chat/panel.js"></script>
   <script src="/chat/chat-controller.js"></script>
   <script src="/m/m.js"></script>
+  <script src="/m/m-pages.js"></script>
+  <script src="/m/m-files.js"></script>
+  <script src="/m/m-term.js"></script>
+  <script src="/m/m-start.js"></script>
 </body>
 </html>

@@ -1722,6 +1722,8 @@
                 ? '请先回答 Claude 的问题，之后自动发出'
                 : p.waiting === 'start'
                   ? '正在启动 Claude，就绪后自动发出…'
+                  : p.waiting === 'net'
+                    ? '机器暂时连不上，连上后自动发出…'
                   : p.inflight
                 ? '发送中…'
                 : '';
@@ -1730,7 +1732,7 @@
           <div class="cc-user is-pending">
             ${sentPics.length ? pathImagesHtml(sentPics, { keepMissing: true }) : ''}
             <div class="cc-user-bubble">${Md.linkText(p.text || '')}</div>
-            ${statText ? `<span class="cc-delivery${p.failed ? ' is-failed' : ''}">${Md.escapeHtml(statText)}</span>` : ''}
+            ${statText ? `<span class="cc-delivery${p.failed ? ' is-failed' : ''}">${Md.escapeHtml(statText)}${p.failed && p.id ? ` <button type="button" class="cc-resend" data-resend="${Md.escapeHtml(p.id)}">重发</button>` : ''}</span>` : ''}
           </div>
         `;
       }).join('');
@@ -2143,6 +2145,11 @@
       `;
       emptyEl._sessions = sessions;
     }
+
+    pendingEl.addEventListener('click', (e) => {
+      const again = e.target.closest('[data-resend]');
+      if (again) actions.onResend(again.dataset.resend);
+    });
 
     emptyEl.addEventListener('click', (e) => {
       const row = e.target.closest('[data-open-session]');

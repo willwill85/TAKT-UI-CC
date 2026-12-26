@@ -190,7 +190,8 @@
         resume: t.resume ? '1' : '0',
       });
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws/chat?${qs.toString()}`);
+      // the phone page keeps a connection ready
+      const ws = callbacks.openSocket ? callbacks.openSocket(`/ws/chat?${qs}`) : new WebSocket(`${proto}//${location.host}/ws/chat?${qs}`);
       tv.ws = ws;
 
       ws.addEventListener('open', () => {
@@ -524,6 +525,10 @@
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'launch_claude' });
           },
+          onResend: (id) => {
+            const tv = activeView();
+            if (tv) sendWs(tv, { type: 'resend', id });
+          },
           // askSig names the card the user saw; the server refuses the answer if the prompt changed since
           onAnswerAsk: (action) => sendAnswer(action),
           onLoadOlder: () => {
@@ -692,6 +697,19 @@
       loadOfflineMeta(tv, true);
     }
 
+    /** After a while in the background sockets are often dead without saying so: connect again, keep what is on screen */
+    function reconnect() {
+      for (const tv of tabViews.values()) {
+        const old = tv.ws;
+        tv.ws = null;
+        tv.connected = false;
+        tv.reconnectDelay = 1000;
+        if (tv.tabId !== activeTabId) tv.parked = true;
+        try { if (old) old.close(); } catch {}
+      }
+      if (activeView()) ensureConnected(activeView());
+    }
+
     function closeTab(tabId) {
       const tv = tabViews.get(tabId);
       if (!tv) return;
@@ -769,6 +787,7 @@
       activateTab,
       deactivate,
       refreshActiveTab,
+      reconnect,
       closeTab,
       insertText,
       uploadFiles,

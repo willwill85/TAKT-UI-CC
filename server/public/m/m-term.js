@@ -1,0 +1,146 @@
+// The terminal of a conversation on the phone. xterm.js is only fetched when one is opened.
+(function () {
+  'use strict';
+
+  const P = window.TaktPhone;
+  const { $, esc, toast } = P;
+  const KEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['Ctrl', null], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['^C', '\x03'], ['粘贴', 'paste'], ['⏎', '\r']];
+  let loaded = null;
+  let cur = null; // { tab, term, fit, ws, timer, watch }
+  let ctrl = false;
+
+  function load() {
+    if (!loaded) {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet';
+      css.href = '/vendor/xterm.css';
+      document.head.append(css);
+      const js = (src) => new Promise((ok, no) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = ok;
+        s.onerror = () => no(new Error('终端没有下载完，请重试'));
+        document.head.append(s);
+      });
+      loaded = js('/vendor/xterm.js').then(() => js('/vendor/addon-fit.js')).catch((e) => { loaded = null; throw e; });
+    }
+    return loaded;
+  }
+
+  function colors() {
+    const v = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+    const light = document.documentElement.getAttribute('data-theme') === 'light';
+    const base = { background: light ? '#ffffff' : v('--term-bg'), foreground: v('--text-primary'), cursor: v('--text-primary'), selectionBackground: light ? 'rgba(60,90,160,0.22)' : 'rgba(255,255,255,0.2)' };
+    return light
+      ? { ...base, black: '#1f2328', red: '#c4302b', green: '#1a7f37', yellow: '#8a6100', blue: '#0a58ca', magenta: '#8250df', cyan: '#1b7c83', white: '#59636e', brightBlack: '#6e7781', brightRed: '#a40e26', brightGreen: '#116329', brightYellow: '#633c01', brightBlue: '#0550ae', brightMagenta: '#6639ba', brightCyan: '#0f5a60', brightWhite: '#24292f' }
+      : { ...base, black: '#18181b', red: '#f87171', green: '#6bd08f', yellow: '#fbbf24', blue: '#93c5fd', magenta: '#c4b5fd', cyan: '#7dd3fc', white: '#e4e4e7', brightBlack: '#71717a', brightRed: '#fca5a5', brightGreen: '#a7e8bd', brightYellow: '#fde68a', brightBlue: '#bfdbfe', brightMagenta: '#ddd6fe', brightCyan: '#bae6fd', brightWhite: '#ffffff' };
+  }
+
+  const send = (o) => { if (cur && cur.ws && cur.ws.readyState === WebSocket.OPEN) cur.ws.send(JSON.stringify(o)); };
+  function input(data) {
+    if (ctrl && data.length === 1) {
+      const c = data.toUpperCase().charCodeAt(0);
+      if (c >= 64 && c <= 95) data = String.fromCharCode(c - 64);
+      setCtrl(false);
+    }
+    send({ type: 'input', data });
+  }
+  function setCtrl(on) {
+    ctrl = on;
+    const b = $('termKeys').querySelector('[data-k="Ctrl"]');
+    if (b) b.setAttribute('aria-pressed', String(on));
+  }
+
+  function connect(c, delay = 1000) {
+    const t = c.tab;
+    const ws = P.openSocket(`/ws/term?${new URLSearchParams({
+      tabId: t.tabId, sessionId: t.sessionId, cwd: t.cwd || '', nodeId: t.nodeId, title: t.title || '', resume: t.resume ? '1' : '0', mode: 'claude', cols: String(c.term.cols), rows: String(c.term.rows),
+    })}`);
+    c.ws = ws;
+    $('termSub').textContent = '正在连接…';
+    ws.addEventListener('open', () => {
+      if (cur !== c) { ws.close(); return; }
+      c.term.reset(); // the last screen is sent again on every connection
+      $('termSub').textContent = '';
+      delay = 1000;
+      send({ type: 'resize', cols: c.term.cols, rows: c.term.rows });
+    });
+    ws.addEventListener('message', (ev) => {
+      if (cur !== c || c.ws !== ws) return;
+      let m;
+      try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.type === 'output') c.term.write(m.data);
+      if (m.type === 'exit') { c.over = true; $('termSub').textContent = '终端已结束'; }
+      if (m.type === 'dedupe' && m.existingTabId) { t.tabId = m.existingTabId; } // open under another tab: the reconnect goes there
+    });
+    ws.addEventListener('close', () => {
+      if (cur !== c || c.ws !== ws || c.over) return;
+      $('termSub').textContent = '连接中断，正在重连…';
+      c.timer = setTimeout(() => connect(c, Math.min(8000, delay * 1.5)), delay);
+    });
+  }
+
+  async function show(key) {
+    const tab = P.tabs.get(key);
+    if (!tab) { P.back(); return; }
+    hide();
+    $('termName').textContent = tab.title || '终端';
+    $('termSub').textContent = '正在打开…';
+    const c = cur = { tab: { ...tab }, term: null, over: false };
+    try { await load(); } catch (e) { toast(e.message); }
+    if (cur !== c || !window.Terminal) return;
+    const box = $('termBox');
+    box.innerHTML = '';
+    c.term = new window.Terminal({ fontSize: 12, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono'), theme: colors(), scrollback: 3000, cursorBlink: true });
+    c.fit = new window.FitAddon.FitAddon();
+    c.term.loadAddon(c.fit);
+    c.term.open(box);
+    c.fit.fit();
+    c.term.onData(input);
+    c.term.onResize(({ cols, rows }) => send({ type: 'resize', cols, rows }));
+    let again = 0;
+    c.watch = new ResizeObserver(() => { clearTimeout(again); again = setTimeout(() => { if (cur === c) c.fit.fit(); }, 120); });
+    c.watch.observe(box);
+    connect(c);
+  }
+
+  // a finger scrolls what the wheel scrolls on the computer
+  let lastY = null;
+  $('termBox').addEventListener('touchstart', (e) => { lastY = e.touches.length === 1 ? e.touches[0].clientY : null; }, { passive: true });
+  $('termBox').addEventListener('touchmove', (e) => {
+    if (lastY === null || !cur || !cur.term) return;
+    const t = e.touches[0];
+    const step = lastY - t.clientY;
+    if (Math.abs(step) < 14) return;
+    lastY = t.clientY;
+    const screen = $('termBox').querySelector('.xterm-screen');
+    if (screen) screen.dispatchEvent(new WheelEvent('wheel', { deltaY: step * 1.5, clientX: t.clientX, clientY: t.clientY, bubbles: true, cancelable: true }));
+    e.preventDefault();
+  }, { passive: false });
+
+  function hide() {
+    const c = cur;
+    cur = null;
+    if (!c) return;
+    clearTimeout(c.timer);
+    if (c.watch) c.watch.disconnect();
+    if (c.ws) c.ws.close();
+    if (c.term) c.term.dispose();
+    setCtrl(false);
+  }
+
+  $('termKeys').innerHTML = KEYS.map(([k]) => `<button type="button" data-k="${esc(k)}">${esc(k)}</button>`).join('');
+  // pressing a key must not close the keyboard
+  $('termKeys').addEventListener('pointerdown', (e) => e.preventDefault());
+  $('termKeys').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-k]');
+    if (!b || !cur) return;
+    const [k, seq] = KEYS.find((x) => x[0] === b.dataset.k);
+    if (k === 'Ctrl') setCtrl(!ctrl);
+    else if (seq === 'paste') {
+      try { if (cur.term) cur.term.paste(await navigator.clipboard.readText()); } catch { toast('浏览器不允许读取剪贴板'); }
+    } else send({ type: 'input', data: seq });
+  });
+
+  P.screens.t = { show, hide };
+})();

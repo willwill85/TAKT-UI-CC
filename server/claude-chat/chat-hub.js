@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const {
   readRemoteTranscriptChunk,
   readRemoteTranscriptOlder,
@@ -35,6 +36,7 @@ const MAX_WATCHERS_PER_HOST = 3;
 const PENDING_IDLE_TTL_MS = 8000;
 const WARM_MAX_EVENTS = 2500; // a conversation kept ready that grew past this is read anew (its newest turns only)
 const CACHE_EVERY_MS = 20000; // a running conversation is written to the snapshot cache at most this often
+const RECONNECT_SEND_MS = 2 * 60 * 1000; // how long a message waits for a machine that cannot be reached
 const ASK_BEFORE_SEND_MS = 10 * 60 * 1000; // how long a message waits for the answer to a question asked while Claude starts
 
 // "!ls" typed in the chat is recorded as "! ls"
@@ -639,12 +641,13 @@ function createChatHub({
         });
       } catch {}
       if (g && g.handled) {
+        if (g.ok && g.state === 'launched') s.launchedAt = Date.now(); // a new terminal needs a moment before Claude shows
         if (g.ok && sessions.get(sessionKey(s.nodeId, s.tabId)) === s) {
           stopWatcher(s);
           wakeSession(s);
           reconcileWatchers(s.sshHost);
         }
-        return { ok: Boolean(g.ok), message: g.message || (g.ok ? '已启动' : '启动失败') };
+        return { ok: Boolean(g.ok), lost: g.state === 'error' && Boolean(g.unreachable), message: g.message || (g.ok ? '已启动' : '启动失败') };
       }
     }
     const r = await launchClaudeInTmux({
@@ -676,10 +679,14 @@ function createChatHub({
       entry.waiting = waiting;
       broadcast(s, { type: 'state', state: buildPublicState(s) });
     };
-    const attempt = (waitSec) => sendComposed({
+    // kept when the outcome is unknown, so that sending it again by hand cannot make two of it either
+    const id = entry.sendId || crypto.randomUUID();
+    entry.sendId = id;
+    const once = (waitSec) => sendComposed({
       sshHost: s.sshHost,
       tmuxSess: sanitizeTmuxSessionId(s.tabId), // looked up each time: starting can attach the tab to another session
       text,
+      id,
       claudeRunning: s.claudeRunning,
       isAsk: Boolean(s.ask),
       booting: Date.now() - (s.launchedAt || 0) < 15000,
@@ -687,12 +694,27 @@ function createChatHub({
       runCmd,
       sshOpts,
     });
+    // The connection to the machine is gone (network change, sleep, a dead shared ssh): keep trying for a while.
+    // The node remembers the id of the last message sent, so one that did get through is not sent twice.
+    const lostUntil = Date.now() + RECONNECT_SEND_MS;
+    const overLink = async (run, isLost) => {
+      let r = await run();
+      const was = entry.waiting || '';
+      for (let i = 0; isLost(r) && Date.now() < lostUntil; i++) {
+        note('net');
+        await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 1000 * 2 ** i)));
+        r = await run();
+        if (!isLost(r)) note(was);
+      }
+      return r;
+    };
+    const attempt = (waitSec) => overLink(() => once(waitSec), (r) => !r.ok && r.code === 'ssh');
     const askedBefore = Boolean(s.ask);
     if (!s.claudeRunning) note('start');
     let sent = await attempt(20);
     if (!sent.ok && (sent.code === 'not_running' || sent.code === 'no_session')) {
       note('start');
-      const started = await startClaude(s);
+      const started = await overLink(() => startClaude(s), (r) => !r.ok && r.lost);
       if (!started.ok) return { ok: false, error: started.message };
       sent = await attempt(45);
     }
@@ -704,6 +726,41 @@ function createChatHub({
       if (!s.ask) sent = await attempt(45);
     }
     return sent;
+  }
+
+  // Gets a message of the conversation view into Claude; its bubble shows how that goes
+  async function deliver(ws, s, entry) {
+    const fullText = [entry.normText, ...(entry.attachments || []).map((a) => `[附件] ${a.remotePath}`)].filter(Boolean).join('\n');
+    broadcast(s, { type: 'state', state: buildPublicState(s) });
+
+    // Always through tmux (one multiplexed ssh): writing into the tab's local pty loses the text while that
+    // pty's ssh is reconnecting (input is flushed, or eaten by the "press Enter to retry" prompt), and the
+    // tmux path reports failure instead. One message at a time per tab: two at once would mix in the input box
+    const sent = await inOrder(s, () => sendStarting(s, entry, fullText)).catch((err) => ({ ok: false, error: `发送失败：${(err && err.message) || err}` })); // never left on 发送中…
+
+    entry.inflight = false;
+    entry.waiting = '';
+    entry.sentAt = Date.now();
+    if (sent.code !== 'ssh') entry.sendId = '';
+    if (!sent.ok && sent.stuck) {
+      entry.failed = 'pasting';
+      sendWs(ws, { type: 'toast', level: 'error', message: sent.error });
+    } else if (!sent.ok) {
+      entry.failed = 'error';
+      sendWs(ws, { type: 'toast', level: 'error', message: sent.error || '发送失败' });
+    }
+    broadcast(s, { type: 'state', state: buildPublicState(s) });
+
+    if (typeof onSessionActivity === 'function') {
+      onSessionActivity({
+        nodeId: s.nodeId,
+        cwd: s.cwd,
+        sessionId: s.resolvedSessionId || s.sessionId,
+        title: s.title,
+      });
+    }
+    wakeSession(s);
+    reconcileWatchers(s.sshHost);
   }
 
   function wakeSession(s) {
@@ -995,9 +1052,6 @@ function createChatHub({
       if (!rawText && !atts.length) return;
 
       s.suggestion = ''; // belongs to the turn that just ended
-      const attLines = atts.map((a) => `[附件] ${a.remotePath}`);
-      const fullText = [rawText, ...attLines].filter(Boolean).join('\n');
-
       const pendingEntry = {
         id: msg.clientId || `pending-${Date.now()}`,
         text: rawText || atts.map((a) => `[附件] ${a.name}`).join('\n'),
@@ -1010,35 +1064,17 @@ function createChatHub({
         sentAt: 0,
       };
       s.pendingUsers.push(pendingEntry);
-      broadcast(s, { type: 'state', state: buildPublicState(s) });
+      await deliver(ws, s, pendingEntry);
+      return;
+    }
 
-      // Always through tmux (one multiplexed ssh): writing into the tab's local pty loses the text while that
-      // pty's ssh is reconnecting (input is flushed, or eaten by the "press Enter to retry" prompt), and the
-      // tmux path reports failure instead. One message at a time per tab: two at once would mix in the input box
-      const sent = await inOrder(s, () => sendStarting(s, pendingEntry, fullText)).catch((err) => ({ ok: false, error: `发送失败：${(err && err.message) || err}` })); // never left on 发送中…
-
-      pendingEntry.inflight = false;
-      pendingEntry.waiting = '';
-      pendingEntry.sentAt = Date.now();
-      if (!sent.ok && sent.stuck) {
-        pendingEntry.failed = 'pasting';
-        sendWs(ws, { type: 'toast', level: 'error', message: sent.error });
-      } else if (!sent.ok) {
-        pendingEntry.failed = 'error';
-        sendWs(ws, { type: 'toast', level: 'error', message: sent.error || '发送失败' });
-      }
-      broadcast(s, { type: 'state', state: buildPublicState(s) });
-
-      if (typeof onSessionActivity === 'function') {
-        onSessionActivity({
-          nodeId: s.nodeId,
-          cwd: s.cwd,
-          sessionId: s.resolvedSessionId || s.sessionId,
-          title: s.title,
-        });
-      }
-      wakeSession(s);
-      reconcileWatchers(s.sshHost);
+    if (type === 'resend') {
+      const entry = s.pendingUsers.find((p) => p.id === msg.id && p.failed && !p.inflight);
+      if (!entry) return;
+      entry.failed = '';
+      entry.inflight = true;
+      entry.createdAt = Date.now();
+      await deliver(ws, s, entry);
       return;
     }
 

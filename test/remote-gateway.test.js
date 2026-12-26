@@ -8,9 +8,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createRemoteAuth } = require('../server/remote-auth');
-const { createGateway, createAdmin, allowedApi } = require('../server/remote-gateway');
+const { createGateway, createAdmin, allowedApi, fileHeaders } = require('../server/remote-gateway');
 
 const HOST = 'takt.example.com';
 const ORIGIN = `https://${HOST}`;
@@ -20,9 +21,14 @@ const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.addr
 function call(port, method, url, { headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const r = http.request({ host: '127.0.0.1', port, method, path: url, headers: { host: HOST, ...headers } }, (res) => {
-      let s = '';
-      res.on('data', (d) => { s += d; });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: s }));
+      const parts = [];
+      res.on('data', (d) => { parts.push(d); });
+      res.on('end', () => {
+        const raw = Buffer.concat(parts);
+        const enc = res.headers['content-encoding'];
+        const buf = enc === 'br' ? zlib.brotliDecompressSync(raw) : enc === 'gzip' ? zlib.gunzipSync(raw) : raw;
+        resolve({ status: res.statusCode, headers: res.headers, body: buf.toString('utf8'), size: raw.length });
+      });
     });
     r.on('error', reject);
     r.end(body);
@@ -39,7 +45,7 @@ async function setup(t) {
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'x=1', 'Access-Control-Allow-Origin': '*' });
-    res.end('{"ok":true}');
+    res.end(req.url.startsWith('/api/tree') ? JSON.stringify({ ok: true, pad: 'x'.repeat(20000) }) : '{"ok":true}');
   });
   const wss = new WebSocketServer({ server: upstream });
   const chats = [];
@@ -119,7 +125,8 @@ test('without pairing nothing but the pairing page answers', async (t) => {
 test('a paired phone reaches the listed addresses only, and the workbench sees a plain local request', async (t) => {
   const { port, seen, cookie } = await setup(t);
   const home = await call(port, 'GET', '/', { headers: { cookie } });
-  assert.match(home.body, /m\.js/);
+  assert.match(home.body, /<script src="\/m\/app\.[0-9a-f]{12}\.js" defer>/);
+  assert.equal(home.headers['x-takt-page'], 'app');
   assert.match(home.headers['set-cookie'][0], /Secure; HttpOnly; SameSite=Lax/);
   assert.match(home.headers['content-security-policy'], /script-src 'self'/);
   const ok = await call(port, 'GET', '/api/session-state', { headers: { cookie, 'x-forwarded-for': '1.2.3.4', origin: ORIGIN } });
@@ -129,14 +136,79 @@ test('a paired phone reaches the listed addresses only, and the workbench sees a
   const got = seen.pop();
   assert.match(got.headers.host, /^127\.0\.0\.1:/);
   for (const h of ['cookie', 'origin', 'x-forwarded-for']) assert.equal(got.headers[h], undefined, h);
-  for (const url of ['/api/nodes', '/api/usage', '/api/sessions', '/api/local-file?path=/etc/passwd', '/api/raw-file?path=/root/.ssh/id_rsa', '/api/raw-file?path=/a/x.svg',
-    '/api/session-state/settings', '/m/admin.html', '/m/..%2f..%2fserver.js', '/chat/..%2findex.html', '/index.html', '/vendor/xterm.js', '/api/session-state/../nodes']) {
+  for (const url of ['/api/nodes', '/api/routes', '/api/sessions', '/api/local-file?path=/etc/passwd', '/api/raw-file?path=../../x.txt&cwd=/root/work', '/api/file-content?path=a&cwd=/root/work/../..',
+    '/api/session-state/settings', '/m/admin.html', '/m/..%2f..%2fserver.js', '/chat/..%2findex.html', '/index.html', '/vendor/qrcode.js', '/api/session-state/../nodes', '/api/nodes/n1', '/api/nodes/n1/conversations/open']) {
     assert.equal((await call(port, 'GET', url, { headers: { cookie } })).status, 404, url);
   }
   assert.equal((await call(port, 'POST', '/api/session-state/settings', { headers: { cookie, origin: ORIGIN }, body: '{}' })).status, 404);
-  assert.equal((await call(port, 'DELETE', '/api/sessions', { headers: { cookie, origin: ORIGIN } })).status, 404);
+  for (const [method, url] of [['DELETE', '/api/sessions'], ['DELETE', '/api/tabs'], ['POST', '/api/nodes'], ['DELETE', '/api/nodes'], ['POST', '/api/files/move'], ['POST', '/api/open-local'],
+    ['POST', '/api/open-system-terminal'], ['POST', '/api/remote-desktop'], ['POST', '/api/transfer'], ['POST', '/api/routes'], ['POST', '/api/usage/config'], ['POST', '/api/nodes/n1/conversations/launch']]) {
+    assert.equal((await call(port, method, url, { headers: { cookie, origin: ORIGIN } })).status, 404, `${method} ${url}`);
+  }
   assert.equal(seen.length, 0);
-  assert.ok(allowedApi('GET', new URL('http://x/api/raw-file?path=/a/x.PNG')));
+  for (const [method, url] of [['GET', '/api/raw-file?path=/a/x.PNG'], ['GET', '/api/tree'], ['GET', '/api/file-content?path=a..b.txt'], ['POST', '/api/nodes/n1/sessions/close'], ['PUT', '/api/project-tag']]) {
+    assert.ok(allowedApi(method, new URL(url, 'http://x')), url);
+  }
+  // marks its requests, so that the workbench keeps this computer's own files back; the phone cannot unmark them
+  await call(port, 'GET', '/api/tree', { headers: { cookie, 'x-takt-remote': '' } });
+  assert.equal(seen.pop().headers['x-takt-remote'], '1');
+});
+
+test('the page is one compressed bundle under a name of its own, kept by the phone; answers are compressed too', async (t) => {
+  const { port, cookie } = await setup(t);
+  const headers = { cookie, 'accept-encoding': 'gzip, br' };
+  const home = await call(port, 'GET', '/', { headers });
+  assert.equal(home.headers['content-encoding'], 'br');
+  assert.match(home.headers['cache-control'], /no-store/);
+  const names = Array.from(new Set(home.body.match(/\/m\/app\.[0-9a-f]{12}\.(?:js|css)/g)));
+  assert.equal(names.length, 2);
+  assert.doesNotMatch(home.body, /src="\/chat\//);
+  for (const n of names) {
+    const r = await call(port, 'GET', n, { headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(r.status, 200);
+    assert.match(r.headers['cache-control'], /immutable/);
+    assert.ok(r.size < r.body.length / 3, `${n}: ${r.size} of ${r.body.length}`);
+  }
+  const js = await call(port, 'GET', names.find((n) => n.endsWith('.js')));
+  assert.match(js.body, /TaktChat = createController[\s\S]*TaktPhone\.start\(\)/); // in the order of the page
+  assert.equal((await call(port, 'GET', '/m/app.000000000000.js', { headers })).status, 404);
+  const tree = await call(port, 'GET', '/api/tree', { headers });
+  assert.equal(tree.headers['content-encoding'], 'br');
+  assert.equal(JSON.parse(tree.body).pad.length, 20000);
+  const sw = await call(port, 'GET', '/sw.js');
+  assert.deepEqual([sw.status, sw.headers['cache-control']], [200, 'no-cache, no-transform']);
+});
+
+test('files of the work folders never run as part of the phone page', () => {
+  const at = (p) => new URL(`http://x/api/raw-file?path=${p}`);
+  assert.match(fileHeaders('text/html; charset=utf-8', at('/a/x.html'))['content-security-policy'], /^sandbox allow-scripts/);
+  assert.match(fileHeaders('image/svg+xml', at('/a/x.svg'))['content-security-policy'], /^sandbox/);
+  assert.equal(fileHeaders('text/javascript', at('/a/x.js'))['content-type'], 'text/plain; charset=utf-8');
+  assert.deepEqual(fileHeaders('image/png', at('/a/x.png')), {});
+  assert.match(fileHeaders('application/zip', at('/a/%E5%9B%BE.zip&dl=1'))['content-disposition'], /^attachment; filename\*=UTF-8''%E5%9B%BE\.zip$/);
+});
+
+test('a connection made ahead of time goes where its first message says, terminals leave with the phone', async (t) => {
+  const { port, cookie, chats } = await setup(t);
+  const open = () => new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/ready`, { headers: { host: HOST, cookie, origin: ORIGIN } });
+    ws.on('open', () => resolve(ws));
+    ws.on('error', () => {});
+  });
+  const ws = await open();
+  assert.equal(chats.length, 0);
+  const first = new Promise((r) => ws.once('message', (d) => r(String(d))));
+  ws.send('/ws/term?tabId=a&sshHost=evil');
+  assert.equal(await first, 'hello');
+  assert.equal(chats[0].url, '/ws/term?tabId=a&passing=1');
+  ws.terminate();
+  for (const bad of ['/ws/ready', '/api/nodes', 'https://evil.example/ws/chat', '{"type":"focus"}']) {
+    const w = await open();
+    const closed = new Promise((r) => w.once('close', r));
+    w.send(bad);
+    await closed;
+  }
+  assert.equal(chats.length, 1);
 });
 
 test('other host names and other sites are refused', async (t) => {
