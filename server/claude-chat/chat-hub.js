@@ -20,6 +20,8 @@ const {
   launchClaudeInTmux,
 } = require('./tmux-bridge');
 
+const { createTaskFeed } = require('./task-feed');
+
 const SESSION_SWEEP_MS = 5 * 60 * 1000;
 const SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
 const POLL_INTERVAL_MS = 1150;
@@ -31,6 +33,7 @@ const POLL_IDLE_MS = 20000;
 const PENDING_SNAPSHOT_SKEW_MS = 5 * 60 * 1000;
 const MAX_WATCHERS_PER_HOST = 3;
 const PENDING_IDLE_TTL_MS = 8000;
+const CACHE_EVERY_MS = 20000; // a running conversation is written to the snapshot cache at most this often
 const ASK_BEFORE_SEND_MS = 10 * 60 * 1000; // how long a message waits for the answer to a question asked while Claude starts
 
 // "!ls" typed in the chat is recorded as "! ls"
@@ -48,11 +51,35 @@ function createChatHub({
   // optional: (args) -> { handled, ok, message } — checks that the conversation isn't running elsewhere and
   // launches in the same remote command (session-life.js); null/handled:false = launch the usual way
   launchGuard = null,
+  // optional: the end of each conversation as last shown (snapshot-cache.js), shown until the node has answered
+  snapshotCache = null,
 } = {}) {
   // Every send, stop, answer and launch spreads this list; a function here made all of them throw
   if (!Array.isArray(sshOpts)) throw new TypeError('createChatHub: sshOpts must be an array');
   const sessions = new Map(); // `${nodeId}::${tabId}` -> session state
   let processHooksInstalled = false;
+
+  const feed = createTaskFeed({
+    runCmd,
+    sshOpts,
+    broadcast,
+    sendWs,
+    inOrder,
+    tmuxSessOf: (s) => (typeof sanitizeTmuxSessionId === 'function' ? sanitizeTmuxSessionId(s.tabId) : ''),
+  });
+
+  function cacheKey(s) {
+    return s.resolvedSessionId || s.sessionId;
+  }
+
+  function saveSnapshot(s, delayMs) {
+    if (!snapshotCache || s.cacheTimer || s.fromCache) return;
+    s.cacheTimer = setTimeout(() => {
+      s.cacheTimer = null;
+      if (s.events.length && !s.fromCache) snapshotCache.save(s.nodeId, cacheKey(s), s);
+    }, delayMs);
+    if (typeof s.cacheTimer.unref === 'function') s.cacheTimer.unref();
+  }
 
   function stopWatcher(s) {
     if (!s) return;
@@ -93,9 +120,11 @@ function createChatHub({
       stopPollTimer(s);
       stopWatcher(s);
       if (now - s.touchedAt > SESSION_IDLE_TTL_MS) {
+        feed.stop(s);
         sessions.delete(key);
       }
     }
+    if (snapshotCache) snapshotCache.prune();
   }
 
   const sweepTimer = setInterval(sweep, SESSION_SWEEP_MS);
@@ -123,14 +152,16 @@ function createChatHub({
       jsonlPath: s.jsonlPath,
       hasOlder: s.hasOlder,
       loadingOlder: s.loadingOlder,
+      loading: !s.loadedAt && !s.lastError,
       turnsTotal: s.turnsTotal || 0,
       claudeRunning: s.claudeRunning,
       tmuxAlive: s.tmuxAlive,
       status: s.status,
       ask: s.ask,
-      panel: s.claudeRunning && !s.stale ? (s.panel || null) : null,
+      panel: s.claudeRunning && !s.stale && !(s.quietPanelUntil > Date.now()) ? (s.panel || null) : null,
       tail: s.tail,
       activity: s.activity || '',
+      waitingAgents: s.status === 'working' ? (s.waitingAgents || 0) : 0,
       liveStreamText: s.liveStreamText || '',
       forkAhead: Boolean(s.forkAhead),
       procName: (s.proc && s.proc.name) || '',
@@ -274,9 +305,12 @@ function createChatHub({
     }
 
     const prevStatus = s.status;
+    const wasCached = Boolean(s.fromCache);
+    s.fromCache = false;
     s.stale = false;
     if (r.proc !== undefined) s.proc = r.proc || null;
     s.lastError = '';
+    const firstRead = !s.loadedAt;
     s.loadedAt = Date.now();
     const liveOf = () => [s.claudeRunning, s.tmuxAlive, s.launchModel, s.launchEffort].join('|');
     const liveBefore = liveOf();
@@ -304,6 +338,7 @@ function createChatHub({
       ask: s.ask,
       tail: s.tail,
       activity: s.activity,
+      waitingAgents: s.waitingAgents || 0,
       liveStreamText: s.liveStreamText,
       screenMode: s.screenMode,
       jsonlMode: s.jsonlMode,
@@ -322,12 +357,13 @@ function createChatHub({
     s.panel = sc.panel;
     s.tail = sc.tail;
     s.activity = sc.activity || '';
+    s.waitingAgents = sc.waitingAgents || 0;
     s.screenMode = sc.permissionMode || '';
 
     const prevJsonlPath = s.jsonlPath;
     const wasReset = Boolean(
       (r.jsonlPath && (r.reset || !incremental || r.jsonlPath !== prevJsonlPath))
-      || (!r.jsonlPath && prevJsonlPath)
+      || (!r.jsonlPath && (prevJsonlPath || wasCached))
     );
     if (wasReset) {
       s.jsonlPath = r.jsonlPath || '';
@@ -360,6 +396,8 @@ function createChatHub({
       s.liveStreamText = resolveLiveStreamText(s, sc);
       reconcilePendingUsers(s, parsed.emittedUserTexts, { fromSnapshot: true });
       broadcast(s, { type: 'snapshot', state: buildPublicState(s), events: s.events });
+      feed.changed(s, { reset: true });
+      saveSnapshot(s, 1500);
     } else {
       s.endOffset = Math.max(s.endOffset, Number(r.chunkEnd || s.endOffset));
       // Most watcher ticks only carry a new screen: nothing to parse then
@@ -389,6 +427,8 @@ function createChatHub({
       const pendingChanged = reconcilePendingUsers(s, parsed.emittedUserTexts);
       if (parsed.events.length > 0) {
         s.events.push(...parsed.events);
+        feed.changed(s);
+        saveSnapshot(s, CACHE_EVERY_MS);
         for (const ev of parsed.events) {
           broadcast(s, { type: 'event', event: ev });
         }
@@ -409,6 +449,7 @@ function createChatHub({
         ask: s.ask,
         tail: s.tail,
         activity: s.activity,
+        waitingAgents: s.waitingAgents || 0,
         liveStreamText: s.liveStreamText,
         screenMode: s.screenMode,
         jsonlMode: s.jsonlMode,
@@ -418,7 +459,8 @@ function createChatHub({
         jsonlPath: s.jsonlPath,
         suggestion: s.suggestion || '',
       });
-      if (pendingChanged || liveBefore !== liveOf() || stateSigBefore !== stateSigAfter || panelBefore !== JSON.stringify(s.panel || null)) {
+      if (liveBefore !== liveOf()) feed.changed(s);
+      if (firstRead || pendingChanged || liveBefore !== liveOf() || stateSigBefore !== stateSigAfter || panelBefore !== JSON.stringify(s.panel || null)) {
         broadcast(s, { type: 'state', state: buildPublicState(s) });
       }
     }
@@ -788,6 +830,8 @@ function createChatHub({
     const tmuxSess = typeof sanitizeTmuxSessionId === 'function' ? sanitizeTmuxSessionId(s.tabId) : '';
     const type = msg.type;
 
+    if (await feed.handle(ws, s, msg)) return;
+
     if (type === 'ping') {
       sendWs(ws, { type: 'pong', ts: Date.now() });
       return;
@@ -797,7 +841,10 @@ function createChatHub({
       ws.taktFocused = Boolean(msg.active);
       s.focused = Array.from(s.clients).some((c) => c.taktFocused);
       reconcileWatchers(s.sshHost);
-      if (s.focused) wakeSession(s);
+      if (s.focused) {
+        wakeSession(s);
+        feed.changed(s);
+      }
       return;
     }
 
@@ -874,7 +921,7 @@ function createChatHub({
       const off = Number(msg.off);
       const toolUseId = String(msg.toolUseId || '');
       const r = s.jsonlPath && Number.isInteger(off) && off >= 0 && toolUseId
-        ? await readRemoteToolOutput({ sshHost: s.sshHost, jsonlPath: s.jsonlPath, off, toolUseId, runCmd, sshOpts })
+        ? await readRemoteToolOutput({ sshHost: s.sshHost, jsonlPath: s.jsonlPath, agentId: String(msg.agentId || ''), off, toolUseId, runCmd, sshOpts })
         : { ok: false, error: '没有找到这条输出' };
       sendWs(ws, { type: 'tool.full', toolUseId, ok: Boolean(r && r.ok), output: (r && r.output) || '', error: (r && !r.ok && r.error) || '' });
       return;
@@ -1043,7 +1090,18 @@ function createChatHub({
     // focus comes from the client ({type:'focus'}) — the tab it shows; background tabs poll slowly
     ws.taktFocused = false;
 
+    if (snapshotCache && !s.loadedAt && !s.events.length) {
+      const was = snapshotCache.load(s.nodeId, cacheKey(s));
+      if (was) {
+        s.events = was.events;
+        s.fromCache = true;
+        s.model = was.model || '';
+        s.effort = was.effort || '';
+        s.contextUsage = was.contextUsage || null;
+      }
+    }
     sendWs(ws, { type: 'snapshot', state: buildPublicState(s), events: s.events });
+    if (s.tasks && s.tasks.length) sendWs(ws, feed.message(s));
 
     if (s.events.length === 0 || Date.now() - s.loadedAt > 1200) {
       pollSession(s, { incremental: s.events.length > 0 && Boolean(s.jsonlPath) })
@@ -1069,6 +1127,7 @@ function createChatHub({
 
     ws.on('close', () => {
       s.clients.delete(ws);
+      feed.closeAgent(ws);
       s.touchedAt = Date.now();
       s.focused = Array.from(s.clients).some((c) => c.taktFocused);
       if (s.clients.size === 0) {
@@ -1086,6 +1145,7 @@ function createChatHub({
       if (explicitNodeId ? key === sessionKey(explicitNodeId, tabId) : key.endsWith(suffix)) {
         stopPollTimer(s);
         stopWatcher(s);
+        feed.stop(s);
         for (const ws of s.clients) {
           try { ws.close(); } catch {}
         }

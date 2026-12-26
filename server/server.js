@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
+const { createSnapshotCache } = require('./claude-chat/snapshot-cache');
 const { modelList } = require('./claude-chat/model-list');
 const { createUtf8Collector } = require('./utf8-text');
 const { createUsagePoller } = require('./usage-probe');
@@ -2049,6 +2050,7 @@ const chatHub = createChatHub({
   sanitizeTmuxSessionId,
   activePtyTabs,
   launchGuard: (args) => sessionLife.launchGuard(args),
+  snapshotCache: createSnapshotCache({ dir: path.join(BASE_TAKT_DIR, 'chat-cache') }),
   onSessionActivity: ({ nodeId, cwd, sessionId, title }) => {
     try {
       registerSessionInSqlite({ id: sessionId, nodeId, cwd, title });
@@ -3568,6 +3570,7 @@ wss.on('connection', (ws, _req, u) => {
         type: 'output',
         tabId: tab.tabId,
         data: tab.scrollback.join(''),
+        replay: true,
       }));
     } catch {}
   }

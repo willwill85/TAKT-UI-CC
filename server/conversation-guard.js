@@ -150,7 +150,7 @@ function buildGuardScript({ convId = '', self, cwd = '', launchCmd = '', launchC
     'if [ -z "$CMD" ]; then echo "@@FREE $ELSEWHERE"; exit 0; fi',
     'if [ -n "$CWD" ]; then mkdir -p "$CWD" 2>/dev/null; fi',
     `tmux has-session -t "=$SELF" 2>/dev/null || tmux new-session -d -s "$SELF" -c "${'$'}{CWD:-$HOME}" 'bash -l' 2>/dev/null`,
-    `if tmux send-keys -t "=$SELF:" -l -- "$CMD" 2>/dev/null && tmux send-keys -t "=$SELF:" Enter 2>/dev/null; then printf '@@CMD %s\\n' "$CMD"; echo "@@LAUNCHED $SELF $ELSEWHERE"; else echo "@@ERR send-keys"; fi`,
+    `tmux send-keys -t "=$SELF:" C-u 2>/dev/null; if tmux send-keys -t "=$SELF:" -l -- "$CMD" 2>/dev/null && tmux send-keys -t "=$SELF:" Enter 2>/dev/null; then printf '@@CMD %s\\n' "$CMD"; echo "@@LAUNCHED $SELF $ELSEWHERE"; else echo "@@ERR send-keys"; fi`,
   ].join('\n');
 }
 

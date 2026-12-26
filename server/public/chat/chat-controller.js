@@ -11,6 +11,7 @@
     let panelView = null;
     let convView = null;
     let compView = null;
+    let tasksView = null;
     let activeTabId = '';
     let renderRaf = 0;
 
@@ -118,6 +119,7 @@
           cancelAnimationFrame(renderRaf);
           renderRaf = 0;
         }
+        tasksView.render(tv);
         convView.render(tv, { full: true });
         renderComposer(tv);
         return;
@@ -127,6 +129,7 @@
         renderRaf = 0;
         const cur = activeView();
         if (!cur || mountEl.hidden) return;
+        tasksView.render(cur);
         convView.render(cur);
         renderComposer(cur);
       });
@@ -222,7 +225,10 @@
           if (firstLoad) tv.visibleTurnLimit = 24;
           syncTabObj(tv);
           flushOutbox(tv);
-          if (activeView() === tv) scheduleRender(true);
+          // the subagent opened beside it belongs to this connection
+          if (tv.openTask) watchTask(tv, tv.openTask);
+          // turns already on screen (the copy kept on this computer, or a reconnect) stay; only what differs is redrawn
+          if (activeView() === tv) scheduleRender(firstLoad);
           return;
         }
 
@@ -265,6 +271,43 @@
           return;
         }
 
+        if (msg.type === 'tasks') {
+          tv.tasks = Array.isArray(msg.tasks) ? msg.tasks : [];
+          tv.taskSkew = msg.now ? Date.now() - Number(msg.now) : 0;
+          tv.tasksVersion = (tv.tasksVersion || 0) + 1;
+          if (tv.stopping) for (const id of [...tv.stopping]) if (!tv.tasks.some((t) => t.id === id && t.status === 'running')) tv.stopping.delete(id);
+          if (activeView() === tv) scheduleRender(false);
+          return;
+        }
+
+        if (msg.type === 'task.stopped') {
+          if (!msg.ok) {
+            if (tv.stopping) tv.stopping.delete(msg.id);
+            if (callbacks.showToast) callbacks.showToast(msg.error || '没能停止');
+          }
+          if (activeView() === tv) scheduleRender(false);
+          return;
+        }
+
+        if (msg.type === 'task.output' || String(msg.type).startsWith('agent.')) {
+          onTaskMessage(tv, msg);
+          return;
+        }
+
+        if (msg.type === 'tool.full' && tv.openTask && tv.openTask.view && tv.openTask.view.fullPending && tv.openTask.view.fullPending.has(msg.toolUseId)) {
+          const v = tv.openTask.view;
+          v.fullPending.delete(msg.toolUseId);
+          if (msg.ok) {
+            if (!v.fullOutputs) v.fullOutputs = new Map();
+            v.fullOutputs.set(msg.toolUseId, String(msg.output || ''));
+          } else if (callbacks.showToast) {
+            callbacks.showToast(msg.error || '加载完整输出失败');
+          }
+          v.fullOutputsVer = (v.fullOutputsVer || 0) + 1;
+          if (activeView() === tv) scheduleRender(false);
+          return;
+        }
+
         if (msg.type === 'tool.full') {
           if (tv.fullPending) tv.fullPending.delete(msg.toolUseId);
           if (msg.ok) {
@@ -298,6 +341,67 @@
       });
     }
 
+    // ---- the task opened beside the conversation ----
+
+    // A subagent's transcript in the shape the conversation view draws
+    function agentTabView(tv, id) {
+      return {
+        tabId: `${tv.tabId}:agent:${id}`,
+        tabObj: tv.tabObj,
+        nodeId: tv.nodeId,
+        jsonlPath: '',
+        events: [],
+        eventsVersion: 0,
+        state: { status: 'idle', claudeRunning: true, loading: true, pendingUsers: [], hasOlder: false },
+        openKeys: new Set(),
+        closedKeys: new Set(),
+        expandedUsers: new Set(),
+        planExpanded: new Set(),
+        visibleTurnLimit: 24,
+      };
+    }
+
+    const OUTPUT_MS = 2000;
+    function watchTask(tv, open) {
+      clearTimeout(open.timer);
+      if (open.task.kind === 'agent') {
+        sendWs(tv, { type: 'agent_open', id: open.id });
+      } else if (open.task.hasOutput) {
+        sendWs(tv, { type: 'task_output', id: open.id });
+      }
+    }
+
+    function onTaskMessage(tv, msg) {
+      const open = tv.openTask;
+      if (!open || open.id !== msg.id) return;
+      const v = open.view;
+      if (msg.type === 'task.output') {
+        open.output = msg;
+        const t = (tv.tasks || []).find((x) => x.id === open.id) || open.task;
+        // one more read after it ended: its last lines
+        if (t.status === 'running' || !open.settled) {
+          open.settled = t.status !== 'running';
+          open.timer = setTimeout(() => {
+            if (tv.openTask === open && activeView() === tv && tv.connected) watchTask(tv, open);
+          }, OUTPUT_MS);
+        }
+      } else if (msg.type === 'agent.snapshot') {
+        v.events = msg.events || [];
+        v.eventsVersion += 1;
+        v.state = { ...v.state, loading: false, hasOlder: Boolean(msg.hasOlder), loadingOlder: false, error: msg.error || '' };
+      } else if (msg.type === 'agent.events') {
+        v.events.push(...msg.events);
+        v.eventsVersion += 1;
+      } else if (msg.type === 'agent.older') {
+        v.events = (msg.events || []).concat(v.events);
+        v.eventsVersion += 1;
+        v.visibleTurnLimit += 24;
+        v.state = { ...v.state, hasOlder: Boolean(msg.hasOlder), loadingOlder: false };
+        if (msg.error && callbacks.showToast) callbacks.showToast(msg.error);
+      }
+      if (activeView() === tv) scheduleRender(false);
+    }
+
     function getOrCreateView(tabObj) {
       let tv = tabViews.get(tabObj.tabId);
       if (!tv) {
@@ -312,6 +416,7 @@
             nodeId: tabObj.nodeId || '',
             cwd: tabObj.cwd || '/root/work',
             claudeRunning: true,
+            loading: true,
             status: 'idle',
             permissionMode: 'default',
             pendingUsers: [],
@@ -354,8 +459,58 @@
       convSlot.className = 'cc-conv-slot';
       compSlot = document.createElement('div');
       compSlot.className = 'cc-comp-slot';
-      mountEl.appendChild(convSlot);
-      mountEl.appendChild(compSlot);
+      const mainEl = document.createElement('div');
+      mainEl.className = 'cc-main';
+      const chipSlot = document.createElement('div');
+      chipSlot.className = 'cc-chip-slot';
+      chipSlot.hidden = true;
+      const sideEl = document.createElement('aside');
+      sideEl.className = 'cc-side';
+      sideEl.hidden = true;
+      mainEl.append(convSlot, chipSlot, compSlot);
+      mountEl.append(mainEl, sideEl);
+
+      tasksView = window.TaktChatTasks.createTasksView({
+        rootEl: mountEl,
+        sideEl,
+        chipEl: chipSlot,
+        actions: {
+          todoHtml: (list) => convView.todoHtml(list),
+          onOpenTask: (open) => {
+            const tv = activeView();
+            if (open.task.kind === 'agent') open.view = agentTabView(tv, open.id);
+            watchTask(tv, open);
+          },
+          onCloseTask: (open) => {
+            clearTimeout(open.timer);
+            const tv = activeView();
+            if (open.task.kind === 'agent' && tv && tv.connected) sendWs(tv, { type: 'agent_close' });
+          },
+          onStopTask: (id) => {
+            const tv = activeView();
+            return Boolean(tv && sendWs(tv, { type: 'task_stop', id }));
+          },
+          onAgentOlder: (open) => {
+            const tv = activeView();
+            open.view.state.loadingOlder = true;
+            if (tv) sendWs(tv, { type: 'agent_older' });
+          },
+          onAgentFullOutput: (open, { toolUseId, off }) => {
+            const tv = activeView();
+            if (tv && !sendWs(tv, { type: 'tool_full', agentId: open.id, toolUseId, off })) open.view.fullPending.delete(toolUseId);
+          },
+          onSwitchTerminal: () => {
+            if (callbacks.onSwitchToTerminal && activeTabId) callbacks.onSwitchToTerminal(activeTabId);
+          },
+        },
+      });
+      let columnShown = false;
+      tasksView.onChange((info) => {
+        if (callbacks.onTasksChange) callbacks.onTasksChange(info);
+        if (info.shown === columnShown) return;
+        columnShown = info.shown;
+        convView.refreshTodos(); // the strip above the input gives way to the column, and comes back
+      });
 
       convView = window.TaktChatConversation.createConversationView({
         mountEl: convSlot,
@@ -385,6 +540,16 @@
           },
           getProjectSessions: (tabObj) => (callbacks.getProjectSessions ? callbacks.getProjectSessions(tabObj) : []),
           onOpenSession: (sess) => { if (callbacks.onOpenSession) callbacks.onOpenSession(sess); },
+          // true: the column beside the conversation shows the plan
+          onTodos: (list) => {
+            const sig = JSON.stringify(list);
+            if (sig !== shownTodos) {
+              shownTodos = sig;
+              tasksView.setTodos(list);
+              tasksView.render(activeView());
+            }
+            return tasksView.setTodos(list);
+          },
           onExpandChange: (on) => { if (callbacks.onExpandChange) callbacks.onExpandChange(on); },
         },
       });
@@ -480,6 +645,7 @@
       sendWs(tv, payload);
     }
 
+    let shownTodos = '[]';
     let renderedTabId = '';
     function activateTab(tabObj) {
       if (!tabObj || !mountEl) return;
@@ -501,6 +667,7 @@
       syncTabObj(tv);
       if (convView && compView) {
         // the tab already on screen (clicked again, or back from the terminal) is updated, not rebuilt
+        tasksView.render(tv);
         convView.render(tv, { full: renderedTabId !== tv.tabId });
         renderedTabId = tv.tabId;
         renderComposer(tv);
@@ -528,6 +695,7 @@
     function closeTab(tabId) {
       const tv = tabViews.get(tabId);
       if (!tv) return;
+      if (tv.openTask) clearTimeout(tv.openTask.timer);
       if (tv.reconnectTimer) clearTimeout(tv.reconnectTimer);
       clearTimeout(tv.parkTimer);
       try { if (tv.ws) tv.ws.close(); } catch {}
@@ -587,6 +755,11 @@
       return Boolean(tv && tv.globalExpand);
     }
 
+    /** The column with the plan and the background tasks: shown or hidden */
+    function toggleTasks() {
+      if (tasksView && activeView()) tasksView.toggleRail();
+    }
+
     function hasActiveFocus() {
       return Boolean(compView && compView.isFocused());
     }
@@ -605,6 +778,7 @@
       getViewMode,
       setViewMode,
       rerender,
+      toggleTasks,
       hasActiveFocus,
     };
   }

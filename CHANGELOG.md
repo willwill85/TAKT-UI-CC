@@ -2,6 +2,20 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Conversation: subagents and background tasks**
+- The subagents a turn starts stand under it as a card: what each one is doing right now, model, steps and time, live. A click opens its own conversation in a pane at the right, which follows along while it works.
+- A column beside the conversation lists the plan (进度) and everything that runs in the background (subagents, background commands, monitors), finished ones folded. A background command opens with its output. On a narrow window the column becomes a chip above the input box; the button in the context bar opens and closes it and shows how many run.
+- A running subagent or command can be stopped from there. TAKT does it through Claude Code's own `/tasks` panel, on the row of exactly that task; when two have the same name it stops nothing and says so.
+- While only background subagents are left, the status line says how many Claude waits for instead of repeating the last command.
+
+**Opening a conversation is faster**
+- The end of every conversation is kept on this computer (`<TAKT_HOME>/chat-cache`, compressed, readable by you only, 80 conversations / 30 days) and shown at once, while the current state is fetched. A thin line on top shows that it is still loading; a conversation opened for the first time shows a placeholder instead of the "start Claude" greeting.
+- Transcript pages and the reader itself travel compressed (about a third of the bytes).
+
+**Fixes**
+- After a page reload in a browser, the terminal answered old questions in the replayed output again and typed `1;2c0;276;0c` into the shell, which also broke starting Claude there.
+- "Continued in another Claude window" no longer shows when only a note of Claude Code's own followed the last answer.
+
 **Conversation: first message, pictures, links, scrolling, models**
 - A message sent before Claude runs in the tab (a new tab, a conversation just reopened) starts Claude and goes out once its input box is there, instead of being refused or typed into the shell. A question Claude asks on the way is shown first; the message follows the answer.
 - Pictures an answer or a message points at by path show as thumbnails (click to enlarge); web addresses and file paths are links also in inline code, in your own messages and in command output. Pictures on the web stay links and are never loaded unasked.

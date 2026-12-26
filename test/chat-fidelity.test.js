@@ -255,6 +255,14 @@ test('the tab follows ~/.claude/sessions/<pid>.json and the newest line of its o
     assert.equal(c.turns[1].stats.durationMs, 1000, 'its turn_duration line (no run id) still belongs to it');
     const all = JSON.stringify(r);
     assert.ok(!all.includes('must-not-be-read') && !all.includes('never-used'));
+
+    // only a note of Claude Code's own after the last answer: nobody else continued the conversation
+    const conversation = path.join(dir, sid + '.jsonl');
+    const own = fs.readFileSync(conversation, 'utf8').split('\n').filter((l) => l && !l.includes('bbbbbbbb-0000'));
+    fs.rmSync(conversation);
+    fs.writeFileSync(conversation, own.concat(JSON.stringify({ type: 'system', subtype: 'away_summary', uuid: 'aw1', timestamp: '2026-12-01T03:00:00Z', content: 'recap' })).join('\n') + '\n');
+    const quiet = runPy(home, { mode: 'chunk', tmuxSess: 'takt_fidelity-test', cwd: '/tmp/fixture-proj', sessionId: 'tab', knownPath: '', knownEnd: 0, claimedPaths: [] });
+    assert.equal(quiet.aheadBytes, 0);
   } finally {
     fs.closeSync(fd);
     fs.rmSync(home, { recursive: true, force: true });

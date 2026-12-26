@@ -1,13 +1,14 @@
 'use strict';
 
 const { spawn } = require('child_process');
+const zlib = require('zlib');
 const { sshArgsFor } = require('../route-selector');
 
 // Reads remote ~/.claude/projects/<slug>/<session>.jsonl bytes and captures the visible
 // tmux pane + running interactive `claude` process metadata. The only thing it writes on the node is its own
 // turn index cache (~/.cache/takt/turns-*.json).
 const REMOTE_JSONL_PY = String.raw`
-import os, sys, json, glob, re, time, base64, subprocess, hashlib, select, bisect
+import os, sys, json, glob, re, time, base64, subprocess, hashlib, select, bisect, zlib
 
 cfg = json.loads(base64.b64decode(CFG_B64).decode("utf-8"))
 mode = cfg.get("mode", "chunk")
@@ -22,7 +23,10 @@ UUID_RE = re.compile(r"(?:--resume|--session-id|-r)[ =]([0-9a-fA-F]{8}-[0-9a-fA-
 CLAUDE_RE = re.compile(r"(^|/)claude(\s|$)|claude-code/cli|@anthropic-ai/claude")
 
 def out(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    s = json.dumps(obj, ensure_ascii=False)
+    if cfg.get("z") and len(s) > 8192:  # a page is several hundred KB of text: a fifth of that on the wire
+        s = json.dumps({"z": base64.b64encode(zlib.compress(s.encode("utf-8", "replace"), 6)).decode("ascii")})
+    sys.stdout.write(s + "\n")
     sys.stdout.flush()
 
 def safe_jsonl(p):
@@ -324,7 +328,10 @@ def compact_record(obj, off=None):
             rec["toolUseResult"] = tur
     return rec
 
-def records_from(data, base=0):
+# A subagent's own transcript (<session>/subagents/agent-<id>.jsonl) is all sidechain records
+AGENT_FILE_RE = re.compile(r"/subagents/agent-[A-Za-z0-9_-]+\.jsonl$")
+
+def records_from(data, base=0, side=False):
     recs = []
     pos = 0
     n = len(data)
@@ -345,8 +352,10 @@ def records_from(data, base=0):
         except Exception:
             continue
         if isinstance(obj, dict):
+            if side:
+                obj.pop("isSidechain", None)
             r = compact_record(obj, off)
-            if r:
+            if r and not (side and r.get("type") == "link"):
                 recs.append(r)
     return recs
 
@@ -887,6 +896,23 @@ def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
         } if cli else None,
     }
 
+def bytes_ahead(f, view_end, size):
+    """How much another Claude added to the file after this one's last record; 0 when no message is among it
+    (Claude Code also writes notes there by itself, such as the recap after a while away)."""
+    if view_end >= size:
+        return 0
+    f.seek(view_end)
+    while f.tell() < size:
+        line = f.readline()
+        if not line:
+            break
+        head = line[:400]
+        if b'"type":"user"' in head or b'"type":"assistant"' in head:
+            return size - view_end
+        if b'"role":"' in line and re.search(rb'"type":"(?:user|assistant)","(?:uuid|timestamp)"', line):
+            return size - view_end
+    return 0
+
 def initial_read(f, size, proc):
     view_end = None
     if proc and proc.get("runId"):
@@ -900,7 +926,7 @@ def initial_read(f, size, proc):
     ahead = 0
     if view_end is not None and view_end < size:
         end = aligned_end(f, size)
-        ahead = size - view_end
+        ahead = bytes_ahead(f, view_end, size)
     return data, start, end, ahead
 
 def run_of(st):
@@ -1286,7 +1312,7 @@ def indexed_page(f, fp, size, proc, budget_s, before=None):
     total = sum(1 for i in range(last + 1) if acc[i] and ix["k"][i] == "P")
     start = O[lo] if lo <= last else view_end
     return {"records": recs, "start": start, "end": view_end if before is None else before,
-            "ahead": max(0, size - view_end) if before is None else 0, "hasOlder": has_older,
+            "ahead": bytes_ahead(f, view_end, size) if before is None else 0, "hasOlder": has_older,
             "turns": turns, "turnsTotal": total}
 
 if mode == "turns":
@@ -1304,6 +1330,38 @@ if mode == "turns":
          "hasOlder": pg["hasOlder"], "turns": pg["turns"], "turnsTotal": pg["turnsTotal"], "records": pg["records"]})
     sys.exit(0)
 
+# A subagent's transcript: the end of it, the part before an offset ("before"), or what was added since one
+# ("from"). Most of the bytes are request records nobody reads, so it goes back until enough is in.
+if mode == "agent":
+    fp = safe_jsonl(cfg.get("path", ""))
+    if not fp or not AGENT_FILE_RE.search(fp):
+        out({"ok": False, "error": "没有找到这个子代理的记录"})
+        sys.exit(0)
+    globals().update(PAGE_LIMITS)
+    with open(fp, "rb") as f:
+        size = aligned_end(f, os.path.getsize(fp))
+        if cfg.get("from") is not None and 0 <= int(cfg["from"]) <= size:
+            start = int(cfg["from"])
+            data, end = read_lines(f, start, min(size, start + 8 * 1024 * 1024))
+            recs = records_from(data, start, True)
+        else:
+            end = min(size, int(cfg["before"])) if cfg.get("before") else size
+            start = end
+            recs = []
+            shown = 0
+            t_end = time.time() + 6
+            while start > 0 and shown < 60 and len(json.dumps(recs, ensure_ascii=False)) < 500000 and time.time() < t_end:
+                lo = 0 if start <= 1048576 else next_line_start(f, start - 1048576)
+                if lo is None or lo >= start:
+                    lo = prev_line_start(f, start)
+                data, _ = read_lines(f, lo, start)
+                part = records_from(data, lo, True)
+                recs = part + recs
+                shown += sum(1 for r in part if r.get("type") in ("user", "assistant") and not r.get("isMeta"))
+                start = lo
+    out({"ok": True, "chunkStart": start, "chunkEnd": end, "hasOlder": start > 0, "size": size, "records": recs})
+    sys.exit(0)
+
 # One tool's whole output (a page clips them): the record at a byte offset the page reported
 if mode == "record":
     fp = safe_jsonl(cfg.get("path", ""))
@@ -1319,6 +1377,8 @@ if mode == "record":
             if at_line:
                 f.seek(off)
                 obj = read_record(f, off, len(f.readline()))
+                if obj and AGENT_FILE_RE.search(fp):
+                    obj.pop("isSidechain", None)
                 MAX_TOOL_STR = 400000
                 r = compact_record(obj, off) if obj else None
                 for b in ((r or {}).get("message") or {}).get("content") or []:
@@ -1560,22 +1620,32 @@ if chosen:
 out(res)
 `.trim();
 
+// The reader goes along with every call: compressed it is a quarter of the size, which counts on a slow uplink
+let readerZ = '';
+function readerCommand(cfg, flags = '') {
+  if (!readerZ) readerZ = zlib.deflateSync(Buffer.from(REMOTE_JSONL_PY, 'utf8'), { level: 9 }).toString('base64');
+  const cfgB64 = Buffer.from(JSON.stringify({ ...cfg, z: 1 }), 'utf8').toString('base64');
+  return `python3 ${flags}-c "import base64,zlib;CFG_B64='${cfgB64}';exec(zlib.decompress(base64.b64decode('${readerZ}')).decode('utf-8'))"`;
+}
+
+function parseReaderLine(line) {
+  const obj = JSON.parse(line);
+  return obj && typeof obj.z === 'string' ? JSON.parse(zlib.inflateSync(Buffer.from(obj.z, 'base64')).toString('utf8')) : obj;
+}
+
 async function runRemoteJsonlPy({ sshHost, cfg, runCmd, sshOpts, timeoutMs = 9000 }) {
   if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
-  const cfgB64 = Buffer.from(JSON.stringify(cfg), 'utf8').toString('base64');
-  const py = REMOTE_JSONL_PY.replace('CFG_B64', JSON.stringify(cfgB64));
-  const pyB64 = Buffer.from(py, 'utf8').toString('base64');
   const r = await runCmd('ssh', [
     ...sshArgsFor(sshHost, { mux: true }),
     ...(Array.isArray(sshOpts) ? sshOpts : []),
     sshHost,
-    `python3 -c "import base64;exec(base64.b64decode('${pyB64}'))"`,
+    readerCommand(cfg),
   ], timeoutMs);
   if (r.exitCode !== 0 || !r.stdout.trim()) {
     return { ok: false, error: (r.stderr || '').trim() || `SSH 执行失败 (${r.exitCode})` };
   }
   try {
-    return JSON.parse(r.stdout.trim().split('\n').pop());
+    return parseReaderLine(r.stdout.trim().split('\n').pop());
   } catch (err) {
     return { ok: false, error: `解析远端记录失败: ${err.message}` };
   }
@@ -1641,6 +1711,20 @@ async function readRemoteTranscriptOlder({
 }
 
 const JSONL_PATH_RE = /\/\.claude\/projects\/[^/]+\/[^/]+\.jsonl$/;
+const AGENT_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
+
+/** Where a conversation keeps a subagent's transcript, or '' */
+function agentJsonlPath(jsonlPath, agentId) {
+  if (!JSONL_PATH_RE.test(String(jsonlPath || '')) || !AGENT_ID_RE.test(String(agentId || ''))) return '';
+  return `${jsonlPath.slice(0, -'.jsonl'.length)}/subagents/agent-${agentId}.jsonl`;
+}
+
+// A subagent's transcript: its end, the part before `before`, or what was added since `from`
+async function readRemoteAgentChunk({ sshHost, jsonlPath, agentId, before = null, from = null, runCmd, sshOpts }) {
+  const path = agentJsonlPath(jsonlPath, agentId);
+  if (!path) return { ok: false, error: '子代理编号无效' };
+  return runRemoteJsonlPy({ sshHost, cfg: { mode: 'agent', path, before, from }, runCmd, sshOpts, timeoutMs: 15000 });
+}
 
 // The page of turns before byte offset `before` on the branch the tab's process shows (proc: { runId,
 // startedAt, status, statusUpdatedAt } or null)
@@ -1656,12 +1740,14 @@ async function readRemoteTurnsPage({ sshHost, jsonlPath, before, proc = null, ru
 }
 
 // One tool output in full (pages clip them): the record at byte offset `off`
-async function readRemoteToolOutput({ sshHost, jsonlPath, off, toolUseId, runCmd, sshOpts }) {
+async function readRemoteToolOutput({ sshHost, jsonlPath, agentId = '', off, toolUseId, runCmd, sshOpts }) {
   if (!JSONL_PATH_RE.test(String(jsonlPath || ''))) return { ok: false, error: '会话记录路径无效' };
+  const path = agentId ? agentJsonlPath(jsonlPath, agentId) : jsonlPath;
+  if (!path) return { ok: false, error: '子代理编号无效' };
   if (!Number.isInteger(off) || off < 0 || !toolUseId) return { ok: false, error: '参数无效' };
   return runRemoteJsonlPy({
     sshHost,
-    cfg: { mode: 'record', path: jsonlPath, off, toolUseId: String(toolUseId) },
+    cfg: { mode: 'record', path, off, toolUseId: String(toolUseId) },
     runCmd,
     sshOpts,
     timeoutMs: 12000,
@@ -1696,16 +1782,13 @@ function startRemoteStreamWatcher({
     maxBytes,
     tmuxSess,
   };
-  const cfgB64 = Buffer.from(JSON.stringify(cfg), 'utf8').toString('base64');
-  const py = REMOTE_JSONL_PY.replace('CFG_B64', JSON.stringify(cfgB64));
-  const pyB64 = Buffer.from(py, 'utf8').toString('base64');
 
   const child = spawn('ssh', [
     ...sshArgsFor(sshHost, { mux: true }),
     ...(Array.isArray(sshOpts) ? sshOpts : []),
     '-T',
     sshHost,
-    `python3 -u -c "import base64;exec(base64.b64decode('${pyB64}'))"`,
+    readerCommand(cfg, '-u '),
   ], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -1730,7 +1813,7 @@ function startRemoteStreamWatcher({
       stdoutBuf = stdoutBuf.slice(idx + 1);
       if (!line) continue;
       try {
-        const obj = JSON.parse(line);
+        const obj = parseReaderLine(line);
         if (obj && typeof obj === 'object' && typeof onChunk === 'function') {
           onChunk(obj);
         }
@@ -1797,6 +1880,7 @@ module.exports = {
   readRemoteTranscriptOlder,
   readRemoteTurnsPage,
   readRemoteToolOutput,
+  readRemoteAgentChunk,
   startRemoteStreamWatcher,
   REMOTE_JSONL_PY,
 };

@@ -362,6 +362,8 @@ function isStructuralLine(line) {
   return false;
 }
 
+const LIVE_TASK_NOTICE_RE = /^(?:Agent|Task|Monitor|Workflow|Background (?:command|shell command|agent|task)) ".*" (?:finished|completed|failed|timed out|expired|ended|(?:was )?(?:stopped|killed|cancelled))\b/i;
+
 function extractLiveStreamText(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
   if (CLAUDE_SCROLLED_RE.test(clean)) return '';
@@ -453,6 +455,9 @@ function extractLiveStreamText(rawScreen) {
   while (rawBlock.length && !rawBlock[rawBlock.length - 1].trim()) rawBlock.pop();
   if (!rawBlock.length) return '';
 
+  // Claude Code's own notices about background work are not Claude's words
+  if (LIVE_TASK_NOTICE_RE.test(rawBlock.join(' '))) return '';
+
   // a running tool's progress line ("Working · 34s… (ctrl+b twice to run in background)") is not prose
   if (LIVE_PROGRESS_RE.test(rawBlock[0]) || /\(ctrl\+b\b/i.test(rawBlock.join(' '))) return '';
 
@@ -492,6 +497,23 @@ function findRunningSpinner(lines) {
   return -1;
 }
 
+// The turn is over but subagents it started still run: "✻ Waiting for 2 background agents to finish"
+const CLAUDE_WAITING_RE = /^\s*[·✢✳✶✻✽∗*]\s+Waiting for (\d+) background agents? to finish/i;
+
+function countAwaitedAgents(lines) {
+  const box = findInputBox(lines);
+  const from = (box ? box.top : lines.length) - 1;
+  for (let i = from, seen = 0; i >= 0 && seen < 8; i--) {
+    const raw = String(lines[i] || '');
+    if (!raw.trim()) continue;
+    seen += 1;
+    const m = CLAUDE_WAITING_RE.exec(raw);
+    if (m) return Number(m[1]);
+    if (/^\s*[●⏺❯]\s/.test(raw)) return 0; // something newer was said below it
+  }
+  return 0;
+}
+
 function classifyClaudeScreen(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
   const lines = clean.split('\n').map((l) => l.trimEnd());
@@ -525,7 +547,7 @@ function classifyClaudeScreen(rawScreen) {
     })
     .slice(-8);
 
-  return { status, ask, panel, permissionMode, tail: tailLines.join('\n'), activity, liveText };
+  return { status, ask, panel, permissionMode, tail: tailLines.join('\n'), activity, liveText, waitingAgents: status === 'idle' ? countAwaitedAgents(lines) : 0 };
 }
 
 function moveKeys(delta) {

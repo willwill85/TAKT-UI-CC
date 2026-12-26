@@ -1,7 +1,8 @@
 (function () {
   'use strict';
 
-  function createConversationView({ mountEl, actions }) {
+  // embedded: a subagent's conversation in the pane beside the main one (no greeting, no plan strip)
+  function createConversationView({ mountEl, actions, embedded = false }) {
     const Act = window.TaktChatActivity;
     const Md = window.TaktChatMarkdown;
     const Tr = window.TaktChatTranscript;
@@ -1353,7 +1354,7 @@
     }
     // a running turn shows its newest steps only (the one in progress is the status line itself)
     const LIVE_STEPS = 3;
-    const BRIEF_ORIGINS = { cron: '定时任务', task: '后台任务完成' };
+    const BRIEF_ORIGINS = { cron: '定时任务', task: '后台任务结束' };
     // set by render(): what the status line of the running turn says when no tool runs
     let liveHint = '';
 
@@ -1378,6 +1379,11 @@
           ? `<pre class="cc-b-note cc-b-note--out">${Md.escapeHtml(String(step.text || '').slice(0, 4000))}</pre>`
           : `<div class="cc-b-note cc-md">${Md.renderMarkdown(step.text || '')}</div>`),
       };
+    }
+
+    // the turn is over, but Claude waits for subagents it left running
+    function waitingLabel(st) {
+      return st.waitingAgents ? `等待 ${st.waitingAgents} 个后台子代理完成` : '';
     }
 
     // what the running turn is doing right now, in a few words
@@ -1484,7 +1490,9 @@
       const b = turn.brief;
       const parts = [];
       const o = !turn.user && turn.origin;
-      if (o && BRIEF_ORIGINS[o.origin]) {
+      // a notice that led to nothing (tasks cut off when the last session ended) leaves no mark
+      const silent = o && o.origin === 'task' && !turn.active && !b.steps.length && !b.answer && !b.cards.length && !b.marks.length && !b.command;
+      if (o && BRIEF_ORIGINS[o.origin] && !silent) {
         const tag = BRIEF_ORIGINS[o.origin];
         parts.push({
           key: 'origin',
@@ -1507,6 +1515,8 @@
         parts.push(userPart(turn.user));
       }
       if (b.steps.length || turn.active) parts.push(workPart(turn));
+      const agents = agentsPart(b.steps.filter((s) => s.kind === 'tool').map((s) => s.tool));
+      if (agents) parts.push(agents);
       b.cards.forEach((seg, i) => parts.push(segPart(seg, turn, i)));
       const answer = b.answer ? b.answer.text : '';
       if (answer) {
@@ -1533,6 +1543,12 @@
         parts.push({ key: 'fork', sig: forkNoteText, html: () => `<div class="cc-notice cc-notice--fork"><span class="cc-notice-txt">${Md.escapeHtml(forkNoteText)}</span></div>` });
       }
       return parts;
+    }
+
+    // The subagents of a turn: a card with what each is doing, which opens its own conversation
+    function agentsPart(tools) {
+      const calls = embedded ? [] : tools.filter((t) => t.toolName === 'Agent' || t.toolName === 'Task');
+      return calls.length ? window.TaktChatTasks.agentsCard(calls, currentTab) : null;
     }
 
     function turnParts(turn, isLast = false) {
@@ -1565,6 +1581,8 @@
           html: () => '<div class="cc-segments"></div>',
           fill: (el) => patchChildren(el, segs),
         });
+        const agents = agentsPart(turn.segments.flatMap((s) => (s.kind === 'process' ? s.parts : [])).flatMap((p) => (p.kind === 'work' ? p.tools : [])));
+        if (agents) parts.push(agents);
       }
       const closingText = turn.closing && turn.closing.text ? turn.closing.text : '';
       if (closingText) {
@@ -1725,6 +1743,8 @@
       const inLastTurn = Boolean(lastTurn && conv.todoTurnId && conv.todoTurnId === lastTurn.id);
       const allDone = list.length > 0 && list.every((x) => x.status === 'completed');
       if (list.length && (conv.todoSource === 'plan' || allDone) && !(live && inLastTurn)) list = [];
+      // the column beside the conversation shows the plan when there is room for it
+      if (embedded || (actions.onTodos && actions.onTodos(list))) list = [];
       const open = Boolean(currentTab && currentTab.todoDockOpen);
       lastTodoArgs = [conv, live, lastTurn];
       const sig = JSON.stringify({ list, open });
@@ -2066,8 +2086,19 @@
     // Empty conversation: a centered greeting with where this tab lives, the start button when Claude is not
     // running, the project's other conversations and the usage left — the composer sits right under it.
     function renderEmptyHero(tabView, show) {
-      const chatRoot = mountEl.closest('.cc-chat');
-      if (chatRoot) chatRoot.classList.toggle('is-empty', show);
+      const chatRoot = embedded ? null : mountEl.closest('.cc-chat');
+      // Not read yet: a conversation that exists shows lines on their way, not the greeting with "启动 Claude"
+      const loading = show && Boolean(tabView.state && tabView.state.loading) && (embedded || Boolean(tabView.tabObj && tabView.tabObj.resume));
+      if (chatRoot) chatRoot.classList.toggle('is-empty', show && !loading);
+      if (show && (loading || embedded)) {
+        const sig = loading ? 'loading' : `none:${(tabView.state && tabView.state.error) || ''}`;
+        if (sig === lastEmptySig) return;
+        lastEmptySig = sig;
+        emptyEl.innerHTML = loading
+          ? '<div class="cc-skel" role="status" aria-label="正在读取对话"><i style="width:38%;margin-left:auto"></i><i style="width:92%"></i><i style="width:84%"></i><i style="width:61%"></i><i style="width:30%;margin-left:auto"></i><i style="width:88%"></i><i style="width:70%"></i></div>'
+          : `<div class="cc-out-none">${Md.escapeHtml((tabView.state && tabView.state.error) || '还没有内容')}</div>`;
+        return;
+      }
       if (!show) {
         if (lastEmptySig) {
           lastEmptySig = '';
@@ -2298,6 +2329,7 @@
         streamPeakChars = 0;
       }
       connBanner.hidden = !offline;
+      mountEl.classList.toggle('is-syncing', Boolean(st.loading) && conv.turns.length > 0);
 
       const limit = Math.max(24, Number(tabView.visibleTurnLimit || 24));
       const hiddenTurns = Math.max(0, conv.turns.length - limit);
@@ -2306,12 +2338,12 @@
       const expUsersCount = tabView.expandedUsers ? tabView.expandedUsers.size : 0;
       const expPlansCount = tabView.planExpanded ? tabView.planExpanded.size : 0;
       forkNoteText = st.forkAhead ? '这段对话之后在另一个 Claude 窗口里继续过；这里显示的是本终端里的这一支' : '';
-      const turnsUiSig = `${viewMode()}|${st.liveStreamText ? 1 : 0}|${tabView.cronOpen ? tabView.cronOpen.size : 0}|${Number(tabView.fullOutputsVer || 0)}|${tabView.workShowAll ? tabView.workShowAll.size : 0}|${forkNoteText ? 1 : 0}|${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}`;
+      const turnsUiSig = `${viewMode()}|${st.liveStreamText ? 1 : 0}|${tabView.cronOpen ? tabView.cronOpen.size : 0}|${Number(tabView.fullOutputsVer || 0)}|${tabView.workShowAll ? tabView.workShowAll.size : 0}|${forkNoteText ? 1 : 0}|${evVer}|${isWorking ? 1 : 0}|${liveId}|${tabView.globalExpand ? 1 : 0}|${openStatsTurnId}|${expUsersCount}|${expPlansCount}|${limit}|${tabView.tabId}|${st.hasOlder ? 1 : 0}|${st.loadingOlder ? 1 : 0}|${st.claudeRunning ? 1 : 0}|${offline ? 1 : 0}|${tabView.tasksVersion || 0}|${st.loading ? 1 : 0}`;
 
       if (switched || full || turnsUiSig !== lastTurnsUiSig) {
         lastTurnsUiSig = turnsUiSig;
         // an empty conversation shows the start button in its hero instead of the banner
-        launchBanner.hidden = Boolean(st.claudeRunning) || offline || conv.turns.length === 0;
+        launchBanner.hidden = embedded || Boolean(st.claudeRunning) || Boolean(st.loading) || offline || conv.turns.length === 0;
         if (hiddenTurns > 0) {
           windowBtn.hidden = false;
           windowBtn.textContent = `显示更早的 ${hiddenTurns} 轮对话（每次展开 ${Math.min(24, hiddenTurns)} 轮）`;
@@ -2325,7 +2357,7 @@
         beginEl.hidden = Boolean(hiddenTurns > 0 || st.hasOlder || conv.turns.length === 0);
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
 
-        liveHint = String(st.liveStreamText || '') ? '正在回复' : '';
+        liveHint = String(st.liveStreamText || '') ? '正在回复' : waitingLabel(st) || st.hint || '';
         enterBudget = (!switched && !full && !prepended && motionOK()) ? 8 : 0;
         renderTurns(visibleTurns, isWorking, liveId);
         enterBudget = 0;
@@ -2370,11 +2402,13 @@
         let label = '';
         if (liveStreamText) {
           label = 'Claude 正在回复…';
+        } else if (st.waitingAgents) {
+          label = waitingLabel(st);
         } else if (lastTurn && lastTurn.segments.length) {
           const lastSeg = lastTurn.segments[lastTurn.segments.length - 1];
           if (lastSeg.kind === 'process' && lastSeg.parts.length) {
             const lp = lastSeg.parts[lastSeg.parts.length - 1];
-            if (lp.kind === 'work') label = Act.summarize(lp.tools, true) || '';
+            if (lp.kind === 'work') label = lp.tools.some((t) => t.status === 'running') ? Act.summarize(lp.tools, true) || '' : '';
             else if (lp.kind === 'thinking') label = 'Claude 正在思考…';
           }
         }
@@ -2712,6 +2746,8 @@
       scrollToBottom,
       toggleFind,
       pause,
+      todoHtml: renderTodoInlineHtml,
+      refreshTodos: () => { if (lastTodoArgs) renderTodoDock(...lastTodoArgs); },
       destroy: () => {
         stopLiveStream({ resetPeak: true });
         stopReveal();

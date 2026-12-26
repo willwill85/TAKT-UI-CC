@@ -3117,6 +3117,10 @@
               <button type="button" data-chat-view="brief" aria-pressed="true" title="只看回答，过程折叠成一行">简洁</button>
               <button type="button" data-chat-view="full" aria-pressed="false" title="显示每一步和过程说明">详细</button>
             </div>
+            <button class="btn btn-icon chat-tasks-btn" id="btnChatTasks" data-view="chat" title="进度与后台任务：显示 / 隐藏" aria-label="进度与后台任务" disabled>
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="14.5" y1="4" x2="14.5" y2="20"/><line x1="17" y1="9" x2="18.5" y2="9"/><line x1="17" y1="13" x2="18.5" y2="13"/></svg>
+              <span class="chat-tasks-n" id="chatTasksCount" hidden></span>
+            </button>
             <button class="btn btn-icon" id="btnChatExpandAll" data-view="chat" title="展开 / 折叠所有过程步骤">
               <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
             </button>
@@ -3743,6 +3747,7 @@
   <script src="/chat/activity.js"></script>
   <script src="/chat/transcript.js"></script>
   <script src="/chat/markdown.js"></script>
+  <script src="/chat/tasks.js"></script>
   <script src="/chat/conversation.js"></script>
   <script src="/chat/composer.js"></script>
   <script src="/chat/panel.js"></script>
@@ -5856,7 +5861,14 @@
           try {
             const msg = JSON.parse(ev.data);
             if (msg.type === 'output' && typeof msg.data === 'string') {
-              tabObj.term.write(msg.data);
+              if (msg.replay) {
+                // old output may hold questions to the terminal (tmux asks what it is); answering them again
+                // would type "1;2c0;276;0c" into the shell
+                tabObj.replaying = (tabObj.replaying || 0) + 1;
+                tabObj.term.write(msg.data, () => { tabObj.replaying -= 1; });
+              } else {
+                tabObj.term.write(msg.data);
+              }
               detectAndRenderInlineMediaFromOutput(tabObj, msg.data);
             } else if (msg.type === 'dedupe') {
               lifeHandleDedupe(tabObj, msg);
@@ -5896,6 +5908,7 @@
               ensureWebTerminalConnected(tabObj);
               return;
             }
+            if (tabObj.replaying > 0 && /^\x1b(?:\[[?>=]?[\d;]*[$]?[cnRtuy]|[\]P])/.test(data)) return;
             if (tabObj.ws && tabObj.ws.readyState === WebSocket.OPEN) {
               tabObj.ws.send(JSON.stringify({ type: 'input', data }));
             }
@@ -7970,8 +7983,17 @@
               .map((x) => ({ ...x, title: cleanSessionTitle(x.title, x.id), when: formatRelativeTime(x.updatedAt), folder: f })) : [];
           },
           onOpenSession: (sess) => openSessionFromSidebar(sess, sess.folder),
+          onTasksChange: ({ count, any, shown }) => {
+            const b = document.getElementById('btnChatTasks');
+            b.disabled = !any;
+            b.classList.toggle('is-on', shown);
+            const n = document.getElementById('chatTasksCount');
+            n.hidden = !count;
+            n.textContent = String(count);
+          },
           showToast,
         });
+        document.getElementById('btnChatTasks').addEventListener('click', () => window.TaktChat.toggleTasks());
         document.getElementById('btnChatExpandAll').addEventListener('click', (e) => {
           const on = window.TaktChat.toggleExpandAll();
           e.currentTarget.classList.toggle('is-on', Boolean(on));
