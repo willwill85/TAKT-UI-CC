@@ -2,9 +2,9 @@
 /**
  * TAKT AI — Multi-Linux Node SSH Terminal Workbench Server
  * ---------------------------------------------------------------------
- * 1. Multi-Linux Node Registry (/Users/will/.takt-ai/nodes.json):
+ * 1. Multi-Linux Node Registry ($TAKT_HOME/nodes.json, default ~/.takt-ai — see config.js):
  *    Each Linux server maps to its own isolated Mac local folder (work, work2, work3...),
- *    its own Syncthing folder, and its own dedicated MCP Reverse SSH Tunnel (-R 18765 & -R 49620)
+ *    its own Syncthing folder, and its own dedicated MCP Reverse SSH Tunnel (-R MCP_PORT & -R EDA_PORT)
  *    so EVERY Linux server can invoke the Mac's 21 MCP tools (Blender, FreeCAD, 嘉立创EDA, Xcode, Browser).
  * 2. Left Sidebar API: Passively scans all configured Linux servers & local work directories
  *    without touching the `claude` CLI binary, tagging every project and session with its Linux node badge.
@@ -20,29 +20,111 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
-const pty = require('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/node-pty');
-const { WebSocketServer } = require('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/ws');
+const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
+const { createChatPreloader } = require('./claude-chat/chat-preload');
+const { createSnapshotCache } = require('./claude-chat/snapshot-cache');
+const { modelList } = require('./claude-chat/model-list');
+const { createUtf8Collector } = require('./utf8-text');
 const { createUsagePoller } = require('./usage-probe');
+const { createRouteSelector } = require('./route-selector');
+const { createProjectTransfer } = require('./project-transfer');
+const { createSessionLife, createTmuxAliases } = require('./session-life');
+const sessionScan = require('./session-scan');
+const healPolicy = require('./heal-policy');
+const { createSessionState } = require('./session-state');
 
-const PORT = Number(process.env.PORT || 3080);
-const BASE_TAKT_DIR = '/Users/will/.takt-ai';
-const KOREA_WORKSPACE_DIR = '/Users/will/Documents/Korea_Server';
-const NODES_FILE = path.join(BASE_TAKT_DIR, 'nodes.json');
-const SESSION_TITLES_FILE = path.join(BASE_TAKT_DIR, 'session-titles.json');
-const WORKBENCH_DB_FILE = path.join(BASE_TAKT_DIR, 'takt-workbench.sqlite');
-const LOCAL_WORK_DIR = path.join(BASE_TAKT_DIR, 'work');
-const DSH_WEB_LOG = path.join(BASE_TAKT_DIR, 'logs/workbench-web.log');
+// node-pty and ws come from this repo's node_modules (npm install)
+function requireDependency(name) {
+  let firstErr = null;
+  try {
+    return require(name);
+  } catch (err) {
+    firstErr = err;
+  }
+  console.error(
+    `[fatal] Cannot load the "${name}" module: ${String(firstErr && firstErr.message).split('\n')[0]}\n` +
+    `        Install the dependencies first: cd ${shSingleQuote(cfg.REPO_ROOT)} && npm install   (or: bash scripts/install.sh)`
+  );
+  process.exit(1);
+}
+const pty = requireDependency('node-pty');
+const { WebSocketServer } = requireDependency('ws');
+
+const PORT = cfg.PORT;
+const MCP_PORT = cfg.MCP_PORT;
+const EDA_PORT = cfg.EDA_PORT;
+const MCP_URL = `http://127.0.0.1:${MCP_PORT}`;
+const SYNCTHING_URL = cfg.SYNCTHING_URL;
+const HOME_DIR = cfg.HOME;
+const BASE_TAKT_DIR = cfg.TAKT_HOME;
+// Optional folder of "<alias> -> local work dir" convenience links ('' = feature off), see config.js
+const WORKSPACE_LINK_DIR = cfg.WORKSPACE_LINK_DIR;
+const PRIMARY_NODE_ID = cfg.PRIMARY_NODE_ID;
+const MCP_SERVER_SCRIPT = path.join(cfg.REPO_ROOT, 'mcp-server', 'server.js');
+const NODES_FILE = cfg.NODES_FILE;
+const SESSION_TITLES_FILE = cfg.SESSION_TITLES_FILE;
+const WORKBENCH_DB_FILE = cfg.DB_FILE;
+const LOCAL_WORK_DIR = cfg.DEFAULT_WORK_DIR;
+const DSH_WEB_LOG = path.join(cfg.LOG_DIR, 'workbench-web.log');
+const SSH_SOCKET_DIR = cfg.SSH_SOCKET_DIR;
+// Tunnel socket name used by old versions for the first node; nothing creates it any more, it is closed when seen
+const LEGACY_TUNNEL_SOCK = path.join(SSH_SOCKET_DIR, 'takt-mcp-tunnel.sock');
 const PUBLIC_DIR = fs.existsSync(path.join(__dirname, 'public', 'index.html'))
   ? path.join(__dirname, 'public')
   : __dirname;
 const VENDOR_DIR = path.join(PUBLIC_DIR, 'vendor');
 const CHAT_PUBLIC_DIR = path.join(PUBLIC_DIR, 'chat');
+// tab -> tmux session overrides (a tab attached to its conversation's already running session), see session-life.js
+const tmuxAliases = createTmuxAliases(BASE_TAKT_DIR);
 
-fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
+try {
+  fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
+} catch (err) {
+  if (err && err.code !== 'ENOENT') throw err;
+  console.warn(`[warn] Skipping mkdir for unavailable default work dir: ${LOCAL_WORK_DIR}`);
+}
 fs.mkdirSync(path.dirname(DSH_WEB_LOG), { recursive: true });
+try {
+  fs.mkdirSync(SSH_SOCKET_DIR, { recursive: true, mode: 0o700 });
+} catch {}
+
+// ----------------------------------------------------------------------------
+// Crash protection: one crash drops every terminal tab, so after startup an error is logged and the server
+// keeps serving. Only a failure before the HTTP server listens is fatal.
+// ----------------------------------------------------------------------------
+let serverListening = false;
+const errorLogTimes = [];
+function logServerError(where, err) {
+  // at most 20 lines a minute, so an error loop cannot flood the log
+  const now = Date.now();
+  while (errorLogTimes.length && now - errorLogTimes[0] > 60000) errorLogTimes.shift();
+  if (errorLogTimes.length >= 20) return;
+  errorLogTimes.push(now);
+  const detail = err && err.stack ? err.stack : String(err);
+  console.error(`[${new Date().toISOString()}] [error] ${where}: ${detail}`);
+}
+process.on('uncaughtException', (err) => {
+  logServerError('uncaughtException', err);
+  if (!serverListening) process.exit(1);
+});
+process.on('unhandledRejection', (reason) => logServerError('unhandledRejection', reason));
+
+// A file can disappear or change between stat and open (Syncthing): answer with a closed response, not a crash
+function pipeFileToResponse(filePath, res) {
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    try {
+      if (!res.headersSent) res.writeHead(404);
+    } catch {}
+    try { res.destroy(); } catch {}
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
 
 // Local-only guard helpers (see SECURITY.md): loopback Host blocks DNS rebinding,
 // same-origin check blocks cross-site requests from web pages.
@@ -63,7 +145,25 @@ function shSingleQuote(str) {
   return `'${String(str).replace(/'/g, `'\\''`)}'`;
 }
 
+// Automatic SSH route per node (direct / Tailscale) and the shared background SSH connection of each node.
+// Every ssh call for a node starts with sshArgsFor(node) — { mux: true } for non-interactive background calls.
+const routeSelector = createRouteSelector({
+  loadNodes,
+  saveNodes,
+  runDir: path.join(BASE_TAKT_DIR, 'run'),
+  socketDir: SSH_SOCKET_DIR,
+}).start();
+function sshArgsFor(nodeOrHost, opts) {
+  return routeSelector.sshArgsFor(nodeOrHost, opts);
+}
+
 function runCmd(cmd, args, timeoutMs = 8000) {
+  // ssh goes through the route selector: route args when a caller forgot sshArgsFor(), dead-master cleanup
+  if (cmd === 'ssh' && routeSelector) return routeSelector.runSsh(args, timeoutMs, spawnCmd);
+  return spawnCmd(cmd, args, timeoutMs);
+}
+
+function spawnCmd(cmd, args, timeoutMs = 8000) {
   const isBgSsh = cmd === 'ssh' && Array.isArray(args) && args.includes('-Nf');
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
@@ -74,20 +174,20 @@ function runCmd(cmd, args, timeoutMs = 8000) {
       },
       stdio: isBgSsh ? 'ignore' : ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
+    const stdout = createUtf8Collector();
+    const stderr = createUtf8Collector();
     const timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch {}
     }, timeoutMs);
-    if (child.stdout) child.stdout.on('data', (d) => { stdout += d.toString(); });
-    if (child.stderr) child.stderr.on('data', (d) => { stderr += d.toString(); });
+    if (child.stdout) child.stdout.on('data', (d) => stdout.push(d));
+    if (child.stderr) child.stderr.on('data', (d) => stderr.push(d));
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolve({ exitCode: -1, stdout, stderr: err.message });
+      resolve({ exitCode: -1, stdout: stdout.end(), stderr: err.message });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ exitCode: code ?? 0, stdout, stderr });
+      resolve({ exitCode: code ?? 0, stdout: stdout.end(), stderr: stderr.end() });
     });
   });
 }
@@ -95,28 +195,18 @@ function runCmd(cmd, args, timeoutMs = 8000) {
 // ============================================================================
 // 0. Multi-Linux Node Registry & Auto-Provisioning (work, work2, work3...)
 // ============================================================================
+// Fresh install only: a single primary node with no SSH host bound yet (bind one from the UI, "节点" button).
+// An existing nodes.json is never replaced by these defaults.
 const DEFAULT_NODES = [
   {
-    id: 'korea-claude',
-    name: '韩国首尔主节点',
-    badge: 'KR-1',
-    sshHost: 'korea-claude',
-    remoteWorkDir: '/root/work',
-    localWorkDir: '/Users/will/.takt-ai/work',
-    localWorkAlias: 'work',
-    syncthingFolderId: 'korea-work',
-    syncthingDeviceId: 'A6U6UBG-HA5OGV6-UWMIWSH-RTW7ZJD-3HLDTB4-CNQ3WEX-HO2L5RM-SDD4UAO',
-    enabled: true,
-  },
-  {
-    id: 'linux-work2',
-    name: 'Linux 节点 2',
-    badge: 'LX-2',
+    id: PRIMARY_NODE_ID,
+    name: 'Linux 节点 1',
+    badge: 'LX-1',
     sshHost: '',
     remoteWorkDir: '/root/work',
-    localWorkDir: '/Users/will/.takt-ai/work2',
-    localWorkAlias: 'work2',
-    syncthingFolderId: 'takt-work2',
+    localWorkDir: LOCAL_WORK_DIR,
+    localWorkAlias: 'work',
+    syncthingFolderId: 'takt-work',
     syncthingDeviceId: '',
     enabled: false,
   },
@@ -142,9 +232,9 @@ function ensureNodeLocalDirAndSymlink(node) {
       try { fs.copyFileSync(srcStignore, dstStignore); } catch {}
     }
 
-    // Create convenience symlink in /Users/will/Documents/Korea_Server/<alias>
-    if (fs.existsSync(KOREA_WORKSPACE_DIR)) {
-      const linkPath = path.join(KOREA_WORKSPACE_DIR, alias);
+    // Optional convenience symlink: <WORKSPACE_LINK_DIR>/<alias> -> local work dir
+    if (WORKSPACE_LINK_DIR && fs.existsSync(WORKSPACE_LINK_DIR)) {
+      const linkPath = path.join(WORKSPACE_LINK_DIR, alias);
       if (!fs.existsSync(linkPath)) {
         try { fs.symlinkSync(localDir, linkPath); } catch {}
       }
@@ -152,23 +242,44 @@ function ensureNodeLocalDirAndSymlink(node) {
   } catch {}
 }
 
+let nodesFileWarned = false;
+// nodes.json is read on nearly every request and by every background loop: parse it (and prepare the local
+// dirs) only when the file changed. Callers mutate what they get, so each call hands out a fresh copy.
+let nodesCache = null; // { key: 'mtimeMs:size', nodes }
 function loadNodes() {
+  let fileExists = false;
   try {
-    if (fs.existsSync(NODES_FILE)) {
+    let st = null;
+    try { st = fs.statSync(NODES_FILE); } catch {}
+    fileExists = Boolean(st);
+    if (st) {
+      const key = `${st.mtimeMs}:${st.size}`;
+      if (nodesCache && nodesCache.key === key) return JSON.parse(JSON.stringify(nodesCache.nodes));
       const raw = JSON.parse(fs.readFileSync(NODES_FILE, 'utf8'));
       if (raw && Array.isArray(raw.nodes) && raw.nodes.length > 0) {
         for (const n of raw.nodes) ensureNodeLocalDirAndSymlink(n);
-        return raw.nodes;
+        nodesFileWarned = false;
+        nodesCache = { key, nodes: raw.nodes };
+        return JSON.parse(JSON.stringify(raw.nodes));
       }
+      throw new Error('no nodes in file');
     }
-  } catch {}
-  for (const n of DEFAULT_NODES) ensureNodeLocalDirAndSymlink(n);
-  saveNodes(DEFAULT_NODES);
-  return DEFAULT_NODES;
+  } catch (err) {
+    if (!nodesFileWarned) {
+      nodesFileWarned = true;
+      console.warn(`[nodes] cannot use ${NODES_FILE} (${err && err.message}); using defaults in memory, the file is left untouched`);
+    }
+  }
+  const nodes = DEFAULT_NODES.map((n) => ({ ...n }));
+  for (const n of nodes) ensureNodeLocalDirAndSymlink(n);
+  // Seed nodes.json on a fresh install only; never overwrite an existing (even unreadable) file
+  if (!fileExists) saveNodes(nodes);
+  return nodes;
 }
 
 function saveNodes(nodes) {
   for (const n of nodes) ensureNodeLocalDirAndSymlink(n);
+  nodesCache = null;
   try {
     fs.writeFileSync(NODES_FILE, JSON.stringify({ nodes }, null, 2), 'utf8');
   } catch {}
@@ -224,10 +335,7 @@ function discoverSshConfigHosts() {
 
 function getSyncthingApiKey() {
   try {
-    const cfgXml = fs.readFileSync(
-      path.join(os.homedir(), 'Library/Application Support/Syncthing/config.xml'),
-      'utf8'
-    );
+    const cfgXml = fs.readFileSync(cfg.findSyncthingConfig(), 'utf8');
     const m = cfgXml.match(/<apikey>([^<]+)<\/apikey>/);
     return m ? m[1].trim() : null;
   } catch {
@@ -235,10 +343,23 @@ function getSyncthingApiKey() {
   }
 }
 
+// ControlMaster socket of a node's MCP reverse tunnel (same name as in mcp-server/server.js and scripts/stop.sh)
+function nodeTunnelSock(node) {
+  return path.join(SSH_SOCKET_DIR, `takt-mcp-tunnel-${String((node && node.id) || '').replace(/[^a-zA-Z0-9_-]/g, '')}.sock`);
+}
+
+// Old versions kept the first node's tunnel on a shared socket name; close such a leftover master so it
+// cannot keep holding the remote MCP/EDA ports.
+async function closeLegacyTunnelSock(sshHost) {
+  if (!sshHost || !fs.existsSync(LEGACY_TUNNEL_SOCK)) return;
+  await runCmd('ssh', ['-S', LEGACY_TUNNEL_SOCK, '-O', 'exit', sshHost], 2000);
+  try { fs.unlinkSync(LEGACY_TUNNEL_SOCK); } catch {}
+}
+
 // Automatically provision a Linux node:
 // 1. Ensure local workN folder + Syncthing folder registration on Mac
-// 2. Establish isolated Reverse SSH Tunnel (-R 18765 & -R 49620) to the Linux host
-// 3. Configure remote ~/.claude.json to point `mac-industrial-mcp` to http://127.0.0.1:18765/mcp?node=<nodeId>
+// 2. The reverse SSH tunnel (-R MCP_PORT & -R EDA_PORT) is left to the MCP server's watchdog (one node at a time)
+// 3. Configure remote ~/.claude.json to point `mac-industrial-mcp` to http://127.0.0.1:<MCP_PORT>/mcp?node=<nodeId>
 // 4. Auto-pair Syncthing device & folder if Syncthing is installed on the remote Linux host
 async function provisionLinuxNode(node) {
   ensureNodeLocalDirAndSymlink(node);
@@ -249,7 +370,7 @@ async function provisionLinuxNode(node) {
   let macDeviceId = '';
   if (stKey && node.syncthingFolderId) {
     try {
-      const sysRes = await runCmd('curl', ['-s', '--max-time', '2', '-H', `X-API-Key: ${stKey}`, 'http://127.0.0.1:8384/rest/system/status'], 2500);
+      const sysRes = await runCmd('curl', ['-s', '--max-time', '2', '-H', `X-API-Key: ${stKey}`, `${SYNCTHING_URL}/rest/system/status`], 2500);
       if (sysRes.stdout) {
         macDeviceId = JSON.parse(sysRes.stdout).myID || '';
       }
@@ -273,7 +394,7 @@ async function provisionLinuxNode(node) {
         '-H', `X-API-Key: ${stKey}`,
         '-H', 'Content-Type: application/json',
         '-d', JSON.stringify(folderPayload),
-        `http://127.0.0.1:8384/rest/config/folders/${encodeURIComponent(node.syncthingFolderId)}`,
+        `${SYNCTHING_URL}/rest/config/folders/${encodeURIComponent(node.syncthingFolderId)}`,
       ], 3000);
       logs.push(`Mac Syncthing 同步目录已注册 (${node.syncthingFolderId})`);
     } catch {}
@@ -283,32 +404,14 @@ async function provisionLinuxNode(node) {
     return { ok: true, logs };
   }
 
-  // Establish isolated MCP reverse tunnel for this node
-  const sock = node.id === 'korea-claude'
-    ? '/Users/will/.ssh/sockets/takt-mcp-tunnel.sock'
-    : `/Users/will/.ssh/sockets/takt-mcp-tunnel-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}.sock`;
-
-  await runCmd('ssh', ['-S', sock, '-O', 'exit', node.sshHost], 2500);
-  const tunRes = await runCmd('ssh', [
-    '-M', '-S', sock, '-Nf',
-    '-o', 'ConnectTimeout=5',
-    '-o', 'ExitOnForwardFailure=no',
-    '-o', 'ServerAliveInterval=20',
-    '-R', '18765:127.0.0.1:18765',
-    '-R', '49620:127.0.0.1:49620',
-    ...(node.syncthingTunnelPort ? ['-L', `127.0.0.1:${node.syncthingTunnelPort}:127.0.0.1:22000`] : []),
-    ...(node.desktopWebPort ? ['-L', `127.0.0.1:${node.desktopWebPort}:127.0.0.1:6080`] : []),
-    ...(node.desktopVncPort ? ['-L', `127.0.0.1:${node.desktopVncPort}:127.0.0.1:5901`] : []),
-    node.sshHost,
-  ], 7000);
-
-  if (tunRes.exitCode === 0) {
-    logs.push(`SSH 逆向 MCP 隧道已建立 (${node.sshHost} -> 127.0.0.1:18765)`);
-  }
+  // The node's MCP reverse tunnel belongs to the MCP server's watchdog (mcp-server/server.js): the caller asks
+  // it to heal this node only (postMcpSystemHeal([node.id])). Provisioning never tears down or builds tunnels.
+  await closeLegacyTunnelSock(node.sshHost);
 
   // Provision remote work directory + ~/.claude.json MCP entry + read remote Syncthing Device ID
   const remoteWork = node.remoteWorkDir || '/root/work';
-  const mcpUrl = `http://127.0.0.1:18765/mcp?node=${encodeURIComponent(node.id)}`;
+  // The node reaches the local MCP server through the reverse tunnel on the same port number
+  const mcpUrl = `${MCP_URL}/mcp?node=${encodeURIComponent(node.id)}`;
   const setupPy = `
 import json, os, subprocess
 
@@ -324,10 +427,12 @@ except Exception:
 
 claude_cfg_path = os.path.expanduser("~/.claude.json")
 cfg = {}
+cfg_before = None
 if os.path.exists(claude_cfg_path):
     try:
         with open(claude_cfg_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
+        cfg_before = json.loads(json.dumps(cfg))
     except Exception:
         cfg = {}
 
@@ -355,19 +460,32 @@ if os.path.exists("/usr/local/bin/instabox-computer-use"):
         "args": ["mcp"]
     }
 
-try:
-    with open(claude_cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-except Exception:
-    pass
+# Running claude processes read and write these files too: write only on a real change, never truncate in place
+def write_json_atomic(path, data, before):
+    if data == before:
+        return
+    tmp = path + ".takt-%d.tmp" % os.getpid()
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+
+write_json_atomic(claude_cfg_path, cfg, cfg_before)
 
 settings_path = os.path.expanduser("~/.claude/settings.json")
 os.makedirs(os.path.dirname(settings_path), exist_ok=True)
 st_cfg = {}
+st_before = None
 if os.path.exists(settings_path):
     try:
         with open(settings_path, "r", encoding="utf-8") as f:
             st_cfg = json.load(f)
+        st_before = json.loads(json.dumps(st_cfg))
     except Exception:
         st_cfg = {}
 perms = st_cfg.setdefault("permissions", {})
@@ -375,11 +493,7 @@ allow_list = perms.setdefault("allow", [])
 for rule in ("mcp__mac-industrial", "mcp__mac-industrial__*", "mcp__mac-industrial__mac_host_exec"):
     if rule not in allow_list:
         allow_list.append(rule)
-try:
-    with open(settings_path, "w", encoding="utf-8") as f:
-        json.dump(st_cfg, f, indent=2, ensure_ascii=False)
-except Exception:
-    pass
+write_json_atomic(settings_path, st_cfg, st_before)
 
 st_id = ""
 try:
@@ -394,6 +508,7 @@ print(json.dumps({"ok": True, "workDir": work_dir, "mcpUrl": mcp_url, "syncthing
 
   const b64 = Buffer.from(setupPy, 'utf8').toString('base64');
   const remRes = await runCmd('ssh', [
+    ...sshArgsFor(node, { mux: true }),
     '-o', 'ConnectTimeout=5',
     '-o', 'ClearAllForwardings=yes',
     node.sshHost,
@@ -417,210 +532,167 @@ print(json.dumps({"ok": True, "workDir": work_dir, "mcpUrl": mcp_url, "syncthing
   return { ok: true, logs };
 }
 
-// Ensure Mac Industrial MCP Daemon (:18765) stays running in background
+// ----------------------------------------------------------------------------
+// Local MCP server supervisor (:MCP_PORT)
+// It must never start a second MCP server: a slow /system-status alone is not a reason to spawn. A new
+// process is started only when the status check failed MCP_SPAWN_AFTER_FAILURES times in a row AND nothing
+// accepts TCP connections on the MCP port. TAKT_MCP_SUPERVISOR=0 disables the supervisor entirely
+// (e.g. when the MCP server is managed by launchd or scripts/start.sh).
+// ----------------------------------------------------------------------------
+const MCP_SUPERVISOR_ENABLED = process.env.TAKT_MCP_SUPERVISOR !== '0';
+const MCP_SUPERVISOR_INTERVAL_MS = 10000;
+const MCP_STATUS_TIMEOUT_MS = 4000;
+const MCP_SPAWN_AFTER_FAILURES = 3;
+// Address to probe for the TCP check (the MCP server binds cfg.MCP_HOST; wildcard binds are reachable on loopback)
+const MCP_PROBE_HOST = ['', '0.0.0.0', '::'].includes(String(cfg.MCP_HOST || '')) ? '127.0.0.1' : cfg.MCP_HOST;
 let mcpSupervisorBusy = false;
-async function ensureMacMcpDaemonRunning() {
-  if (mcpSupervisorBusy) return;
+let mcpStatusFailures = 0;
+// last /system-status document of the MCP server (supervisor and /api/status)
+let mcpStatusCache = { at: 0, data: null };
+
+function supervisorLog(msg) {
+  console.log(`[${new Date().toISOString()}] [mcp-supervisor] ${msg}`);
+}
+
+// true when something accepts connections on host:port. Only a refused connection counts as "nothing
+// listens"; a timeout or any other error is treated as "maybe busy" so it can never lead to a second spawn.
+function isTcpPortListening(port, host = '127.0.0.1', timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const sock = net.connect({ port, host });
+    const finish = (listening) => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch {}
+      resolve(listening);
+    };
+    sock.setTimeout(timeoutMs, () => finish(true));
+    sock.once('connect', () => finish(true));
+    sock.once('error', (err) => finish(!(err && err.code === 'ECONNREFUSED')));
+  });
+}
+
+// /api/heal acts on one node at most once a minute, however often the page asks
+const healGate = healPolicy.createHealGate({ minGapMs: healPolicy.HEAL_DEFAULTS.minHealGapMs });
+
+// POST /system-heal?nodes=<id,id>: the MCP watchdog heals those nodes, and only the ones whose tunnel is not
+// healthy (it probes first and keeps at least a minute between two heals of one node). Resolves the MCP
+// server's status document, or null.
+async function postMcpSystemHeal(nodeIds, { timeoutMs = 60000 } = {}) {
+  const ids = healPolicy.parseNodeList(nodeIds);
+  if (!ids.length) return null;
+  const res = await fetch(`${MCP_URL}/system-heal?nodes=${ids.map(encodeURIComponent).join(',')}`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return res.ok ? res.json().catch(() => null) : null;
+}
+
+function spawnMcpServer(reason) {
+  if (!fs.existsSync(MCP_SERVER_SCRIPT)) {
+    supervisorLog(`cannot start MCP server: ${MCP_SERVER_SCRIPT} not found`);
+    return;
+  }
+  let logFd = null;
+  try {
+    fs.mkdirSync(cfg.LOG_DIR, { recursive: true });
+    logFd = fs.openSync(path.join(cfg.LOG_DIR, 'mcp-server.log'), 'a');
+  } catch {}
+  try {
+    const out = logFd === null ? 'ignore' : logFd;
+    const mcpChild = spawn(process.execPath, [MCP_SERVER_SCRIPT, '--http'], {
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: { ...process.env },
+    });
+    mcpChild.on('error', (err) => supervisorLog(`MCP server spawn failed: ${err.message}`));
+    mcpChild.unref();
+    supervisorLog(`started MCP server (pid ${mcpChild.pid || '?'}) on :${MCP_PORT}: ${reason}`);
+  } catch (err) {
+    supervisorLog(`MCP server spawn failed: ${err && err.message}`);
+  } finally {
+    if (logFd !== null) {
+      try { fs.closeSync(logFd); } catch {}
+    }
+  }
+}
+
+// immediate: skip the consecutive-failure count (user pressed "heal"); the port check still applies.
+async function ensureMacMcpDaemonRunning({ immediate = false } = {}) {
+  if (!MCP_SUPERVISOR_ENABLED || mcpSupervisorBusy) return;
   mcpSupervisorBusy = true;
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1800);
-    let ok = false;
+    let alive = false;
+    let st = null;
     try {
-      const res = await fetch('http://127.0.0.1:18765/system-status', { signal: ctrl.signal });
+      const res = await fetch(`${MCP_URL}/system-status`, { signal: AbortSignal.timeout(MCP_STATUS_TIMEOUT_MS) });
       if (res.ok) {
-        const st = await res.json();
-        ok = true;
-        if (st && st.mcpStatus && !st.mcpStatus.remoteTunnelOk && !st.healing) {
-          fetch('http://127.0.0.1:18765/system-heal', { method: 'POST' }).catch(() => {});
-        }
+        alive = true;
+        st = await res.json().catch(() => null);
       }
     } catch {}
-    clearTimeout(timer);
 
-    if (!ok) {
-      const mcpChild = spawn(process.execPath, ['/Users/will/.takt-ai/mcp-server/server.js', '--http'], {
-        detached: true,
-        stdio: 'ignore',
-        env: { ...process.env },
-      });
-      mcpChild.unref();
+    if (alive) {
+      // liveness only: tunnels are healed by the MCP server's own watchdog, one failing node at a time
+      mcpStatusFailures = 0;
+      if (st) mcpStatusCache = { at: Date.now(), data: st };
+      return;
     }
+
+    mcpStatusFailures += 1;
+    if (!immediate && mcpStatusFailures < MCP_SPAWN_AFTER_FAILURES) return;
+    if (await isTcpPortListening(MCP_PORT, MCP_PROBE_HOST)) {
+      // Up but slow (or hung): starting another copy would only fight over the port and the tunnels
+      if (mcpStatusFailures === MCP_SPAWN_AFTER_FAILURES) {
+        supervisorLog(`/system-status failed ${mcpStatusFailures}x but :${MCP_PORT} is listening; not starting another MCP server`);
+      }
+      return;
+    }
+    const failures = mcpStatusFailures;
+    mcpStatusFailures = 0;
+    spawnMcpServer(immediate ? 'requested by heal' : `/system-status failed ${failures}x and nothing listens on :${MCP_PORT}`);
   } catch {} finally {
     mcpSupervisorBusy = false;
   }
 }
 
-setInterval(() => {
+if (MCP_SUPERVISOR_ENABLED) {
+  setInterval(() => {
+    ensureMacMcpDaemonRunning().catch(() => {});
+  }, MCP_SUPERVISOR_INTERVAL_MS);
   ensureMacMcpDaemonRunning().catch(() => {});
-}, 5000);
-ensureMacMcpDaemonRunning().catch(() => {});
+} else {
+  supervisorLog('disabled (TAKT_MCP_SUPERVISOR=0)');
+}
 
 // ============================================================================
 // 1. Passive Multi-Node Project & Session Scanner (NEVER touches `claude` CLI)
 // ============================================================================
-function buildRemoteScanPy(remoteWorkDir = '/root/work') {
-  const cleanRoot = String(remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  return `
-import glob, json, os
+// The scan itself (python run on the node, incremental, cached on the node) lives in session-scan.js.
+const scanPyB64Cache = new Map(); // remote work root -> base64 of the scan script
+function remoteScanCommand(remoteRoot, prevFingerprint) {
+  let b64 = scanPyB64Cache.get(remoteRoot);
+  if (!b64) {
+    b64 = Buffer.from(sessionScan.buildRemoteScanPy(remoteRoot), 'utf8').toString('base64');
+    scanPyB64Cache.set(remoteRoot, b64);
+  }
+  const fp = /^[0-9a-f]{8,40}$/.test(String(prevFingerprint || '')) ? prevFingerprint : '-';
+  return `python3 -c "import base64;exec(base64.b64decode('${b64}'))" ${fp}`;
+}
 
-work_root = ${JSON.stringify(cleanRoot)}
-try:
-    os.makedirs(work_root, exist_ok=True)
-except Exception:
-    alt_doc = os.path.expanduser("~/Documents/work")
-    alt_home = os.path.expanduser("~/work")
-    work_root = alt_doc if os.path.isdir(alt_doc) else alt_home
-    os.makedirs(work_root, exist_ok=True)
-
-encoded_exact = work_root.replace("/", "-")
-encoded_prefix = encoded_exact + "-"
-
-root_label = os.path.basename(work_root) or "work"
-folders = {work_root: {"path": work_root, "name": f"{root_label} (主工作区)", "sessions": []}}
-for entry in sorted(os.listdir(work_root)):
-    if entry.startswith(".") or entry in ("uploads", "node_modules", "__pycache__"):
-        continue
-    full = os.path.join(work_root, entry)
-    if os.path.isdir(full):
-        folders[full] = {"path": full, "name": entry, "sessions": []}
-
-def normalize_to_top_project(raw_path):
-    c = (raw_path or "").rstrip("/") or work_root
-    if c == work_root:
-        return work_root
-    if c.startswith(work_root + "/"):
-        rel = c[len(work_root) + 1:]
-        top_seg = rel.split("/")[0]
-        if top_seg:
-            return os.path.join(work_root, top_seg)
-    return work_root
-
-def decode_project_dir(dir_name):
-    if dir_name == encoded_exact or dir_name == (encoded_exact + "---"):
-        return work_root
-    if dir_name.startswith(encoded_prefix):
-        sub = dir_name[len(encoded_prefix):]
-        cand = os.path.join(work_root, sub)
-        if os.path.isdir(cand):
-            return normalize_to_top_project(cand)
-        for existing_full in list(folders.keys()):
-            if existing_full == work_root:
-                continue
-            existing_sub = os.path.basename(existing_full).replace("_", "-").replace(" ", "-")
-            if sub == existing_sub or sub.startswith(existing_sub + "-"):
-                return existing_full
-    return work_root
-
-def iter_jsonl_sample_lines(filepath, file_size):
-    CHUNK = 256 * 1024
-    if file_size <= CHUNK * 2:
-        with open(filepath, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                yield line
-    else:
-        with open(filepath, "rb") as f:
-            head = f.read(CHUNK).decode("utf-8", errors="replace").splitlines()
-            for line in head[:-1]:
-                yield line
-            f.seek(max(0, file_size - CHUNK))
-            tail = f.read(CHUNK).decode("utf-8", errors="replace").splitlines()
-            for line in tail[1:]:
-                yield line
-
-CONTINUED_PREFIX = "This session is being continued from a previous conversation"
-TITLE_PROMPT_PREFIX = "Name this chat from the user"
-skipped = []
-claude_glob = os.path.expanduser("~/.claude/projects/*/*.jsonl")
-for p in glob.glob(claude_glob):
-    try:
-        st = os.stat(p)
-        if st.st_size < 20:
-            continue
-        sid = os.path.splitext(os.path.basename(p))[0]
-        proj_dir_name = os.path.basename(os.path.dirname(p))
-        cwd = decode_project_dir(proj_dir_name)
-        title = ""
-        ai_title = ""
-        first_user = ""
-        last_user = ""
-        user_turns = 0
-        headless = False
-        for line in iter_jsonl_sample_lines(p, st.st_size):
-            if not line.strip():
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            ep = obj.get("entrypoint")
-            if isinstance(ep, str) and ep.startswith("sdk"):
-                headless = True
-            if obj.get("cwd") and isinstance(obj.get("cwd"), str):
-                c = obj["cwd"].rstrip("/") or work_root
-                if c.startswith(work_root):
-                    cwd = normalize_to_top_project(c)
-            t = obj.get("type")
-            if t == "custom-title" and obj.get("customTitle"):
-                title = str(obj["customTitle"]).strip()
-            elif t == "summary" and obj.get("summary") and not title:
-                title = str(obj["summary"]).strip()
-            elif t == "ai-title" and obj.get("aiTitle"):
-                ai_title = str(obj["aiTitle"]).strip()
-            elif t == "user":
-                msg = obj.get("message") or {}
-                content = msg.get("content")
-                txt = ""
-                if isinstance(content, str):
-                    txt = content.strip()
-                elif isinstance(content, list):
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") == "text":
-                            txt += str(part.get("text") or "")
-                    txt = txt.strip()
-                if obj.get("isCompactSummary") or obj.get("isMeta") or txt.startswith(CONTINUED_PREFIX):
-                    continue
-                if txt and not txt.startswith("<local-command") and not txt.startswith("<command-name>") and not txt.startswith("<relay"):
-                    user_turns += 1
-                    clean_txt = " ".join(txt.split())
-                    if not first_user:
-                        first_user = clean_txt[:80]
-                    last_user = clean_txt[:80]
-        # Headless runs (claude -p / SDK: title generators, scripted checks) are not conversations to resume
-        if headless or first_user.startswith(TITLE_PROMPT_PREFIX):
-            skipped.append(sid)
-            continue
-        display_title = title or first_user or ai_title or f"会话 {sid[:8]}"
-        cwd = normalize_to_top_project(cwd)
-        if cwd not in folders:
-            folders[cwd] = {
-                "path": cwd,
-                "name": os.path.basename(cwd) or root_label,
-                "sessions": []
-            }
-        folders[cwd]["sessions"].append({
-            "id": sid,
-            "title": display_title,
-            "lastPrompt": last_user,
-            "cwd": cwd,
-            "updatedAt": int(st.st_mtime * 1000),
-            "sizeBytes": st.st_size,
-            "turns": max(1, user_turns),
-            "existsOnDisk": True
-        })
-    except Exception:
-        pass
-
-res = list(folders.values())
-for f in res:
-    f["sessions"].sort(key=lambda x: x["updatedAt"], reverse=True)
-res.sort(key=lambda x: (0 if x["path"] == work_root else 1, x["name"].lower()))
-print(json.dumps({"ok": True, "resolvedWorkRoot": work_root, "folders": res, "skipped": skipped}))
-`.trim();
+// Per node: what the last scans saw (fingerprint of the node's last answer, timings, failures)
+const nodeScanState = new Map();
+function scanStateFor(nodeId) {
+  let st = nodeScanState.get(nodeId);
+  if (!st) {
+    st = { lastAttemptAt: 0, lastOkAt: 0, lastFailAt: 0, fails: 0, fp: '', fpKey: '', lastMs: 0, partial: 0 };
+    nodeScanState.set(nodeId, st);
+  }
+  return st;
 }
 
 // ============================================================================
-// 1b. Mac Local SQLite State Store (/Users/will/.takt-ai/takt-workbench.sqlite)
+// 1b. Mac Local SQLite State Store ($TAKT_HOME/takt-workbench.sqlite)
 //     Maintains projects & sessions locally so UI never flickers or loses items
 //     when SSH polls time out or are in-flight.
 // ============================================================================
@@ -841,112 +913,185 @@ function registerSessionInSqlite({ id, nodeId, cwd, title }) {
   stmtRegisterLocalSession.run(id, node.id, cleanCwd, title || `会话 ${id.slice(0, 8)}`, Date.now());
 }
 
+// One SQLite transaction for a batch of writes (each statement on its own would be its own transaction)
+function inDbTransaction(fn) {
+  workbenchDb.exec('BEGIN IMMEDIATE');
+  try {
+    const v = fn();
+    workbenchDb.exec('COMMIT');
+    return v;
+  } catch (err) {
+    try { workbenchDb.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+}
+
+function isProjectDirName(name) {
+  return !name.startsWith('.') && name !== 'node_modules' && name !== 'uploads';
+}
+
+// A scan answer can take a while on a node's first scan (it builds its cache within a 3 s budget)
+const SCAN_SSH_TIMEOUT_MS = 20000;
+
 async function syncSingleNodeToSqlite(node, customTitles) {
   ensureNodeLocalDirAndSymlink(node);
   const remoteRoot = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
 
   // 1. Always index Mac local subdirectories into SQLite immediately
-  upsertProjectInSqlite(node, remoteRoot, `${node.localWorkAlias} (主工作区)`, 0);
+  let localDirs = [];
   try {
-    const entries = await fsp.readdir(node.localWorkDir, { withFileTypes: true });
-    for (const e of entries) {
-      if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'uploads') {
-        upsertProjectInSqlite(node, `${remoteRoot}/${e.name}`, e.name, 0);
-      }
-    }
+    localDirs = (await fsp.readdir(node.localWorkDir, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && isProjectDirName(e.name))
+      .map((e) => e.name);
   } catch {}
+  inDbTransaction(() => {
+    upsertProjectInSqlite(node, remoteRoot, `${node.localWorkAlias} (主工作区)`, 0);
+    for (const name of localDirs) upsertProjectInSqlite(node, `${remoteRoot}/${name}`, name, 0);
+  });
 
-  // 2. If SSH is enabled & configured, scan remote folders & .jsonl sessions and upsert into SQLite
-  if (node.enabled && node.sshHost) {
-    const py = buildRemoteScanPy(remoteRoot);
-    const b64 = Buffer.from(py, 'utf8').toString('base64');
-    const r = await runCmd('ssh', [
-      '-o', 'ConnectTimeout=4',
-      '-o', 'ClearAllForwardings=yes',
-      node.sshHost,
-      `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`,
-    ], 6500);
-
-    if (!loadNodes().some((n) => n.id === node.id)) return false;
-
-    if (r.exitCode === 0 && r.stdout.trim()) {
-      try {
-        const parsed = JSON.parse(r.stdout.trim().split('\n').pop());
-        if (parsed && Array.isArray(parsed.folders)) {
-          if (parsed.resolvedWorkRoot && parsed.resolvedWorkRoot !== node.remoteWorkDir) {
-            const oldRoot = node.remoteWorkDir;
-            node.remoteWorkDir = parsed.resolvedWorkRoot;
-            const allNodes = loadNodes();
-            const target = allNodes.find((x) => x.id === node.id);
-            if (target) {
-              target.remoteWorkDir = parsed.resolvedWorkRoot;
-              saveNodes(allNodes);
-            }
-            try {
-              workbenchDb.prepare('DELETE FROM projects WHERE key = ?').run(`${node.id}::${oldRoot}`);
-            } catch {}
-          }
-          const now = Date.now();
-          workbenchDb.exec('BEGIN IMMEDIATE');
-          try {
-            for (const f of parsed.folders) {
-              const fPath = normalizeToTopProjectPath(node, f.path);
-              upsertProjectInSqlite(node, fPath, f.name, 0);
-              for (const s of (f.sessions || [])) {
-                const customTitle = customTitles[s.id] || '';
-                const finalTitle = customTitle || s.title || `会话 ${String(s.id).slice(0, 8)}`;
-                stmtUpsertSessionFromScan.run(
-                  s.id,
-                  node.id,
-                  fPath,
-                  finalTitle,
-                  customTitle,
-                  s.lastPrompt || '',
-                  Number(s.turns || 1),
-                  Number(s.sizeBytes || 0),
-                  Number(s.updatedAt || now)
-                );
-              }
-            }
-            // Sessions that turned out to be headless runs (title generators, scripted checks) leave the sidebar
-            for (const sid of (Array.isArray(parsed.skipped) ? parsed.skipped : [])) {
-              stmtDeleteScannedSession.run(node.id, String(sid));
-            }
-            stmtUpsertNodeStatus.run(node.id, 1, now);
-            workbenchDb.exec('COMMIT');
-          } catch (txErr) {
-            try { workbenchDb.exec('ROLLBACK'); } catch {}
-            throw txErr;
-          }
-          return true;
-        }
-      } catch {}
-    }
-    // Note: on SSH timeout/failure, we ONLY mark online=0; we NEVER delete or clear existing projects/sessions in SQLite!
+  if (!(node.enabled && node.sshHost)) {
     stmtUpsertNodeStatus.run(node.id, 0, 0);
     return false;
   }
 
-  stmtUpsertNodeStatus.run(node.id, 0, 0);
-  return false;
+  // 2. Remote folders and .jsonl sessions over the node's shared background SSH connection. The node keeps a
+  //    cache of what it parsed and answers {"unchanged": true} when nothing changed since our last scan.
+  const st = scanStateFor(node.id);
+  const fpKey = `${node.sshHost}|${remoteRoot}`;
+  st.lastAttemptAt = Date.now();
+  const r = await runCmd('ssh', [
+    ...sshArgsFor(node, { mux: true }),
+    '-o', 'ConnectTimeout=4',
+    '-o', 'ClearAllForwardings=yes',
+    node.sshHost,
+    remoteScanCommand(remoteRoot, st.fpKey === fpKey ? st.fp : ''),
+  ], SCAN_SSH_TIMEOUT_MS);
+
+  if (!loadNodes().some((n) => n.id === node.id)) return false;
+
+  let parsed = null;
+  if (r.exitCode === 0 && r.stdout.trim()) {
+    try { parsed = JSON.parse(r.stdout.trim().split('\n').pop()); } catch {}
+  }
+  if (!parsed || !parsed.ok || (!parsed.unchanged && !Array.isArray(parsed.folders))) {
+    // Note: on SSH timeout/failure, we ONLY mark online=0; we NEVER delete or clear existing projects/sessions in SQLite!
+    st.fails += 1;
+    st.lastFailAt = Date.now();
+    stmtUpsertNodeStatus.run(node.id, 0, 0);
+    return false;
+  }
+  const now = Date.now();
+  st.fails = 0;
+  st.lastOkAt = now;
+  st.lastMs = Number(parsed.ms) || 0;
+  st.partial = Number(parsed.partial) || 0;
+
+  const resolvedRoot = parsed.resolvedWorkRoot || remoteRoot;
+  if (parsed.resolvedWorkRoot && parsed.resolvedWorkRoot !== node.remoteWorkDir) {
+    const oldRoot = node.remoteWorkDir;
+    node.remoteWorkDir = parsed.resolvedWorkRoot;
+    const allNodes = loadNodes();
+    const target = allNodes.find((x) => x.id === node.id);
+    if (target) {
+      target.remoteWorkDir = parsed.resolvedWorkRoot;
+      saveNodes(allNodes);
+    }
+    try {
+      workbenchDb.prepare('DELETE FROM projects WHERE key = ?').run(`${node.id}::${oldRoot}`);
+    } catch {}
+  }
+
+  if (parsed.unchanged) {
+    stmtUpsertNodeStatus.run(node.id, 1, now);
+    return true;
+  }
+
+  inDbTransaction(() => {
+    for (const f of parsed.folders) {
+      const fPath = normalizeToTopProjectPath(node, f.path);
+      upsertProjectInSqlite(node, fPath, f.name, 0);
+      for (const s of (f.sessions || [])) {
+        const customTitle = customTitles[s.id] || '';
+        // TAKT rename > /rename > /resume name (ai-title) > summary > first prompt, see session-scan.js
+        const finalTitle = sessionScan.chooseSessionTitle({ ...s, renamed: customTitle });
+        stmtUpsertSessionFromScan.run(
+          s.id,
+          node.id,
+          fPath,
+          finalTitle,
+          customTitle,
+          s.lastPrompt || '',
+          Number(s.turns || 1),
+          Number(s.sizeBytes || 0),
+          Number(s.updatedAt || now)
+        );
+      }
+    }
+    // Sessions that turned out to be headless runs (title generators, scripted checks) leave the sidebar
+    for (const sid of (Array.isArray(parsed.skipped) ? parsed.skipped : [])) {
+      stmtDeleteScannedSession.run(node.id, String(sid));
+    }
+    stmtUpsertNodeStatus.run(node.id, 1, now);
+  });
+  st.fp = String(parsed.fingerprint || '');
+  st.fpKey = `${node.sshHost}|${resolvedRoot}`;
+  return true;
 }
 
-let sqliteSyncInFlight = null;
+// One scan per node at a time; scanNode(id, { fresh: true }) wants a result that started after the call
+const scanNode = sessionScan.createSingleFlight(async (nodeId) => {
+  const node = loadNodes().find((n) => n.id === nodeId);
+  if (!node) return false;
+  return syncSingleNodeToSqlite(node, loadCustomSessionTitles());
+});
+
 let lastSqliteSyncAt = 0;
 
-async function syncAllNodesToSqlite() {
-  if (sqliteSyncInFlight) return sqliteSyncInFlight;
-  sqliteSyncInFlight = (async () => {
-    try {
-      const customTitles = loadCustomSessionTitles();
-      const nodes = loadNodes();
-      await Promise.all(nodes.map((n) => syncSingleNodeToSqlite(n, customTitles)));
-      lastSqliteSyncAt = Date.now();
-    } catch {} finally {
-      sqliteSyncInFlight = null;
-    }
-  })();
-  return sqliteSyncInFlight;
+async function syncAllNodesToSqlite({ fresh = false } = {}) {
+  let ids = [];
+  try { ids = loadNodes().map((n) => n.id); } catch {}
+  await Promise.all(ids.map((id) => scanNode(id, { fresh }).catch(() => false)));
+  lastSqliteSyncAt = Date.now();
+}
+
+// Whether the page is in front, in the background or closed, from the cadence of its /api/status polls
+// (every 4 s in front, every 15 s otherwise)
+const uiStatusPolls = [];
+function noteUiStatusPoll() {
+  uiStatusPolls.push(Date.now());
+  if (uiStatusPolls.length > 4) uiStatusPolls.shift();
+}
+function currentUiMode() {
+  return sessionScan.uiModeFrom(uiStatusPolls, Date.now());
+}
+
+// A finished turn: rescan that node soon (at most once per 15 s per node from this path)
+const activityScanTimers = new Map();
+const lastActivityScanAt = new Map();
+function scanNodeAfterActivity(nodeId) {
+  if (!nodeId || activityScanTimers.has(nodeId)) return;
+  const delay = Math.max(4000, (lastActivityScanAt.get(nodeId) || 0) + 15000 - Date.now());
+  activityScanTimers.set(nodeId, setTimeout(() => {
+    activityScanTimers.delete(nodeId);
+    lastActivityScanAt.set(nodeId, Date.now());
+    scanNode(nodeId, { fresh: true }).catch(() => {});
+  }, delay));
+}
+
+// Background scan: each node on its own clock, 15 s while the page is in front, 60 s in the background,
+// 5 min when nobody looks; a failing node backs off (session-scan.js nextScanDelay)
+function scanTick() {
+  const mode = currentUiMode();
+  const now = Date.now();
+  let nodes = [];
+  try { nodes = loadNodes(); } catch {}
+  for (const n of nodes) {
+    if (scanNode.running(n.id)) continue;
+    const st = scanStateFor(n.id);
+    if (now - st.lastAttemptAt < sessionScan.nextScanDelay({ mode, fails: st.fails })) continue;
+    st.lastAttemptAt = now;
+    scanNode(n.id).catch(() => {});
+  }
 }
 
 function readTreeFromSqlite() {
@@ -954,20 +1099,23 @@ function readTreeFromSqlite() {
   const statusRows = workbenchDb.prepare('SELECT node_id, online, last_sync_at FROM node_status').all();
   const statusMap = new Map(statusRows.map((r) => [r.node_id, r]));
 
-  // Ensure every node's local root & subdirs are present in SQLite
-  for (const n of nodes) {
-    ensureNodeLocalDirAndSymlink(n);
-    const remoteRoot = (n.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-    upsertProjectInSqlite(n, remoteRoot, `${n.localWorkAlias} (主工作区)`, 0);
-    try {
-      const entries = fs.readdirSync(n.localWorkDir, { withFileTypes: true });
-      for (const e of entries) {
-        if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'uploads') {
-          upsertProjectInSqlite(n, `${remoteRoot}/${e.name}`, e.name, 0);
-        }
+  // Ensure every node's local root & subdirs are present in SQLite (one transaction)
+  try {
+    inDbTransaction(() => {
+      for (const n of nodes) {
+        const remoteRoot = (n.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
+        upsertProjectInSqlite(n, remoteRoot, `${n.localWorkAlias} (主工作区)`, 0);
+        try {
+          const entries = fs.readdirSync(n.localWorkDir, { withFileTypes: true });
+          for (const e of entries) {
+            if (e.isDirectory() && isProjectDirName(e.name)) {
+              upsertProjectInSqlite(n, `${remoteRoot}/${e.name}`, e.name, 0);
+            }
+          }
+        } catch {}
       }
-    } catch {}
-  }
+    });
+  } catch {}
 
   const projectRows = workbenchDb.prepare(`
     SELECT key, node_id, path, local_path, name, pinned_visible, updated_at
@@ -1086,10 +1234,8 @@ function readTreeFromSqlite() {
   };
 }
 
-// Background SQLite sync daemon (every 10 seconds, non-blocking)
-setInterval(() => {
-  syncAllNodesToSqlite().catch(() => {});
-}, 10000);
+// Background SQLite sync (adaptive per node, see scanTick)
+setInterval(scanTick, 2000);
 syncAllNodesToSqlite().catch(() => {});
 
 // ============================================================================
@@ -1116,11 +1262,13 @@ function getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId,
   registerSessionInSqlite({ id: sid, nodeId: node.id, cwd: targetCwd, title });
 
   const launcherScript = path.join(__dirname, 'native-ssh-session.sh');
-  const ptyProc = pty.spawn('/bin/bash', [launcherScript, String(tabId), targetCwd, targetSshHost], {
+  const requestedPtyCwd = node.localWorkDir || LOCAL_WORK_DIR;
+  const routeArgsFile = targetSshHost && targetSshHost === node.sshHost ? routeSelector.argsFileFor(node) : '';
+  const ptyProc = pty.spawn('/bin/bash', [launcherScript, String(tabId), targetCwd, targetSshHost, routeArgsFile], {
     name: 'xterm-256color',
     cols: 120,
     rows: 36,
-    cwd: node.localWorkDir || LOCAL_WORK_DIR,
+    cwd: fs.existsSync(requestedPtyCwd) ? requestedPtyCwd : BASE_TAKT_DIR,
     env: {
       ...process.env,
       TERM: 'xterm-256color',
@@ -1178,14 +1326,21 @@ function getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId,
         try { ws.send(msg); } catch {}
       }
     }
-    activePtyTabs.delete(tabId);
+    // the tab may have been closed and reopened meanwhile: never drop its replacement from the map
+    if (activePtyTabs.get(tabId) === tabObj) activePtyTabs.delete(tabId);
   });
+  // node-pty rethrows read errors other than EIO unless someone listens
+  try {
+    if (typeof ptyProc.on === 'function') ptyProc.on('error', (err) => logServerError(`pty ${tabId}`, err));
+  } catch {}
 
   activePtyTabs.set(tabId, tabObj);
   return tabObj;
 }
 
 function sanitizeTmuxSessionId(tabId) {
+  const alias = tmuxAliases.get(tabId);
+  if (alias) return alias;
   const safe = String(tabId || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 28) || 'main';
   return `takt_${safe}`;
 }
@@ -1195,9 +1350,11 @@ function closePtyTab(tabId, explicitNodeId) {
   const node = getNodeById(explicitNodeId || (tab && tab.nodeId));
   const targetHost = (tab && tab.sshHost) || (node && node.sshHost) || '';
   const tmuxSess = sanitizeTmuxSessionId(tabId);
+  tmuxAliases.delete(tabId);
   chatHub.closeTab(tabId, (node && node.id) || explicitNodeId || '');
   if (targetHost) {
     runCmd('ssh', [
+      ...sshArgsFor(node && node.sshHost === targetHost ? node : targetHost, { mux: true }),
       '-o', 'ConnectTimeout=3',
       '-o', 'ClearAllForwardings=yes',
       targetHost,
@@ -1220,6 +1377,11 @@ function closePtyTab(tabId, explicitNodeId) {
 // ============================================================================
 // 3. Multi-Node Session File Browser & Preview Helpers (Mac Local Path Priority)
 // ============================================================================
+// "<WORKSPACE_LINK_DIR>/<alias>" path of a node's local work dir, or '' when no link dir is configured
+function nodeDocAliasBase(node) {
+  return WORKSPACE_LINK_DIR ? path.join(WORKSPACE_LINK_DIR, (node && node.localWorkAlias) || 'work') : '';
+}
+
 function inferNodeFromPathOrId(inputPath = '', nodeId = '') {
   const nodes = loadNodes();
   const raw = String(inputPath || '').trim();
@@ -1229,8 +1391,8 @@ function inferNodeFromPathOrId(inputPath = '', nodeId = '') {
     if (n.localWorkDir && (raw === n.localWorkDir || raw.startsWith(n.localWorkDir + '/'))) {
       return n;
     }
-    const docAliasDir = path.join(KOREA_WORKSPACE_DIR, n.localWorkAlias || 'work');
-    if (raw === docAliasDir || raw.startsWith(docAliasDir + '/')) {
+    const docAliasDir = nodeDocAliasBase(n);
+    if (docAliasDir && (raw === docAliasDir || raw.startsWith(docAliasDir + '/'))) {
       return n;
     }
   }
@@ -1245,17 +1407,17 @@ function mapRemoteCwdToLocal(remoteCwd = '/root/work', nodeId = '') {
   const node = inferNodeFromPathOrId(remoteCwd, nodeId);
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  const docAliasBase = path.join(KOREA_WORKSPACE_DIR, node.localWorkAlias || 'work');
+  const docAliasBase = nodeDocAliasBase(node);
 
   const clean = String(remoteCwd || remoteBase).trim().replace(/\/+$/, '') || remoteBase;
-  if (clean === localBase || clean === remoteBase || clean === docAliasBase) {
+  if (clean === localBase || clean === remoteBase || (docAliasBase && clean === docAliasBase)) {
     return localBase;
   }
   if (clean.startsWith(localBase + '/')) {
     const resolved = path.resolve(clean);
     if (resolved.startsWith(localBase)) return resolved;
   }
-  if (clean.startsWith(docAliasBase + '/')) {
+  if (docAliasBase && clean.startsWith(docAliasBase + '/')) {
     const rel = clean.slice(docAliasBase.length + 1);
     const resolved = path.resolve(localBase, rel);
     if (resolved.startsWith(localBase)) return resolved;
@@ -1287,8 +1449,8 @@ function cwdMapsToLocal(cwd, node) {
   if (!clean || !clean.startsWith('/')) return true;
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  const docAliasBase = path.join(KOREA_WORKSPACE_DIR, node.localWorkAlias || 'work');
-  return [localBase, remoteBase, docAliasBase, '/root/work'].some((b) => clean === b || clean.startsWith(`${b}/`));
+  const docAliasBase = nodeDocAliasBase(node);
+  return [localBase, remoteBase, docAliasBase, '/root/work'].filter(Boolean).some((b) => clean === b || clean.startsWith(`${b}/`));
 }
 
 function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work', nodeId = '') {
@@ -1304,7 +1466,7 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
   const node = inferNodeFromPathOrId(raw || sessionCwd, nodeId);
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-  const docAliasBase = path.join(KOREA_WORKSPACE_DIR, node.localWorkAlias || 'work');
+  const docAliasBase = nodeDocAliasBase(node);
 
   let remotePath = '';
   let localPath = '';
@@ -1313,7 +1475,7 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
     localPath = path.resolve(raw);
     const rel = localPath.slice(localBase.length).replace(/^\/+/, '');
     remotePath = rel ? `${remoteBase}/${rel}` : remoteBase;
-  } else if (raw === docAliasBase || raw.startsWith(docAliasBase + '/')) {
+  } else if (docAliasBase && (raw === docAliasBase || raw.startsWith(docAliasBase + '/'))) {
     const rel = raw.slice(docAliasBase.length).replace(/^\/+/, '');
     localPath = path.resolve(localBase, rel);
     remotePath = rel ? `${remoteBase}/${rel}` : remoteBase;
@@ -1325,7 +1487,8 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
     const rel = raw.slice('/root/work'.length).replace(/^\/+/, '');
     localPath = path.resolve(localBase, rel);
     remotePath = rel ? `${remoteBase}/${rel}` : remoteBase;
-  } else if (raw.startsWith('/Users/will/')) {
+  } else if (raw.startsWith(`${HOME_DIR}/`) && !remoteBase.startsWith(`${HOME_DIR}/`)) {
+    // A file in this machine's home folder (unless the node's work dir uses the same home path, e.g. /root)
     localPath = path.resolve(raw);
     remotePath = localPath;
   } else if (raw.startsWith('/')) {
@@ -1493,71 +1656,142 @@ const MIME_MAP = {
 // ============================================================================
 // 4. Bottom Status Bar Aggregator (Multi-Node SSH + Tailscale + MCP + Syncthing)
 // ============================================================================
-async function getCombinedSystemStatus() {
-  let mcpData = null;
+// Local Tailscale address: utun interfaces are free to read; the CLI is asked at most once a minute
+let localTailscaleCache = { at: 0, ok: false, ip: '' };
+async function localTailscaleState() {
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2000);
-    const res = await fetch('http://127.0.0.1:18765/system-status', { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      mcpData = await res.json();
-    }
-  } catch {}
-
-  let localTailscaleOk = false;
-  let localTailscaleIp = '';
-  try {
-    const nets = os.networkInterfaces();
-    for (const [ifName, addrs] of Object.entries(nets)) {
+    for (const [ifName, addrs] of Object.entries(os.networkInterfaces())) {
       if (!ifName.startsWith('utun') || !Array.isArray(addrs)) continue;
       const v4 = addrs.find((a) => a.family === 'IPv4' && /^100\.\d+\.\d+\.\d+$/.test(a.address));
-      if (v4) {
-        localTailscaleOk = true;
-        localTailscaleIp = v4.address;
-        break;
-      }
-    }
-    if (!localTailscaleOk) {
-      const tsBin = fs.existsSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale')
-        ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
-        : 'tailscale';
-      const tsRes = await runCmd(tsBin, ['ip', '-4'], 1500);
-      const candidate = (tsRes.stdout || '')
-        .split('\n')
-        .map((l) => l.trim())
-        .find((l) => /^100\.\d+\.\d+\.\d+$/.test(l));
-      if (candidate) {
-        localTailscaleOk = true;
-        localTailscaleIp = candidate;
-      }
+      if (v4) return { ok: true, ip: v4.address };
     }
   } catch {}
+  if (Date.now() - localTailscaleCache.at < 60000) return localTailscaleCache;
+  localTailscaleCache = { at: Date.now(), ok: false, ip: '' };
+  try {
+    const tsBin = fs.existsSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale')
+      ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+      : 'tailscale';
+    const tsRes = await runCmd(tsBin, ['ip', '-4'], 1500);
+    const candidate = (tsRes.stdout || '')
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => /^100\.\d+\.\d+\.\d+$/.test(l));
+    if (candidate) localTailscaleCache = { at: Date.now(), ok: true, ip: candidate };
+  } catch {}
+  return localTailscaleCache;
+}
 
-  const nodesStatus = mcpData?.nodesStatus || {};
+async function fetchMcpStatus(timeoutMs = 2000) {
+  try {
+    const res = await fetch(`${MCP_URL}/system-status`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (res.ok) {
+      const data = await res.json();
+      mcpStatusCache = { at: Date.now(), data };
+      return data;
+    }
+  } catch {}
+  return null;
+}
+
+function safeRouteSnapshot() {
+  try { return routeSelector.snapshot(); } catch { return null; }
+}
+
+/**
+ * Is the node reachable over SSH, from the workbench's own signals (session-scan.js decideNodeOnline): the
+ * sidebar scan, the route selector's probe of the current route and, when the MCP server answers, its probe.
+ * null = no fresh signal at all.
+ */
+function nodeOnlineFor(node, { routeSnap = null, mcpData = null, now = Date.now() } = {}) {
+  const scan = nodeScanState.get(node.id) || null;
+  const rEntry = routeSnap && Array.isArray(routeSnap.nodes) ? routeSnap.nodes.find((x) => x.nodeId === node.id) : null;
+  const cur = rEntry && Array.isArray(rEntry.candidates) ? rEntry.candidates.find((c) => c.current) : null;
+  const route = cur && cur.lastAt ? { lastAt: cur.lastAt, ok: cur.lastOk, consecFails: cur.consecFails } : null;
+  const m = mcpData && mcpData.nodesStatus ? mcpData.nodesStatus[node.id] : null;
+  const mcp = m ? { at: Number(m.probedAt || mcpData.updatedAt || 0), online: Boolean(m.online) } : null;
+  let fallback = null;
+  try {
+    const row = workbenchDb.prepare('SELECT online FROM node_status WHERE node_id = ?').get(node.id);
+    if (row) fallback = Number(row.online) === 1;
+  } catch {}
+  return sessionScan.decideNodeOnline({ scan, route, mcp, now, fallback });
+}
+
+// Same answer for the background loops (session reaper, usage probe): unknown counts as reachable
+function isNodeReachable(nodeId) {
+  try {
+    const node = loadNodes().find((n) => n.id === nodeId);
+    if (!node) return true;
+    const mcpData = Date.now() - mcpStatusCache.at < 60000 ? mcpStatusCache.data : null;
+    const v = nodeOnlineFor(node, { routeSnap: safeRouteSnapshot(), mcpData });
+    return v === null ? true : v;
+  } catch {
+    return true;
+  }
+}
+
+async function getCombinedSystemStatus() {
+  const [mcpData, localTs] = await Promise.all([fetchMcpStatus(), localTailscaleState()]);
+  const now = Date.now();
+  const routeSnap = safeRouteSnapshot();
+  const mcpNodes = (mcpData && mcpData.nodesStatus) || {};
+
+  // One entry per enabled node; reachability is the workbench's own, MCP data only adds the MCP fields
+  const nodesStatus = {};
+  for (const n of loadNodes().filter((x) => x.enabled !== false && x.sshHost)) {
+    const m = mcpNodes[n.id] || null;
+    const online = nodeOnlineFor(n, { routeSnap, mcpData, now }) === true;
+    const rEntry = routeSnap && Array.isArray(routeSnap.nodes) ? routeSnap.nodes.find((x) => x.nodeId === n.id) : null;
+    const cur = rEntry && Array.isArray(rEntry.candidates) ? rEntry.candidates.find((c) => c.current) : null;
+    const tunnel = m ? String(m.tunnel || (m.mcpOk ? 'ok' : 'unknown')) : 'unknown';
+    const healing = Boolean(m && m.healing);
+    nodesStatus[n.id] = {
+      id: n.id,
+      name: n.name || n.id,
+      badge: n.badge || n.id,
+      sshHost: n.sshHost,
+      online,
+      // MCP tunnel of this node: null while the MCP server has no answer for it
+      mcpOk: m ? (m.mcpOk == null ? null : Boolean(m.mcpOk)) : null,
+      tunnel,
+      healing,
+      // a heal can help: the tunnel failed (settled, not one slow ping) and the node itself is reachable
+      needsHeal: Boolean(online && m && m.needsHeal && !healing),
+      lastHealAt: (m && m.lastHealAt) || 0,
+      edaOk: Boolean(m && m.edaOk),
+      egressIp: (m && m.egressIp) || '',
+      processCount: Number((m && m.processCount) || 0),
+      // TCP connect time of the current route (route selector), else the MCP probe's estimate
+      pingMs: cur && cur.p50 != null ? cur.p50 : (m && m.pingMs != null ? m.pingMs : null),
+      tailscaleOk: Boolean(m && m.tailscaleOk),
+      tailscaleIp: (m && m.tailscaleIp) || '',
+      lastScanAt: (nodeScanState.get(n.id) || {}).lastOkAt || 0,
+    };
+  }
   const nodeEntries = Object.values(nodesStatus);
-  const onlineNodeEntries = nodeEntries.filter((n) => n && n.online);
-  const anyNodeOnline = onlineNodeEntries.length > 0 || Boolean(mcpData?.remoteCli?.online);
-  const anyMcpOk = nodeEntries.some((n) => n && n.mcpOk) || Boolean(mcpData?.mcpStatus?.ok);
-  const totalCliProcs = nodeEntries.reduce((acc, n) => acc + Number(n?.processCount || 0), 0) || (mcpData?.remoteCli?.processCount ?? activePtyTabs.size);
-  const bestPing = onlineNodeEntries.length > 0
-    ? Math.min(...onlineNodeEntries.map((n) => Number(n.pingMs || 999)))
-    : (mcpData?.mcpStatus?.pingMs || null);
+  const onlineNodeEntries = nodeEntries.filter((n) => n.online);
+  const anyNodeOnline = onlineNodeEntries.length > 0;
+  const anyMcpOk = nodeEntries.some((n) => n.mcpOk === true);
+  const failedHosts = onlineNodeEntries.filter((n) => n.mcpOk === false).map((n) => n.sshHost || n.id);
+  const healthyHosts = nodeEntries.filter((n) => n.mcpOk === true).map((n) => n.sshHost || n.id);
+  const totalCliProcs = nodeEntries.reduce((acc, n) => acc + n.processCount, 0) || (mcpData?.remoteCli?.processCount ?? activePtyTabs.size);
+  const pings = onlineNodeEntries.map((n) => n.pingMs).filter((v) => Number.isFinite(v));
+  const bestPing = pings.length ? Math.min(...pings) : null;
   const activeHostSummary = onlineNodeEntries.length > 0
     ? onlineNodeEntries.map((n) => n.sshHost).join('+')
-    : ((loadNodes().find((n) => n.enabled && n.sshHost) || loadNodes()[0] || {}).sshHost || '');
-  const egressIp = onlineNodeEntries[0]?.egressIp || mcpData?.remoteCli?.egressIp || '210.121.44.96';
-  const remoteTailscaleOk = Boolean(mcpData?.remoteCli?.tailscaleOk);
-  const remoteTailscaleIp = mcpData?.remoteCli?.tailscaleIp || '';
+    : ((nodeEntries[0] || loadNodes()[0] || {}).sshHost || '');
+  const firstOnlineWithMcp = onlineNodeEntries.find((n) => n.egressIp || n.tailscaleOk) || null;
+  const egressIp = (firstOnlineWithMcp && firstOnlineWithMcp.egressIp) || mcpData?.remoteCli?.egressIp || '';
+  const remoteTailscaleOk = Boolean((firstOnlineWithMcp && firstOnlineWithMcp.tailscaleOk) || mcpData?.remoteCli?.tailscaleOk);
+  const remoteTailscaleIp = (firstOnlineWithMcp && firstOnlineWithMcp.tailscaleIp) || mcpData?.remoteCli?.tailscaleIp || '';
 
   return {
     ok: true,
     ssh: {
       online: anyNodeOnline,
       host: activeHostSummary,
-      ingressIp: '210.126.238.129',
       egressIp,
-      egressLocked: egressIp === '210.121.44.96',
       pingMs: bestPing,
       remoteCliProcesses: totalCliProcs,
       activeWorkbenchTabs: activePtyTabs.size,
@@ -1565,18 +1799,22 @@ async function getCombinedSystemStatus() {
       totalNodesCount: nodeEntries.length || 1,
     },
     nodesStatus,
+    // nodes whose MCP tunnel should be healed (POST /api/heal?nodes=...)
+    healNodes: nodeEntries.filter((n) => n.needsHeal).map((n) => n.id),
     tailscale: {
-      ok: remoteTailscaleOk || localTailscaleOk,
+      ok: remoteTailscaleOk || localTs.ok,
       remoteDaemonActive: remoteTailscaleOk,
       remoteIp: remoteTailscaleIp,
-      localIp: localTailscaleIp,
+      localIp: localTs.ip,
     },
     mcp: {
       ok: anyMcpOk,
-      localHttpOk: Boolean(mcpData?.mcpStatus?.localMcpOk),
-      remoteTunnelOk: anyMcpOk || Boolean(mcpData?.mcpStatus?.remoteTunnelOk),
+      localHttpOk: Boolean(mcpData),
+      remoteTunnelOk: anyMcpOk,
       edaBridgeOk: Boolean(mcpData?.mcpStatus?.edaBridgeOk),
       tools: mcpData?.mcpStatus?.tools || 23,
+      failedHosts,
+      healthyHosts,
     },
     syncthing: {
       ok: Boolean(mcpData?.diskSync?.connected) || (mcpData?.diskSync?.inSyncFiles > 0),
@@ -1588,7 +1826,9 @@ async function getCombinedSystemStatus() {
       needBytes: mcpData?.diskSync?.needBytes || 0,
     },
     healing: Boolean(mcpData?.healing),
-    timestamp: Date.now(),
+    // current SSH route + p50 per node id: { route, label, p50, relayed, mode }
+    routes: routeSelector.statusMap(),
+    timestamp: now,
   };
 }
 
@@ -1705,12 +1945,8 @@ if mode == "meta":
         res["usageError"] = err if res["usage"] else "no-cache"
 
     if "models" in want:
-        res["models"] = [
-            {"id": "default", "name": "Default (CLI 默认)", "line": "", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-            {"id": "opus", "name": "Opus", "line": "opus", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-            {"id": "sonnet", "name": "Sonnet", "line": "sonnet", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-            {"id": "haiku", "name": "Haiku", "line": "haiku", "efforts": ["low", "medium", "high"]},
-        ]
+        known = cj.get("additionalModelCostsCache")
+        res["modelIds"] = [k for k in known if isinstance(k, str)][:200] if isinstance(known, dict) else []
         extra = cj.get("additionalModelOptionsCache")
         res["extraModels"] = [
             {"id": o.get("value"), "name": o.get("label") or o.get("value"), "description": o.get("description") or ""}
@@ -1784,19 +2020,18 @@ function buildDocktermRemotePy(cfg) {
   return DOCKTERM_REMOTE_PY.replace('CFG_B64', JSON.stringify(cfgB64));
 }
 
-// One multiplexed SSH connection per node for metadata/file/transcript reads
+// Options of metadata/file/transcript reads; they share the node's background connection through
+// sshArgsFor(node, { mux: true }), which goes first (ssh uses the first value of an option)
 const DOCKTERM_SSH_OPTS = [
   '-o', 'ConnectTimeout=4',
   '-o', 'BatchMode=yes',
-  '-o', 'ControlMaster=auto',
-  '-o', 'ControlPath=/tmp/takt-chat-mux-%r@%h:%p',
-  '-o', 'ControlPersist=120s',
   '-o', 'ClearAllForwardings=yes',
 ];
 
 async function runDocktermRemotePy(host, cfg, timeoutMs) {
   const b64 = Buffer.from(buildDocktermRemotePy(cfg), 'utf8').toString('base64');
   const r = await runCmd('ssh', [
+    ...sshArgsFor(host, { mux: true }),
     ...DOCKTERM_SSH_OPTS,
     host,
     `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`,
@@ -1812,32 +2047,101 @@ async function runDocktermRemotePy(host, cfg, timeoutMs) {
 const chatHub = createChatHub({
   getNodeById,
   runCmd,
-  sshOpts: DOCKTERM_SSH_OPTS,
+  sshOpts: DOCKTERM_SSH_OPTS, // a list: the chat code adds sshArgsFor(host) itself
   sanitizeTmuxSessionId,
   activePtyTabs,
+  launchGuard: (args) => sessionLife.launchGuard(args),
+  snapshotCache: createSnapshotCache({ dir: path.join(BASE_TAKT_DIR, 'chat-cache') }),
   onSessionActivity: ({ nodeId, cwd, sessionId, title }) => {
     try {
       registerSessionInSqlite({ id: sessionId, nodeId, cwd, title });
     } catch {}
+    // a finished turn may carry a new title (ai-title) or prompt: refresh that node's sidebar soon
+    try { scanNodeAfterActivity(getNodeById(nodeId).id); } catch {}
   },
 });
+
+// Node memory + idle takt_* sessions (session-reaper.js) and one running Claude per conversation (conversation-guard.js)
+const sessionLife = createSessionLife({
+  db: workbenchDb,
+  loadNodes,
+  getNodeById,
+  runCmd,
+  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
+  activePtyTabs,
+  getChatHub: () => chatHub,
+  sanitizeTmuxSessionId,
+  aliases: tmuxAliases,
+  // reachability from the workbench's own signals (scan, route probe, MCP probe), see nodeOnlineFor()
+  isNodeOnline: (id) => isNodeReachable(id),
+  sendJson: (...a) => sendJson(...a),
+  readJsonBody: (...a) => readJsonBody(...a),
+});
+sessionLife.start();
+
+// Live state of every takt_* session (asking / working / idle / done-unread) + desktop notifications (session-state.js)
+let customTitlesCache = { mtimeMs: -1, map: {} };
+function customTitlesMap() {
+  let mtimeMs = 0;
+  try { mtimeMs = fs.statSync(SESSION_TITLES_FILE).mtimeMs; } catch {}
+  if (mtimeMs !== customTitlesCache.mtimeMs) customTitlesCache = { mtimeMs, map: mtimeMs ? loadCustomSessionTitles() : {} };
+  return customTitlesCache.map;
+}
+// conversations whose Claude runs are read ahead, so opening one shows it at once
+const chatPreloader = createChatPreloader({ warm: chatHub.warm, keep: chatHub.keepWarm });
+const sessionState = createSessionState({
+  onRound: chatPreloader.onRound,
+  loadNodes,
+  runCmd,
+  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
+  routeStatus: () => routeSelector.snapshot().nodes,
+  openTabsOnNode: (nodeId) => sessionLife.openTabsOnNode(nodeId),
+  aliasEntries: () => tmuxAliases.entries(),
+  tmuxNameOf: sanitizeTmuxSessionId,
+  userTitleFor: ({ conversationId, tabIds }) => {
+    const map = customTitlesMap();
+    for (const id of [conversationId, ...(tabIds || [])]) if (id && map[id]) return map[id];
+    return '';
+  },
+  reaper: sessionLife.reaper,
+  settingsFile: path.join(BASE_TAKT_DIR, 'notify.json'),
+  port: PORT,
+  // TAKT_NOTIFY=0: no desktop notifications (dev / test instances)
+  ...(process.env.TAKT_NOTIFY === '0' ? { notifyExec: (cmd, args, cb) => cb(null) } : {}),
+  sendJson: (...a) => sendJson(...a),
+  readJsonBody: (...a) => readJsonBody(...a),
+});
+sessionState.start();
 
 // Claude usage per account: Claude Code's own /usage, run in a hidden tmux on each node (see usage-probe.js)
 const usagePoller = createUsagePoller({
   loadNodes,
   runCmd,
   configFile: path.join(BASE_TAKT_DIR, 'usage.json'),
+  // no probe (it starts a Claude) while the node is short of memory
+  shouldSkipNode: (id) => sessionLife.isMemoryLow(id),
   // offline machines are skipped (unknown = try)
-  isNodeOnline: (id) => {
-    try {
-      const row = workbenchDb.prepare('SELECT online FROM node_status WHERE node_id = ?').get(id);
-      return !row || Number(row.online) === 1;
-    } catch {
-      return true;
-    }
-  },
+  // reachability from the workbench's own signals (scan, route probe, MCP probe), see nodeOnlineFor()
+  isNodeOnline: (id) => isNodeReachable(id),
 });
 usagePoller.start();
+
+// 项目流转: copy / move a project (and its Claude transcripts) between nodes, see project-transfer.js
+const projectTransfer = createProjectTransfer({
+  getNode: (id) => loadNodes().find((n) => n.id === id) || null,
+  // route selection (direct / Tailscale) without the shared background master: transfers are long bulk streams
+  sshArgsFor: (node) => [...routeSelector.sshArgsFor(node), node.sshHost],
+  registerProject: (node, remotePath) => upsertProjectInSqlite(node, remotePath, path.basename(remotePath), 1),
+  markProjectRemoved: (node, remotePath) => {
+    const clean = normalizeToTopProjectPath(node, remotePath);
+    if (clean !== remotePath) return; // a sub-directory moved away: its project stays
+    const now = Date.now();
+    workbenchDb.prepare('UPDATE projects SET deleted = 1, pinned_visible = 0, updated_at = ? WHERE key = ?').run(now, `${node.id}::${clean}`);
+    workbenchDb.prepare('UPDATE sessions SET deleted = 1, updated_at = ? WHERE node_id = ? AND project_path = ?').run(now, node.id, clean);
+  },
+  refreshNode: (node) => syncSingleNodeToSqlite(node, loadCustomSessionTitles()),
+  log: (msg) => console.log(`[transfer] ${msg}`),
+});
 
 // ============================================================================
 // 4C. Local copies on the Mac: remote files, inline chat images, Claude usage/models
@@ -1866,7 +2170,8 @@ function formatByteSize(n) {
 // Paths that already live on this Mac (never fetched from a node)
 function isLocalMacPath(p) {
   const s = String(p || '');
-  return s.startsWith('/Users/') || s === BASE_TAKT_DIR || s.startsWith(`${BASE_TAKT_DIR}/`) || s.startsWith(`${KOREA_WORKSPACE_DIR}/`);
+  return s.startsWith('/Users/') || s === BASE_TAKT_DIR || s.startsWith(`${BASE_TAKT_DIR}/`)
+    || Boolean(WORKSPACE_LINK_DIR && s.startsWith(`${WORKSPACE_LINK_DIR}/`));
 }
 
 function remoteShellPath(p) {
@@ -1893,7 +2198,7 @@ function streamSshToFile(host, command, filePath, timeoutMs) {
       try { fs.closeSync(fd); } catch {}
       resolve(ok);
     };
-    const child = spawn('ssh', [...DOCKTERM_SSH_OPTS, host, command], {
+    const child = spawn('ssh', [...sshArgsFor(host, { mux: true }), ...DOCKTERM_SSH_OPTS, host, command], {
       env: {
         ...process.env,
         PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
@@ -1953,7 +2258,7 @@ async function ensureRemoteFileCopy(node, remotePath, maxBytes = REMOTE_PREVIEW_
 
   const job = (async () => {
     const q = remoteShellPath(rp);
-    const st = await runCmd('ssh', [...DOCKTERM_SSH_OPTS, node.sshHost, `stat -L -c '%s %Y %F' -- ${q}`], 8000);
+    const st = await runCmd('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, `stat -L -c '%s %Y %F' -- ${q}`], 8000);
     const m = (st.stdout.trim().split('\n').pop() || '').match(/^(\d+) (\d+) (.+)$/);
     if (st.exitCode !== 0 || !m) return { ok: false, error: `Mac 本地和节点 ${node.badge || node.id} 上都没有找到这个文件`, missing: true };
     const size = Number(m[1]);
@@ -2123,7 +2428,7 @@ function uploadChatAttachment(node, cwd, rawName, stream, size) {
       clearTimeout(timer);
       resolve(r);
     };
-    const child = spawn('ssh', [...DOCKTERM_SSH_OPTS, node.sshHost, cmd], {
+    const child = spawn('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, cmd], {
       env: {
         ...process.env,
         PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
@@ -2191,7 +2496,7 @@ async function fetchClaudeMeta({ nodeId, cwd, parts, force }) {
       error = '无法连接节点';
     } else {
       if (need.includes('usage')) c.usage = { at: now, data: { usage: raw.usage || null, error: raw.usageError || '', plan: raw.plan || '' } };
-      if (need.includes('models')) c.models = { at: now, data: { models: Array.isArray(raw.models) ? raw.models : [], extraModels: Array.isArray(raw.extraModels) ? raw.extraModels : [], error: '' } };
+      if (need.includes('models')) c.models = { at: now, data: { models: modelList(raw.modelIds), extraModels: Array.isArray(raw.extraModels) ? raw.extraModels : [], error: '' } };
       if (need.includes('commands')) c.commandsByCwd.set(cleanCwd, { at: now, commands: Array.isArray(raw.commands) ? raw.commands : [] });
       if (need.includes('current')) settings = raw.settings || null;
     }
@@ -2219,13 +2524,33 @@ async function fetchClaudeMeta({ nodeId, cwd, parts, force }) {
 // ============================================================================
 // 5. HTTP & WebSocket Server
 // ============================================================================
+// Request bodies above this are dropped (uploads arrive as base64 JSON; several copies live in memory at once)
+const MAX_JSON_BODY_BYTES = 128 * 1024 * 1024;
 function readJsonBody(req) {
   return new Promise((resolve) => {
-    let body = '';
-    req.on('data', (c) => { body += c.toString(); });
-    req.on('end', () => {
-      try { resolve(JSON.parse(body || '{}')); } catch { resolve({}); }
+    const body = createUtf8Collector();
+    let bytes = 0;
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      resolve(v);
+    };
+    req.on('data', (c) => {
+      if (done) return;
+      bytes += c.length;
+      if (bytes > MAX_JSON_BODY_BYTES) {
+        finish({});
+        try { req.destroy(); } catch {}
+        return;
+      }
+      body.push(c);
     });
+    req.on('end', () => {
+      try { finish(JSON.parse(body.end() || '{}')); } catch { finish({}); }
+    });
+    req.on('error', () => finish({}));
+    req.on('aborted', () => finish({}));
   });
 }
 
@@ -2328,13 +2653,26 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // API: node memory / takt_* sessions / one Claude per conversation (session-life.js)
+    if (u.pathname.startsWith('/api/sessions-health') || u.pathname.startsWith('/api/nodes/')) {
+      if (await sessionLife.handleHttp(req, res, u)) return;
+    }
+
+    // API: live session states (snapshot + SSE), viewed / focus reports, notification settings (session-state.js)
+    if (u.pathname.startsWith('/api/session-state') || u.pathname === '/api/ui/focus') {
+      if (await sessionState.handleHttp(req, res, u)) return;
+    }
+
     // API: Get Multi-Node Projects & Conversations Tree + Active Tabs (Served from Local SQLite in <1ms)
     if (req.method === 'GET' && u.pathname === '/api/tree') {
+      // Served from SQLite; the background scan keeps it current (scanTick). ?sync=1 waits for a scan that
+      // started after the request (joined with any running one), at most ~10 s.
       const forceSync = u.searchParams.get('sync') === '1';
       if (forceSync || lastSqliteSyncAt === 0) {
-        await syncAllNodesToSqlite();
-      } else if (Date.now() - lastSqliteSyncAt > 6000) {
-        syncAllNodesToSqlite().catch(() => {});
+        await Promise.race([
+          syncAllNodesToSqlite({ fresh: forceSync }),
+          new Promise((r) => setTimeout(r, forceSync ? 10000 : 7000)),
+        ]);
       }
       const tree = readTreeFromSqlite();
       const openTabs = Array.from(activePtyTabs.values()).map((t) => ({
@@ -2351,7 +2689,7 @@ const server = http.createServer(async (req, res) => {
         mode: t.mode,
         createdAt: t.createdAt,
       }));
-      sendJson(res, 200, { ...tree, ...readTagsFromSqlite(), openTabs });
+      sendJson(res, 200, { ...tree, ...readTagsFromSqlite(), openTabs, ...sessionLife.treeExtras() });
       return;
     }
 
@@ -2452,8 +2790,9 @@ const server = http.createServer(async (req, res) => {
       saveNodes(nodes);
       const prov = await provisionLinuxNode(target);
       saveNodes(nodes);
-      syncAllNodesToSqlite().catch(() => {});
-      fetch('http://127.0.0.1:18765/system-heal', { method: 'POST' }).catch(() => {});
+      syncAllNodesToSqlite({ fresh: true }).catch(() => {});
+      // the MCP watchdog builds this node's tunnel if it has none / it points at the old host; others untouched
+      if (target.enabled && target.sshHost) postMcpSystemHeal([target.id]).catch(() => {});
       sendJson(res, 200, { ok: true, node: target, nodes, logs: prov.logs });
       return;
     }
@@ -2484,18 +2823,12 @@ const server = http.createServer(async (req, res) => {
         workbenchDb.prepare('DELETE FROM node_status WHERE node_id = ?').run(id);
         workbenchDb.prepare('DELETE FROM project_tags WHERE project_key LIKE ?').run(`${id}::%`);
       } catch {}
-      const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
-      const sockDir = path.join(os.homedir(), '.ssh', 'sockets');
-      const sockPaths = [path.join(sockDir, `takt-mcp-tunnel-${safeId}.sock`)];
-      if (id === 'korea-claude') {
-        sockPaths.push(path.join(sockDir, 'takt-mcp-tunnel.sock'));
+      const sock = nodeTunnelSock({ id });
+      if (fs.existsSync(sock) && targetNode && targetNode.sshHost) {
+        await runCmd('ssh', ['-S', sock, '-O', 'exit', ...sshArgsFor(targetNode), targetNode.sshHost], 2000).catch(() => {});
       }
-      for (const sock of sockPaths) {
-        if (fs.existsSync(sock) && targetNode && targetNode.sshHost) {
-          await runCmd('ssh', ['-S', sock, '-O', 'exit', targetNode.sshHost], 2000).catch(() => {});
-        }
-        try { fs.unlinkSync(sock); } catch {}
-      }
+      try { fs.unlinkSync(sock); } catch {}
+      if (targetNode) await closeLegacyTunnelSock(targetNode.sshHost).catch(() => {});
       sendJson(res, 200, { ok: true, nodes });
       return;
     }
@@ -2503,12 +2836,13 @@ const server = http.createServer(async (req, res) => {
     // API: Instabox Remote Desktop Plugin (noVNC Web + macOS Native Screen Sharing + AI/Human Control)
     if (u.pathname === '/api/remote-desktop' && (req.method === 'GET' || req.method === 'POST')) {
       const body = req.method === 'POST' ? await readJsonBody(req) : {};
-      const r = await fetch('http://127.0.0.1:18765/remote-desktop', {
+      const r = await fetch(`${MCP_URL}/remote-desktop`, {
+        signal: AbortSignal.timeout(30000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: body.action || u.searchParams.get('action') || 'start',
-          nodeId: body.nodeId || u.searchParams.get('nodeId') || 'linux-work4',
+          nodeId: body.nodeId || u.searchParams.get('nodeId') || '',
         }),
       });
       const data = await r.json();
@@ -2531,7 +2865,7 @@ const server = http.createServer(async (req, res) => {
       await fsp.mkdir(localDir, { recursive: true });
       upsertProjectInSqlite(node, remoteDir, rawName, 1);
       if (node.enabled && node.sshHost) {
-        await runCmd('ssh', ['-o', 'ConnectTimeout=4', '-o', 'ClearAllForwardings=yes', node.sshHost, `mkdir -p ${shSingleQuote(remoteDir)}`], 5000);
+        await runCmd('ssh', [...sshArgsFor(node, { mux: true }), '-o', 'ConnectTimeout=4', '-o', 'ClearAllForwardings=yes', node.sshHost, `mkdir -p ${shSingleQuote(remoteDir)}`], 5000);
       }
       sendJson(res, 200, {
         ok: true,
@@ -2544,6 +2878,12 @@ const server = http.createServer(async (req, res) => {
         path: remoteDir,
         name: rawName,
       });
+      return;
+    }
+
+    // API: 项目流转 — POST /api/transfer/check, POST /api/transfer, GET|DELETE /api/transfer/:id (project-transfer.js)
+    if (u.pathname === '/api/transfer' || u.pathname.startsWith('/api/transfer/')) {
+      await projectTransfer.handleHttp(req, res, u);
       return;
     }
 
@@ -2577,6 +2917,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       saveCustomSessionTitle(sid, title);
+      sessionState.noteRename(sid, title);
       if (activePtyTabs.has(sid)) {
         activePtyTabs.get(sid).title = title;
       }
@@ -2584,6 +2925,7 @@ const server = http.createServer(async (req, res) => {
         const lineJson = JSON.stringify({ type: 'custom-title', customTitle: title });
         const b64Line = Buffer.from(lineJson + '\n', 'utf8').toString('base64');
         runCmd('ssh', [
+          ...sshArgsFor(node, { mux: true }),
           '-o', 'ConnectTimeout=3',
           '-o', 'ClearAllForwardings=yes',
           node.sshHost,
@@ -2608,6 +2950,7 @@ const server = http.createServer(async (req, res) => {
       closePtyTab(sid, node.id);
       if (node && node.enabled && node.sshHost) {
         await runCmd('ssh', [
+          ...sshArgsFor(node, { mux: true }),
           '-o', 'ConnectTimeout=4',
           '-o', 'ClearAllForwardings=yes',
           node.sshHost,
@@ -2892,7 +3235,7 @@ const server = http.createServer(async (req, res) => {
           'X-Content-Type-Options': 'nosniff',
           ...(active ? { 'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-popups allow-modals' } : {}),
         });
-        fs.createReadStream(found.readPath).pipe(res);
+        pipeFileToResponse(found.readPath, res);
         return;
       }
 
@@ -2920,7 +3263,7 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'private, max-age=604800, immutable',
         'X-Content-Type-Options': 'nosniff',
       });
-      fs.createReadStream(r.localPath).pipe(res);
+      pipeFileToResponse(r.localPath, res);
       return;
     }
 
@@ -3095,7 +3438,8 @@ const server = http.createServer(async (req, res) => {
       const node = getNodeById(body.nodeId || body.sshHost);
       const sshHost = String(body.sshHost || node.sshHost || '').trim();
       const launcherScript = path.join(__dirname, 'native-ssh-session.sh');
-      const cmdStr = `/bin/bash ${shSingleQuote(launcherScript)} ${shSingleQuote(tabId)} ${shSingleQuote(cwd)} ${shSingleQuote(sshHost)}`;
+      const routeArgsFile = sshHost && sshHost === node.sshHost ? routeSelector.argsFileFor(node) : '';
+      const cmdStr = `/bin/bash ${shSingleQuote(launcherScript)} ${shSingleQuote(tabId)} ${shSingleQuote(cwd)} ${shSingleQuote(sshHost)} ${shSingleQuote(routeArgsFile)}`;
       const osa = `tell application "Terminal"
         activate
         do script ${JSON.stringify(cmdStr)}
@@ -3105,22 +3449,48 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // API: SSH route per node (GET /api/routes[?probe=1], POST /api/routes {nodeId, mode, probe}), see route-selector.js
+    if (await routeSelector.handleApi(req, res, u, { readJsonBody, sendJson })) return;
+
     // API: Bottom Status Bar
     if (req.method === 'GET' && u.pathname === '/api/status') {
+      noteUiStatusPoll();
       const st = await getCombinedSystemStatus();
       sendJson(res, 200, st);
       return;
     }
 
-    // API: One-click Heal SSH Tunnel + MCP + Syncthing across all enabled nodes
+    // API: heal MCP tunnels. ?nodes=<id,id> (or, from the heal button, every node). Cheap and idempotent: it
+    // answers from the cached health, acts only on nodes whose tunnel is not healthy, at most once per node per
+    // minute (healGate; the MCP watchdog probes again before it rebuilds anything) and never on a healthy node.
     if (req.method === 'POST' && u.pathname === '/api/heal') {
-      try {
-        await fetch('http://127.0.0.1:18765/system-heal', { method: 'POST' });
-      } catch {
-        await ensureMacMcpDaemonRunning();
+      const requested = healPolicy.parseNodeList(u.searchParams.get('nodes'));
+      let st = await getCombinedSystemStatus();
+      if (!st.mcp.localHttpOk) {
+        // the MCP server itself does not answer: the supervisor starts it unless something holds the port
+        await ensureMacMcpDaemonRunning({ immediate: true });
+        sendJson(res, 200, { ...st, heal: { requested, healing: [], skipped: [], reason: 'mcp-offline' } });
+        return;
       }
-      const st = await getCombinedSystemStatus();
-      sendJson(res, 200, st);
+      const ids = requested.length ? requested : Object.keys(st.nodesStatus);
+      const skipped = [];
+      const unhealthy = [];
+      for (const id of ids) {
+        const n = st.nodesStatus[id];
+        if (!n) skipped.push({ id, reason: 'unknown node' });
+        else if (n.tunnel === 'ok' || n.mcpOk === true) skipped.push({ id, reason: 'healthy' });
+        else if (!n.online || n.tunnel === 'unreachable') skipped.push({ id, reason: 'unreachable' });
+        else if (n.healing) skipped.push({ id, reason: 'healing' });
+        else unhealthy.push(id);
+      }
+      const allowed = healGate.take(unhealthy);
+      for (const id of unhealthy) if (!allowed.includes(id)) skipped.push({ id, reason: 'healed less than a minute ago' });
+      if (allowed.length) {
+        // wait a little for the result (the heal button shows it); the heal itself goes on regardless
+        await postMcpSystemHeal(allowed, { timeoutMs: 15000 }).catch(() => null);
+        st = await getCombinedSystemStatus();
+      }
+      sendJson(res, 200, { ...st, heal: { requested, healing: allowed, skipped } });
       return;
     }
 
@@ -3135,18 +3505,31 @@ const server = http.createServer(async (req, res) => {
 const wss = new WebSocketServer({ noServer: true });
 const chatWss = new WebSocketServer({ noServer: true });
 
+wss.on('error', (err) => logServerError('ws server (terminals)', err));
+chatWss.on('error', (err) => logServerError('ws server (chat)', err));
+
 server.on('upgrade', (req, socket, head) => {
-  const u = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+  socket.on('error', () => {});
+  let u;
+  try {
+    u = new URL(req.url, 'http://127.0.0.1');
+  } catch {
+    socket.destroy();
+    return;
+  }
   if (!isLoopbackHost(req.headers.host) || (req.headers.origin && !isSameLocalOrigin(req.headers.origin))) {
     socket.destroy();
     return;
   }
   if (u.pathname === '/ws/term') {
     wss.handleUpgrade(req, socket, head, (ws) => {
+      // an invalid or oversized frame is emitted as 'error': without a listener it would crash the server
+      ws.on('error', (err) => logServerError('terminal ws', err));
       wss.emit('connection', ws, req, u);
     });
   } else if (u.pathname === '/ws/chat') {
     chatWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('error', (err) => logServerError('chat ws', err));
       chatHub.handleConnection(ws, req, u);
     });
   } else {
@@ -3166,6 +3549,16 @@ wss.on('connection', (ws, _req, u) => {
   const cols = Number(u.searchParams.get('cols') || 120);
   const rows = Number(u.searchParams.get('rows') || 36);
 
+  // never a second terminal on a conversation another open tab already shows
+  if (!activePtyTabs.has(tabId) && mode !== 'shell') {
+    const existing = sessionLife.findOpenTabForConversation({ nodeId, sshHost, convId: sessionId, exceptTabId: tabId });
+    if (existing) {
+      try { ws.send(JSON.stringify({ type: 'dedupe', tabId, existingTabId: existing.tabId, tab: existing })); } catch {}
+      try { ws.close(); } catch {}
+      return;
+    }
+  }
+
   const tab = getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId, sshHost });
   tab.clients.add(ws);
 
@@ -3181,6 +3574,7 @@ wss.on('connection', (ws, _req, u) => {
         type: 'output',
         tabId: tab.tabId,
         data: tab.scrollback.join(''),
+        replay: true,
       }));
     } catch {}
   }
@@ -3189,7 +3583,7 @@ wss.on('connection', (ws, _req, u) => {
     try {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        tab.ptyProc.write(msg.data);
+        if (!tab.exited) tab.ptyProc.write(msg.data);
       } else if (msg.type === 'resize' && msg.cols > 10 && msg.rows > 4) {
         tab.ptyProc.resize(Number(msg.cols), Number(msg.rows));
       } else if (msg.type === 'kill') {
@@ -3203,7 +3597,20 @@ wss.on('connection', (ws, _req, u) => {
   });
 });
 
+server.on('clientError', (err, socket) => {
+  try { socket.destroy(); } catch {}
+});
+server.on('error', (err) => {
+  if (!serverListening && err && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
+    // fatal at startup: another workbench owns the port (or it is not allowed)
+    console.error(`[fatal] cannot listen on 127.0.0.1:${PORT}: ${err.message}`);
+    process.exit(1);
+  }
+  logServerError('http server', err);
+});
+
 server.listen(PORT, '127.0.0.1', () => {
+  serverListening = true;
   const url = `http://127.0.0.1:${PORT}`;
   const logLine = `[${new Date().toISOString()}] TAKT Multi-Node Workbench listening on ${url}\n`;
   try {

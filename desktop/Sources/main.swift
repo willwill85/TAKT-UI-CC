@@ -2,6 +2,36 @@ import Cocoa
 import WebKit
 import SwiftTerm
 
+/// Colours of the terminal; the page sends them whenever its theme changes ("setTheme")
+struct TerminalTheme {
+    var isDark = true
+    var background: NSColor
+    var foreground: NSColor
+    var cursor: NSColor
+    var ansi: [NSColor]?
+
+    static let dark = TerminalTheme(
+        background: NSColor(srgbRed: 0.051, green: 0.051, blue: 0.051, alpha: 1.0),
+        foreground: NSColor(srgbRed: 0.925, green: 0.925, blue: 0.937, alpha: 1.0),
+        cursor: NSColor(srgbRed: 0.957, green: 0.957, blue: 0.961, alpha: 1.0),
+        ansi: nil
+    )
+}
+
+extension NSColor {
+    /// "#rrggbb"
+    convenience init?(hex: String?) {
+        guard let hex = hex, hex.count == 7, hex.hasPrefix("#"), let v = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        self.init(srgbRed: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255, blue: CGFloat(v & 0xff) / 255, alpha: 1.0)
+    }
+
+    var terminalColor: SwiftTerm.Color {
+        let c = usingColorSpace(.sRGB) ?? self
+        func part(_ x: CGFloat) -> UInt16 { UInt16(max(0, min(1, x)) * 65535) }
+        return SwiftTerm.Color(red: part(c.redComponent), green: part(c.greenComponent), blue: part(c.blueComponent))
+    }
+}
+
 class FlippedContainerView: NSView {
     override var isFlipped: Bool { true }
 }
@@ -10,10 +40,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
     var window: NSWindow!
     var rootView: FlippedContainerView!
     var webView: WKWebView!
+    var rectGeneration = 0
     var nativeTerminalContainer: NSView!
     var nativeTabs: [String: LocalProcessTerminalView] = [:]
     var activeTabId: String?
     var engineMode: String = "native"
+    var theme = TerminalTheme.dark
     // Where the TAKT-UI-CC checkout lives. Written into Info.plist (TAKTRepoPath) by scripts/build-app.sh;
     // can be overridden at runtime with the TAKT_REPO environment variable.
     let repoPath: String = {
@@ -93,6 +125,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         startBackgroundServicesAsync()
     }
 
+    /// The view as a PNG data URL (nil when it is too small). cacheDisplay draws what the views draw
+    /// themselves (the terminal text) but not the colours their layers paint, so those go underneath first.
+    func snapshotDataURL(_ view: NSView) -> String? {
+        guard view.bounds.width > 20, view.bounds.height > 20,
+              let content = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: content)
+        guard let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: content.pixelsWide, pixelsHigh: content.pixelsHigh,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        // points, like the view: set before the context is made from it
+        out.size = view.bounds.size
+        guard let ctx = NSGraphicsContext(bitmapImageRep: out) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        if let bg = view.layer?.backgroundColor, let c = NSColor(cgColor: bg) { c.setFill(); view.bounds.fill() }
+        for sub in view.subviews where !sub.isHidden {
+            if let tv = sub as? TerminalView { tv.nativeBackgroundColor.setFill(); sub.frame.fill() }
+        }
+        content.draw(in: view.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = out.representation(using: .png, properties: [:]) else { return nil }
+        return "data:image/png;base64," + data.base64EncodedString()
+    }
+
     // MARK: - WKScriptMessageHandler (JS <-> Native AppKit SwiftTerm Bridge)
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "taktNative",
@@ -109,6 +165,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
             let h = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? 0)
             let visible = (body["visible"] as? Bool) ?? false
 
+            rectGeneration += 1
             if visible && engineMode == "native" && w > 20 && h > 20 {
                 let targetFrame = NSRect(x: x, y: y, width: w, height: h)
                 if nativeTerminalContainer.frame != targetFrame {
@@ -118,6 +175,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                     tv.frame = NSRect(x: 8, y: 6, width: max(20, w - 16), height: max(20, h - 12))
                 }
                 nativeTerminalContainer.isHidden = false
+            } else if (body["freeze"] as? Bool) == true && !nativeTerminalContainer.isHidden,
+                      let shot = snapshotDataURL(nativeTerminalContainer) {
+                // A menu or dialog is about to cover the terminal: the page shows this picture in its place,
+                // then the live view steps aside (unless something newer already moved it)
+                let gen = rectGeneration
+                webView.evaluateJavaScript("window.__taktNativeSnapshot && window.__taktNativeSnapshot('\(shot)')") { [weak self] _, _ in
+                    guard let self = self, self.rectGeneration == gen else { return }
+                    self.nativeTerminalContainer.isHidden = true
+                }
             } else {
                 nativeTerminalContainer.isHidden = true
             }
@@ -170,9 +236,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
                 }
             }
 
+        case "setTheme":
+            var next = TerminalTheme.dark
+            next.isDark = (body["dark"] as? Bool) ?? true
+            next.background = NSColor(hex: body["background"] as? String) ?? next.background
+            next.foreground = NSColor(hex: body["foreground"] as? String) ?? next.foreground
+            next.cursor = NSColor(hex: body["cursor"] as? String) ?? next.cursor
+            let ansi = ((body["ansi"] as? [String]) ?? []).compactMap { NSColor(hex: $0) }
+            next.ansi = ansi.count == 16 ? ansi : nil
+            theme = next
+            // "跟随系统" needs the page to see the system's own setting
+            window.appearance = (body["followSystem"] as? Bool) == true ? nil : NSAppearance(named: next.isDark ? .darkAqua : .aqua)
+            if let chrome = NSColor(hex: body["chrome"] as? String) { window.backgroundColor = chrome }
+            nativeTerminalContainer.layer?.backgroundColor = next.background.cgColor
+            for tv in nativeTabs.values { applyTheme(to: tv) }
+
         default:
             break
         }
+    }
+
+    func applyTheme(to tv: LocalProcessTerminalView) {
+        tv.installColors(theme.ansi.map { $0.map(\.terminalColor) } ?? SwiftTerm.Color.terminalAppColors)
+        tv.nativeBackgroundColor = theme.background
+        tv.nativeForegroundColor = theme.foreground
+        tv.caretColor = theme.cursor
+        tv.caretTextColor = theme.background
+        tv.selectedTextBackgroundColor = theme.isDark ? NSColor(white: 1.0, alpha: 0.20) : NSColor(white: 0.0, alpha: 0.14)
+        // programs that asked are told (tmux passes it on), after the colours they will read back are in place
+        tv.updateColorScheme(theme.isDark ? .dark : .light)
+        tv.needsDisplay = true
     }
 
     func getOrCreateNativeTerminal(tabId: String, cwd: String, sshHost: String) -> LocalProcessTerminalView {
@@ -191,12 +284,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         let tv = LocalProcessTerminalView(frame: innerRect)
         tv.autoresizingMask = [.width, .height]
 
-        // Codex Monochrome Graphite Dark Theme for Native AppKit Terminal (Zero Green)
-        tv.nativeBackgroundColor = NSColor(srgbRed: 0.051, green: 0.051, blue: 0.051, alpha: 1.0) // #0d0d0d
-        tv.nativeForegroundColor = NSColor(srgbRed: 0.925, green: 0.925, blue: 0.937, alpha: 1.0) // #ececef
-        tv.caretColor = NSColor(srgbRed: 0.957, green: 0.957, blue: 0.961, alpha: 1.0)            // #f4f4f5 Codex Silver-White
-        tv.caretTextColor = NSColor(srgbRed: 0.051, green: 0.051, blue: 0.051, alpha: 1.0)
-        tv.selectedTextBackgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.20)
+        applyTheme(to: tv)
         tv.font = NSFont(name: "JetBrains Mono", size: 13.0)
             ?? NSFont(name: "SF Mono", size: 13.0)
             ?? NSFont.monospacedSystemFont(ofSize: 13.0, weight: .regular)
@@ -318,6 +406,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDe
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { response in
             completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+    }
+
+    // <input type="file"> (the "+" of the conversation box) opens nothing unless the host shows the panel
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.prompt = "添加"
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
         }
     }
 

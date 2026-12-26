@@ -312,8 +312,9 @@ test('1M context window heuristic, Code Mode filtering, task-notification preser
 
   const parsedTask = parseJsonlRecordsToEvents(taskRecords);
   assert.equal(parsedTask.events.filter((e) => e.type === 'message.user').length, 1);
-  assert.equal(parsedTask.events.filter((e) => e.type === 'tool.requested').length, 1);
-  assert.equal(parsedTask.events.find((e) => e.type === 'tool.requested').payload.toolName, 'Agent');
+  // Poll / searchTools / describeTool stay hidden; REPL becomes one compact row
+  const requested = parsedTask.events.filter((e) => e.type === 'tool.requested');
+  assert.deepEqual(requested.map((e) => [e.payload.toolName, Boolean(e.payload.compact)]), [['REPL', true], ['Agent', false]]);
   const taskNotice = parsedTask.events.find((e) => e.type === 'native.notice' && e.payload.kind === 'task');
   assert.ok(taskNotice);
   assert.ok(taskNotice.payload.text.includes('子代理完成'));

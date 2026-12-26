@@ -1,0 +1,46 @@
+/* A slash command's own screen (/status, /config, /model …) inside the conversation, see panel.js */
+.cc-tui {
+  max-width: 744px;
+  margin: 0 auto 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.16);
+  overflow: hidden;
+  outline: none;
+}
+.cc-tui[hidden] { display: none; }
+.cc-tui:focus-visible, .cc-tui:focus { border-color: var(--border-strong); }
+.cc-tui.is-in { animation: cc-tui-in 160ms ease-out; }
+@keyframes cc-tui-in { from { opacity: 0; transform: translateY(6px); } }
+.cc-tui-head { display: flex; align-items: center; gap: 12px; padding: 10px 10px 8px 16px; }
+.cc-tui-title { font-weight: 600; font-size: 14px; color: var(--text-primary); }
+.cc-tui-tab { font-size: 13px; color: var(--text-muted); }
+.cc-tui-close {
+  margin-left: auto; width: 26px; height: 26px; padding: 5px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+}
+.cc-tui-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.cc-tui-close svg { width: 16px; height: 16px; display: block; }
+.cc-tui-body {
+  max-height: min(46vh, 460px); overflow: auto; padding: 2px 8px 10px; position: relative;
+  font: 12.5px/1.65 var(--font-mono); color: var(--text-secondary);
+  transition: opacity 120ms ease-out;
+}
+.cc-tui.is-sending .cc-tui-body { opacity: 0.72; }
+.cc-tui-row { white-space: pre; padding: 0 8px; border-radius: 6px; width: max-content; min-width: 100%; box-sizing: border-box; }
+.cc-tui-row.is-pick { cursor: pointer; }
+.cc-tui-row.is-pick:hover { background: rgb(127 127 127 / 0.1); }
+.cc-tui-row.is-current { background: rgb(127 127 127 / 0.18); color: var(--text-primary); }
+.cc-tui-foot {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 14px 10px 16px;
+  border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-muted);
+}
+.cc-tui-hint { display: inline-flex; align-items: center; gap: 5px; }
+.cc-tui-key {
+  min-width: 24px; height: 22px; padding: 0 6px; border: 1px solid var(--border-subtle); border-radius: 6px;
+  background: transparent; color: var(--text-primary); font: inherit; cursor: pointer; transition: background 120ms ease-out;
+}
+.cc-tui-key:hover { background: rgb(127 127 127 / 0.14); }
+html.reduce-motion .cc-tui.is-in { animation: none; }
+@media (prefers-reduced-motion: reduce) { .cc-tui.is-in { animation: none; } }

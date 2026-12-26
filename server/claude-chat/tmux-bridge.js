@@ -1,8 +1,8 @@
 'use strict';
 
-function shSingleQuote(str) {
-  return `'${String(str).replace(/'/g, `'\\''`)}'`;
-}
+const { sshArgsFor } = require('../route-selector');
+const { shSingleQuote } = require('./shell-quote');
+const { buildComposeCommand, parseComposeResult } = require('./compose-send');
 
 const CLAUDE_SPINNER_LINE_RE = /^\s*[·✢✳✶✻✽∗*]\s+\S[^\n]{0,80}…/;
 const CLAUDE_NUMBERED_OPT_RE = /^\s*(❯)?\s*(\d+)\.\s*(?:\[(x| )\]\s*)?(.+?)\s*$/;
@@ -207,8 +207,76 @@ function parseClaudeAsk(screenText) {
   };
 }
 
+// A slash command's own screen (/status, /config, /model, /resume …): it opens under a "▔▔▔" rule, takes the
+// place of the input box and ends with a line of key hints. It is not a question from Claude, so it must not
+// be read as one (/effort used to show up as "Allow / Deny").
+function isPanelRule(t) {
+  return t.length >= 20 && /^▔+$/.test(t);
+}
+
+function parseClaudePanel(lines) {
+  let top = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (isPanelRule(String(lines[i] || '').trim())) { top = i; break; }
+  }
+  if (top < 0) return null;
+  const below = lines.slice(top + 1);
+  if (findInputBox(['', ...below])) return null; // the box is back: that rule is old output
+  while (below.length && !below[0].trim()) below.shift();
+  while (below.length && !below[below.length - 1].trim()) below.pop();
+  if (!below.length) return null;
+  const all = below.join('\n');
+  // permission prompts and Claude's own questions stay with parseClaudeAsk
+  if (/^\s*❯?\s*1\.\s+(?:Yes|Allow)\b/im.test(all) || /^\s*❯?\s*\d+\.\s+(?:Type something|Chat about this)/im.test(all)) return null;
+  if (/\bDo you want to\b|\bWould you like to\b/i.test(all)) return null;
+
+  // the hints are the last paragraph, when it names a key
+  let hintFrom = below.length;
+  for (let i = below.length - 1; i >= Math.max(0, below.length - 3); i--) {
+    if (!below[i].trim()) break;
+    hintFrom = i;
+  }
+  let hint = below.slice(hintFrom).map((l) => l.trim()).join(' ');
+  if (!/\b(?:esc|enter|space|tab)\b[^·]*\bto\b/i.test(hint)) {
+    hint = '';
+    hintFrom = below.length;
+  }
+  const first = below[0].trim();
+  const tabs = first.split(/\s{2,}/).filter(Boolean);
+  const body = below.slice(1, hintFrom);
+  while (body.length && !body[0].trim()) body.shift();
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  const indents = body.filter((l) => l.trim()).map((l) => (l.match(/^\s*/) || [''])[0].length);
+  const cut = indents.length ? Math.min(...indents) : 0;
+  return {
+    title: tabs[0] || first,
+    tabs: tabs.length > 2 ? tabs.slice(1) : [],
+    lines: body.map((l) => l.slice(cut)).slice(0, 80),
+    hint,
+  };
+}
+
+// Claude Code's input box: the "❯" row under a rule line, closed by another rule. In the full-screen
+// layout the background-task panel sits below it, so it is searched for well above the last line.
+function findInputBox(lines) {
+  for (let i = lines.length - 1; i >= Math.max(1, lines.length - 45); i--) {
+    if (/^\s*❯/.test(unframeLine(lines[i])) && isClaudeRuleLine(String(lines[i - 1] || '').trim())) {
+      let bottom = -1;
+      for (let j = i + 1; j < Math.min(lines.length, i + 14); j++) {
+        if (isClaudeRuleLine(String(lines[j] || '').trim())) { bottom = j; break; }
+      }
+      return { top: i - 1, prompt: i, bottom };
+    }
+  }
+  return null;
+}
+
 function detectFooterPermissionMode(rawLines) {
-  const bottom = rawLines.filter((l) => l.trim()).slice(-4).join('\n');
+  const box = findInputBox(rawLines);
+  // the footer is the first lines under the box; without a box, the last lines of the screen
+  const bottom = (box && box.bottom >= 0
+    ? rawLines.slice(box.bottom + 1, box.bottom + 6)
+    : rawLines).filter((l) => l.trim()).slice(box && box.bottom >= 0 ? 0 : -4, box && box.bottom >= 0 ? 3 : undefined).join('\n');
   if (/\bplan mode on\b/i.test(bottom)) return 'plan';
   if (/accept edits on|auto-accept edits/i.test(bottom)) return 'acceptEdits';
   if (/bypass permissions/i.test(bottom)) return 'bypassPermissions';
@@ -237,9 +305,15 @@ function extractSpinnerActivity(lines) {
 const CLAUDE_DONE_TURN_RE = /^\s*[✻✽✶✳✢·]\s+(?:Worked|Cooked|Brewed|Baked|Churned|Crunched|Saut[eé]ed|Cogitated|Thought|Simmered|Stewed|Marinated)\s+for\b/i;
 const CLAUDE_FOOTER_HINT_RE = /\? for shortcuts|shift\+tab|⏵⏵|bypass permissions|auto-accept edits|plan mode on|new task\?|update installed|\/restart to apply|^esc to interrupt\b/i;
 const CLAUDE_TOOL_BULLET_RE = /^\s?[●⏺]\s+(?:Bash|Read|Edit|Write|Update|MultiEdit|Create|Delete|Search|Grep|Glob|LS|List|Agent|Task|Explore|Plan|Skill|Monitor|WebSearch|WebFetch|NotebookEdit|TodoWrite|AskUserQuestion|ExitPlanMode|EnterPlanMode|EnterWorktree|ToolSearch|REPL|Poll|mcp__[\w-]+)\s*\(/i;
-const CLAUDE_TOOL_COUNT_RE = /^\s?[●⏺]\s+(?:Read|Wrote|Edited|Updated|Created|Deleted|Searched|Listed|Ran|Called|Fetched|Loaded)\s+\d+\s+/i;
+const CLAUDE_TOOL_COUNT_RE = /^\s?[●⏺]\s+(?:(?:Read|Wrote|Edited|Updated|Created|Deleted|Searched|Listed|Ran|Called|Fetched|Loaded)\s+\d+\s+|(?:Calling|Running|Reading|Writing|Editing|Updating|Searching|Listing|Fetching|Loading|Polling|Waiting)\b.*…\s*$)/i;
 const CLAUDE_TOOL_OUTPUT_RE = /^\s*⎿/;
-const CLAUDE_CODE_MODE_SUMMARY_RE = /^\s{2}(?:(?:Called|Ran|Read|Edited|Wrote|Searched|Listed|Fetched|Loaded|Used)\s+.*\b(?:times?|commands?|files?|lines?|tools?)\b|Called\s+[\w-]+)/i;
+// Code Mode's one-line summary of a script's tool calls ("Ran 2 shell commands", "Listed 1 directory, wrote
+// 3 memories · 1 failed", "Pushed to feat/x, called project-hub 6 times")
+const CLAUDE_CODE_MODE_SUMMARY_RE = /^\s{2}(?:(?:Called|Ran|Read|Edited|Wrote|Searched|Listed|Fetched|Loaded|Used|Recalled|Pushed|Pulled|Committed|Created|Updated|Deleted|Saved|Sent|Posted|Opened|Checked|Queried|Polled|Waited|Started|Stopped|Scheduled|Installed|Cloned|Merged|Moved|Copied)\b.*(?:\b(?:times?|commands?|files?|lines?|tools?|director(?:y|ies)|memor(?:y|ies)|tasks?|agents?|messages?|searches|pages?)\b|,|\s·\s\d+\s+failed)|Called\s+[\w-]+)/i;
+// the user scrolled Claude Code's full-screen view up: what is on screen is older output
+const CLAUDE_SCROLLED_RE = /Jump to bottom|ctrl\+end/i;
+const SUMMARY_TAG_RE = /\s+·\s*summary\s*$/i;
+const LIVE_PROGRESS_RE = /^\s*(?:Working|Running|Waiting|Polling|Thinking)\b[^\n]{0,40}…/i;
 
 function normalizeForStreamCompare(str) {
   return String(str || '')
@@ -288,19 +362,28 @@ function isStructuralLine(line) {
   return false;
 }
 
+const LIVE_TASK_NOTICE_RE = /^(?:Agent|Task|Monitor|Workflow|Background (?:command|shell command|agent|task)) ".*" (?:finished|completed|failed|timed out|expired|ended|(?:was )?(?:stopped|killed|cancelled))\b/i;
+
 function extractLiveStreamText(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
+  if (CLAUDE_SCROLLED_RE.test(clean)) return '';
   const lines = clean.split('\n').map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   if (!lines.length) return '';
 
   // Find bottom-most empty/input prompt line within the last 12 non-empty lines
   let bodyEnd = lines.length;
+  const box = findInputBox(lines);
+  if (box) {
+    bodyEnd = box.top;
+    while (bodyEnd > 0 && !lines[bodyEnd - 1].trim()) bodyEnd -= 1;
+  }
   let nonEmptyCount = 0;
   for (let i = lines.length - 1; i >= 0 && nonEmptyCount < 12; i--) {
     const t = lines[i].trim();
     if (!t) continue;
     nonEmptyCount += 1;
+    if (box) break;
     if (/^\s*[❯›]\s*$/.test(lines[i])) {
       bodyEnd = i;
       while (bodyEnd > 0) {
@@ -364,12 +447,19 @@ function extractLiveStreamText(rawScreen) {
     }
   }
 
-  const rawBlock = [bulletLine.replace(/^\s?[●⏺]\s+/, '')];
+  const rawBlock = [bulletLine.replace(/^\s?[●⏺]\s+/, '').replace(SUMMARY_TAG_RE, '')];
   for (let i = bulletIdx + 1; i < bodyEnd; i++) {
-    rawBlock.push(lines[i].replace(/^ {1,2}/, ''));
+    if (/^\s*·\s*summary\s*$/i.test(lines[i])) continue; // the tag Claude Code puts under a progress note
+    rawBlock.push(lines[i].replace(/^ {1,2}/, '').replace(SUMMARY_TAG_RE, ''));
   }
   while (rawBlock.length && !rawBlock[rawBlock.length - 1].trim()) rawBlock.pop();
   if (!rawBlock.length) return '';
+
+  // Claude Code's own notices about background work are not Claude's words
+  if (LIVE_TASK_NOTICE_RE.test(rawBlock.join(' '))) return '';
+
+  // a running tool's progress line ("Working · 34s… (ctrl+b twice to run in background)") is not prose
+  if (LIVE_PROGRESS_RE.test(rawBlock[0]) || /\(ctrl\+b\b/i.test(rawBlock.join(' '))) return '';
 
   const outLines = [rawBlock[0]];
   for (let i = 1; i < rawBlock.length; i++) {
@@ -394,14 +484,9 @@ function extractLiveStreamText(rawScreen) {
 // The spinner of the running turn sits above Claude Code's input box, but a todo list or an output preview
 // can push it far up. Walk up from the input box until the previous turn's prompt or "done" line.
 function findRunningSpinner(lines) {
-  let boxTop = -1;
-  for (let i = lines.length - 1; i >= Math.max(1, lines.length - 12); i--) {
-    if (/^\s*❯/.test(unframeLine(lines[i])) && isClaudeRuleLine(String(lines[i - 1] || '').trim())) {
-      boxTop = i - 1;
-      break;
-    }
-  }
-  if (boxTop < 0) return -1;
+  const box = findInputBox(lines);
+  if (!box) return -1;
+  const boxTop = box.top;
   for (let i = boxTop - 1; i >= Math.max(0, boxTop - 60); i--) {
     const raw = String(lines[i] || '');
     const t = raw.trim();
@@ -412,15 +497,37 @@ function findRunningSpinner(lines) {
   return -1;
 }
 
+// The turn is over but subagents it started still run: "✻ Waiting for 2 background agents to finish"
+const CLAUDE_WAITING_RE = /^\s*[·✢✳✶✻✽∗*]\s+Waiting for (\d+) background agents? to finish/i;
+
+function countAwaitedAgents(lines) {
+  const box = findInputBox(lines);
+  const from = (box ? box.top : lines.length) - 1;
+  for (let i = from, seen = 0; i >= 0 && seen < 8; i--) {
+    const raw = String(lines[i] || '');
+    if (!raw.trim()) continue;
+    seen += 1;
+    const m = CLAUDE_WAITING_RE.exec(raw);
+    if (m) return Number(m[1]);
+    if (/^\s*[●⏺❯]\s/.test(raw)) return 0; // something newer was said below it
+  }
+  return 0;
+}
+
 function classifyClaudeScreen(rawScreen) {
   const clean = stripAnsiCodes(rawScreen);
   const lines = clean.split('\n').map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  const lastLines = lines.filter((l) => l.trim()).slice(-14);
+  // the last lines that matter end at the input box's footer (a background-task panel may follow it)
+  const box = findInputBox(lines);
+  const upto = box && box.bottom >= 0 ? Math.min(lines.length, box.bottom + 4) : lines.length;
+  const lastLines = lines.slice(0, upto).filter((l) => l.trim()).slice(-14);
   const lastText = lastLines.join('\n');
 
   let status = 'idle';
-  const asking = /\bEsc to cancel\b/i.test(lastText) || lastLines.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l)));
+  const panel = parseClaudePanel(lines);
+  const screenTail = lines.filter((l) => l.trim()).slice(-14);
+  const asking = !panel && [lastLines, screenTail].some((ls) => /\bEsc to cancel\b/i.test(ls.join('\n')) || ls.some((l) => /^\s*❯\s*\d+\.\s+\S/.test(unframeLine(l))));
   if (asking) status = 'asking';
   else if (/\besc to interrupt\b/i.test(lastText) || lastLines.some((l) => CLAUDE_SPINNER_LINE_RE.test(l)) || findRunningSpinner(lines) >= 0) status = 'working';
 
@@ -440,7 +547,7 @@ function classifyClaudeScreen(rawScreen) {
     })
     .slice(-8);
 
-  return { status, ask, permissionMode, tail: tailLines.join('\n'), activity, liveText };
+  return { status, ask, panel, permissionMode, tail: tailLines.join('\n'), activity, liveText, waitingAgents: status === 'idle' ? countAwaitedAgents(lines) : 0 };
 }
 
 function moveKeys(delta) {
@@ -448,9 +555,16 @@ function moveKeys(delta) {
   return (delta > 0 ? '\x1b[B' : '\x1b[A').repeat(Math.abs(delta));
 }
 
+// Identity of a prompt as the conversation view showed it: an answer is only sent to the same prompt
+function askSignature(ask) {
+  if (!ask || typeof ask !== 'object') return '';
+  return JSON.stringify([String(ask.title || ''), Array.isArray(ask.options) ? ask.options.map(String) : []]);
+}
+
 function buildAskKeys(ask, action = {}) {
+  // no prompt on screen: Esc would interrupt Claude and Enter would submit whatever is typed
+  if (!ask) return '';
   if (!action || action.kind === 'cancel') return '\x1b';
-  if (!ask) return '\r';
   if (action.kind === 'pick') {
     const i = Number(action.index || 0);
     if (ask.numbered !== false) return String(i + 1);
@@ -501,11 +615,12 @@ async function sendTmuxInput({
   if (Array.isArray(rawKeys) && rawKeys.length > 0) {
     const keyArgs = rawKeys.map((k) => shSingleQuote(k)).join(' ');
     const r = await runCmd('ssh', [
+      ...sshArgsFor(sshHost, { mux: true }),
       ...sshOpts,
       sshHost,
       `tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} ${keyArgs}`,
     ], 5000);
-    return { ok: r.exitCode === 0, via: 'tmux-key' };
+    return { ok: r.exitCode === 0, sshFailed: r.exitCode !== 0 && r.exitCode !== 1, via: 'tmux-key' };
   }
 
   const rawText = String(text || '');
@@ -565,6 +680,7 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
 `.trim();
   const pyB64 = Buffer.from(py, 'utf8').toString('base64');
   const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
     ...sshOpts,
     sshHost,
     `python3 -c "import base64;exec(base64.b64decode('${pyB64}'))"`,
@@ -574,12 +690,70 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
   return { ok: r.exitCode === 0 && !info.stuck, via: 'tmux', stuck: Boolean(info.stuck), waited: info.waited || 0 };
 }
 
+/** A message from the conversation view: see compose-send.js */
+async function sendComposed({ sshHost, tmuxSess, text, claudeRunning = true, isAsk = false, booting = false, waitSec = 20, runCmd, sshOpts = [] }) {
+  if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
+  const delay = Math.min(1.5, 0.09 + text.length / 20000);
+  const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
+    ...sshOpts,
+    sshHost,
+    buildComposeCommand({ sess: tmuxSess, text, delay, claude: Boolean(claudeRunning), isAsk: Boolean(isAsk), booting: Boolean(booting), wait: waitSec }),
+  ], (waitSec + 20) * 1000);
+  return parseComposeResult(r);
+}
+
+const PANEL_KEYS = new Set(['Up', 'Down', 'Left', 'Right', 'Enter', 'Escape', 'Space', 'Tab', 'BTab', 'BSpace', 'PPage', 'NPage', 'Home', 'End']);
+const PANEL_CTRL_RE = /^C-[a-z]$/;
+
+/**
+ * Keys for an open command panel; the node only sends them while a panel is really on screen (an Enter or
+ * Esc that arrives late must not reach the input box or stop Claude). Returns the screen afterwards.
+ */
+async function sendPanelKeys({ sshHost, tmuxSess, keys, runCmd, sshOpts = [] }) {
+  if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
+  const t = shSingleQuote(`=${tmuxSess}:`);
+  const cmds = [];
+  for (const k of (Array.isArray(keys) ? keys : []).slice(0, 40)) {
+    const key = String(k);
+    if (PANEL_KEYS.has(key) || (PANEL_CTRL_RE.test(key) && !/^C-[cdz]$/.test(key))) cmds.push(`tmux send-keys -t ${t} ${key}`);
+    else if ([...key].length === 1 && !/[\x00-\x1f\x7f]/.test(key)) cmds.push(`tmux send-keys -t ${t} -l -- ${shSingleQuote(key)}`);
+  }
+  if (!cmds.length) return { ok: false, error: '不支持的按键' };
+  const r = await runCmd('ssh', [
+    ...sshArgsFor(sshHost, { mux: true }),
+    ...sshOpts,
+    sshHost,
+    `if tmux capture-pane -p -t ${t} | grep -q '▔▔▔▔▔▔▔▔▔▔'; then ${cmds.join(' && ')}; sleep 0.18; fi; tmux capture-pane -p -t ${t}`,
+  ], 6000);
+  return { ok: r.exitCode === 0, paneText: String(r.stdout || ''), error: r.exitCode === 0 ? '' : '按键没有送到终端' };
+}
+
+// Always ONE command. The old "claude -r X || claude --session-id X" showed up as two commands in the terminal, and
+// quitting Claude with Ctrl-C (non-zero exit) immediately started a second Claude through the ||.
 function buildClaudeLaunchCmd({ sessionId, resolvedSessionId, jsonlPath, resume = true }) {
   if (resolvedSessionId && jsonlPath) return `claude -r ${resolvedSessionId}`;
   const sid = String(sessionId || '').trim();
   if (!UUID_RE.test(sid)) return 'claude';
-  if (!resume) return `claude --session-id ${sid}`;
-  return `claude -r ${sid} || claude --session-id ${sid}`;
+  return resume ? `claude -r ${sid}` : `claude --session-id ${sid}`;
+}
+
+/** The conversation id whose transcript may or may not exist yet (a resumed tab that never sent a message), else '' */
+function uncertainResumeId({ sessionId, resolvedSessionId, jsonlPath, resume = true } = {}) {
+  if (resolvedSessionId && jsonlPath) return '';
+  const sid = String(sessionId || '').trim();
+  return resume && UUID_RE.test(sid) ? sid : '';
+}
+
+/**
+ * POSIX shell lines that set $CMD to one command: for an uncertain id, "claude -r <id>" when the transcript exists on
+ * the node, else "claude --session-id <id>" (find, not a glob: zsh aborts on an unmatched glob).
+ */
+function launchChoiceShell(opts = {}) {
+  const sid = uncertainResumeId(opts);
+  if (!sid) return `CMD=${shSingleQuote(buildClaudeLaunchCmd(opts))}`;
+  return `if find "$HOME/.claude/projects" -maxdepth 2 -name ${shSingleQuote(sid + '.jsonl')} 2>/dev/null | grep -q .; ` +
+    `then CMD=${shSingleQuote('claude -r ' + sid)}; else CMD=${shSingleQuote('claude --session-id ' + sid)}; fi`;
 }
 
 async function launchClaudeInTmux({
@@ -596,9 +770,16 @@ async function launchClaudeInTmux({
   sshOpts = [],
 }) {
   if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
-  const cmd = buildClaudeLaunchCmd({ sessionId, resolvedSessionId, jsonlPath, resume });
+  const launchOpts = { sessionId, resolvedSessionId, jsonlPath, resume };
+  let cmd = buildClaudeLaunchCmd(launchOpts);
   const localTab = activePtyTabs && tabId ? activePtyTabs.get(tabId) : null;
   if (localTab && !localTab.exited) {
+    // typed into the tab's own terminal: ask the node first whether the conversation has a transcript yet
+    if (uncertainResumeId(launchOpts)) {
+      const chk = await runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, `${launchChoiceShell(launchOpts)}; printf '%s\\n' "$CMD"`], 5000);
+      const picked = String((chk && chk.stdout) || '').trim().split('\n').pop();
+      if (chk && chk.exitCode === 0 && /^claude (-r|--session-id) [0-9a-f-]{36}$/i.test(picked)) cmd = picked;
+    }
     localTab.ptyProc.write(`${cmd}\r`);
     return { ok: true, cmd, via: 'pty' };
   }
@@ -606,8 +787,10 @@ async function launchClaudeInTmux({
   // Ensure tmux session exists before launching claude (e.g. if user opened Chat before Terminal)
   const qc = shSingleQuote(cwd || '/root/work');
   const qs = shSingleQuote(tmuxSess);
-  const ensureCmd = `mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- ${shSingleQuote(cmd)}; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter`;
-  const r = await runCmd('ssh', [...sshOpts, sshHost, ensureCmd], 6000);
+  const ensureCmd = `${launchChoiceShell(launchOpts)}; mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} C-u; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- "$CMD" && tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter && printf '%s\\n' "$CMD"`;
+  const r = await runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, ensureCmd], 6000);
+  const ran = String(r.stdout || '').trim().split('\n').pop();
+  if (/^claude\b/.test(ran)) cmd = ran;
   return { ok: r.exitCode === 0, cmd, via: 'tmux', error: r.exitCode === 0 ? '' : (r.stderr || '').trim() };
 }
 
@@ -618,8 +801,14 @@ module.exports = {
   extractLiveStreamText,
   normalizeForStreamCompare,
   buildAskKeys,
+  askSignature,
+  parseClaudePanel,
+  sendComposed,
+  sendPanelKeys,
   sendTmuxInput,
   launchClaudeInTmux,
   buildClaudeLaunchCmd,
   shSingleQuote,
+  uncertainResumeId,
+  launchChoiceShell,
 };

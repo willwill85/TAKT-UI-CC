@@ -13,6 +13,34 @@ const HOME = os.homedir();
 // Runtime data directory (nodes.json, SQLite DB, logs, per-node work folders live here).
 const TAKT_HOME = path.resolve(process.env.TAKT_HOME || path.join(HOME, '.takt-ai'));
 
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+
+/**
+ * Optional per-machine settings in `$TAKT_HOME/config.json`, e.g. {"workspaceLinkDir": "~/Documents/Servers"}.
+ * Environment variables always win over the file. A missing file is normal; an invalid one is ignored.
+ */
+const CONFIG_FILE = path.join(TAKT_HOME, 'config.json');
+function readConfigFile() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') console.warn(`[config] ignoring ${CONFIG_FILE}: ${err.message}`);
+    return {};
+  }
+}
+const fileConfig = readConfigFile();
+
+// "~", "~/x" -> home; relative -> absolute; '' stays '' (= setting off)
+function resolveUserPath(p) {
+  const s = String(p || '').trim();
+  if (!s) return '';
+  if (s === '~') return HOME;
+  if (s.startsWith('~/')) return path.join(HOME, s.slice(2));
+  return path.resolve(s);
+}
+
 function syncthingConfigCandidates() {
   return [
     path.join(HOME, 'Library/Application Support/Syncthing/config.xml'), // macOS
@@ -20,9 +48,6 @@ function syncthingConfigCandidates() {
     path.join(HOME, '.config/syncthing/config.xml'), // Linux (old)
   ];
 }
-
-const fs = require('node:fs');
-const crypto = require('node:crypto');
 
 /**
  * Shared secret protecting the MCP endpoint (which can run commands on this machine).
@@ -64,8 +89,13 @@ module.exports = {
   // ControlMaster sockets for the MCP reverse tunnels (one per node)
   SSH_SOCKET_DIR: path.join(HOME, '.ssh', 'sockets'),
 
-  // Optional: also drop a convenience symlink "<alias> -> <local work dir>" into this folder
-  WORKSPACE_LINK_DIR: process.env.TAKT_WORKSPACE_LINK_DIR || '',
+  // Optional: also drop a convenience symlink "<alias> -> <local work dir>" into this folder, and accept
+  // "<folder>/<alias>/..." paths as that node's files. Env TAKT_WORKSPACE_LINK_DIR, else config.json
+  // "workspaceLinkDir"; '' = off.
+  WORKSPACE_LINK_DIR: resolveUserPath(
+    process.env.TAKT_WORKSPACE_LINK_DIR || (typeof fileConfig.workspaceLinkDir === 'string' ? fileConfig.workspaceLinkDir : '')
+  ),
+  CONFIG_FILE,
 
   // First node created on a fresh install (no SSH host bound yet)
   PRIMARY_NODE_ID: 'node-1',

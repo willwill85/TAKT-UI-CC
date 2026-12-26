@@ -42,7 +42,17 @@
   const PERMISSION_MAP = new Map(PERMISSION_MODES.map((m) => [m.id, m]));
 
   function getPermissionModeMeta(id) {
-    return PERMISSION_MAP.get(id) || PERMISSION_MODES[0];
+    const known = PERMISSION_MAP.get(id);
+    if (known) return known;
+    // a mode this UI doesn't know (newer CLI): say so instead of claiming 自动审批
+    const raw = String(id || '').trim();
+    return {
+      id: raw,
+      label: raw || '默认模式',
+      shortLabel: raw || '默认模式',
+      desc: raw ? `Claude Code 权限模式 ${raw}` : '',
+      danger: false,
+    };
   }
 
   function basename(p) {
@@ -207,6 +217,17 @@
           added: 0,
           removed: 0,
         };
+      case 'REPL':
+        // Code Mode: one script that runs the real tool calls
+        return {
+          category: 'bash',
+          verb: active ? '正在执行脚本' : '执行脚本',
+          target: trimOne(inp.description || String(inp.code || '').split('\n').find((l) => l.trim()) || '', 80),
+          filePath: '',
+          detail: '',
+          added: 0,
+          removed: 0,
+        };
       case 'Skill':
         return {
           category: 'skill',
@@ -367,10 +388,17 @@
         if (/(?:^|_)update_plan$/i.test(name)) {
           const items = Array.isArray(inp.items) ? inp.items : [];
           const doneCount = items.filter((x) => x && x.status === 'completed').length;
+          const nums = (v) => [].concat(v == null ? [] : v).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+          const doneSteps = nums(inp.done);
+          const startSteps = nums(inp.start);
+          const shortForm = [
+            doneSteps.length ? `完成第 ${doneSteps.join('、')} 步` : '',
+            startSteps.length ? `开始第 ${startSteps.join('、')} 步` : '',
+          ].filter(Boolean).join(' · ');
           return {
             category: 'plan',
             verb: active ? '正在更新计划' : '更新计划',
-            target: items.length ? `${doneCount}/${items.length} 步` : '',
+            target: items.length ? `${doneCount}/${items.length} 步` : shortForm,
             filePath: '',
             detail: '',
             added: 0,
@@ -438,6 +466,42 @@
     return parts.join(' · ') || `${list.length} 个操作`;
   }
 
+  // "读取 3 个文件 · 运行 5 条命令 · 编辑 2 个文件": what a turn did, its three most frequent kinds of step;
+  // more kinds end in "等 N 步" (N = all steps)
+  const WORK_PHRASES = {
+    read: (n) => `读取 ${n} 个文件`,
+    search: (n) => `搜索 ${n} 次`,
+    edit: (n) => `编辑 ${n} 个文件`,
+    write: (n) => `写入 ${n} 个文件`,
+    bash: (n) => `运行 ${n} 条命令`,
+    agent: (n) => `运行 ${n} 个子代理`,
+    web: (n) => `查阅 ${n} 个网页`,
+    skill: (n) => `加载 ${n} 个技能`,
+    plan: () => '更新计划',
+    question: () => '提问',
+    other: (n) => `调用 ${n} 个工具`,
+  };
+  const FILE_KINDS = new Set(['read', 'edit', 'write']);
+
+  function workSummary(tools) {
+    const list = (Array.isArray(tools) ? tools : []).filter(Boolean);
+    if (!list.length) return '';
+    const groups = new Map();
+    for (const t of list) {
+      const d = describe(t, false);
+      const c = Object.prototype.hasOwnProperty.call(WORK_PHRASES, d.category) ? d.category : 'other';
+      const g = groups.get(c) || { n: 0, files: new Set() };
+      g.n += 1;
+      if (d.filePath) g.files.add(d.filePath);
+      groups.set(c, g);
+    }
+    const sorted = Array.from(groups.entries()).sort((a, b) => b[1].n - a[1].n);
+    const text = sorted.slice(0, 3)
+      .map(([c, g]) => WORK_PHRASES[c](FILE_KINDS.has(c) && g.files.size ? g.files.size : g.n))
+      .join(' · ');
+    return sorted.length > 3 ? `${text} 等 ${list.length} 步` : text;
+  }
+
   function duration(ms) {
     const n = Number(ms);
     if (!Number.isFinite(n) || n < 0) return '';
@@ -479,6 +543,7 @@
     getPermissionModeMeta,
     describe,
     summarize,
+    workSummary,
     duration,
     formatTokens,
     formatModelName,

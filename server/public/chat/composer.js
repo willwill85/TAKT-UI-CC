@@ -4,8 +4,9 @@
   const FALLBACK_COMMANDS = [
     { name: 'clear', description: '清空当前对话上下文（开始新会话）' },
     { name: 'compact', description: '压缩对话上下文，节省 Token' },
-    { name: 'resume', description: '恢复历史会话（会切回终端选择）' },
-    { name: 'model', description: '切换模型（会切回终端选择）' },
+    { name: 'resume', description: '恢复历史会话' },
+    { name: 'model', description: '切换模型' },
+    { name: 'effort', description: '调整思考强度' },
     { name: 'status', description: '查看会话与账户状态' },
     { name: 'cost', description: '查看本次会话的 Token 与费用' },
     { name: 'context', description: '查看上下文占用' },
@@ -13,13 +14,12 @@
     { name: 'review', description: '审查当前代码变更' },
     { name: 'init', description: '为项目生成 / 更新 CLAUDE.md' },
     { name: 'memory', description: '编辑 CLAUDE.md 记忆' },
-    { name: 'permissions', description: '查看或修改工具权限（会切回终端）' },
-    { name: 'mcp', description: '管理 MCP 服务（会切回终端）' },
+    { name: 'permissions', description: '查看或修改工具权限' },
+    { name: 'mcp', description: '管理 MCP 服务' },
     { name: 'doctor', description: '诊断 Claude Code 环境' },
     { name: 'help', description: '显示内置命令帮助' },
   ];
 
-  const TUI_PICKER_SLASH_RE = /^\/(resume|permissions|theme|config|mcp|agents|hooks|vim|login|logout|rewind|export)\b/i;
 
   function createComposerView({ mountEl, actions }) {
     const Act = window.TaktChatActivity;
@@ -35,16 +35,24 @@
             <textarea
               class="cc-input"
               rows="1"
-              placeholder="给 Claude 发消息… 输入 / 查看命令，支持粘贴或拖入图片和文件"
+              placeholder="回复 Claude…"
+              aria-label="给 Claude 发消息（输入 / 查看命令，可粘贴或拖入图片和文件）"
             ></textarea>
             <div class="cc-composer-foot">
               <div class="cc-foot-left">
+                <button type="button" class="cc-attach-btn" title="添加图片或文件（也可以粘贴或拖进来）" aria-label="添加图片或文件">
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+                </button>
+                <input type="file" class="cc-file-input" multiple hidden />
                 <button type="button" class="cc-pick-btn cc-perm-btn" title="切换终端 Claude 权限模式 (⇧Tab)">
                   <span class="cc-perm-dot"></span>
                   <span class="cc-perm-label">默认模式</span>
                   <span class="cc-perm-kbd">⇧Tab</span>
                 </button>
+              </div>
 
+              <div class="cc-foot-right">
+                <button type="button" class="cc-suggest-btn" tabindex="-1" title="Claude Code 猜你接下来要说的话，按 Tab 填入输入框" hidden><kbd>Tab</kbd>填入</button>
                 <div class="cc-pick cc-model-pick">
                   <button type="button" class="cc-pick-btn cc-model-btn" aria-haspopup="true" aria-expanded="false" title="模型与思考强度">
                     <span class="cc-model-label">模型</span>
@@ -53,10 +61,6 @@
                   </button>
                   <div class="cc-popover cc-model-menu scroller" hidden></div>
                 </div>
-              </div>
-
-              <div class="cc-foot-right">
-                <button type="button" class="cc-suggest-btn" tabindex="-1" title="Claude Code 猜你接下来要说的话，按 Tab 填入输入框" hidden><kbd>Tab</kbd>填入</button>
                 <div class="cc-pick cc-ctx-pick">
                   <button type="button" class="cc-ctx-btn" title="上下文与用量" hidden>
                     <svg class="cc-ctx-svg" viewBox="0 0 24 24">
@@ -68,12 +72,14 @@
                   <div class="cc-popover cc-ctx-menu" hidden></div>
                 </div>
 
-                <button type="button" class="cc-stop-btn" title="中断 Claude (Esc)" aria-label="中断 Claude" hidden>
-                  <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>
-                </button>
-                <button type="button" class="cc-send-btn" title="发送 (Enter)" aria-label="发送" disabled>
-                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3"/><path d="M3.5 7.5 8 3l4.5 4.5"/></svg>
-                </button>
+                <div class="cc-send-slot">
+                  <button type="button" class="cc-stop-btn" title="中断 Claude (Esc Esc)" aria-label="中断 Claude" hidden>
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>
+                  </button>
+                  <button type="button" class="cc-send-btn" title="发送 (Enter)" aria-label="发送" disabled>
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3"/><path d="M3.5 7.5 8 3l4.5 4.5"/></svg>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -107,9 +113,17 @@
     let lastRenderSig = '';
 
     const DEFAULT_PLACEHOLDER = textarea.placeholder;
+    const attachBtn = mountEl.querySelector('.cc-attach-btn');
+    const fileInput = mountEl.querySelector('.cc-file-input');
+    // a conversation with nothing in it yet asks what to do today
+    function basePlaceholder() {
+      return currentTab && !(currentTab.events && currentTab.events.length) ? '今天想做什么？' : DEFAULT_PLACEHOLDER;
+    }
 
+    let showOlderModels = false;
     function closePopovers() {
       openPopover = '';
+      showOlderModels = false;
       modelMenu.hidden = true;
       ctxMenu.hidden = true;
       modelBtn.setAttribute('aria-expanded', 'false');
@@ -132,7 +146,7 @@
       const sug = !textarea.value ? currentSuggestion() : '';
       composerBox.classList.toggle('has-suggestion', Boolean(sug));
       suggestBtn.hidden = !sug;
-      textarea.placeholder = sug || DEFAULT_PLACEHOLDER;
+      textarea.placeholder = sug || basePlaceholder();
     }
 
     function acceptSuggestion() {
@@ -157,7 +171,7 @@
 
     function autoGrow() {
       textarea.style.height = 'auto';
-      const next = Math.min(200, Math.max(38, textarea.scrollHeight));
+      const next = Math.min(Math.max(200, Math.round(window.innerHeight * 0.4)), Math.max(38, textarea.scrollHeight));
       textarea.style.height = `${next}px`;
     }
 
@@ -168,9 +182,12 @@
       const hasAtt = currentTab.attachments.length > 0;
       const uploading = currentTab.attachments.some((a) => a.uploading);
       const isBusy = st.status === 'working' || st.status === 'asking';
-      stopBtn.hidden = !isBusy;
-      sendBtn.hidden = isBusy && !hasText && !hasAtt;
+      // one round button: send (muted while empty), turning into stop while Claude works and nothing is typed
+      const stopping = isBusy && !hasText && !hasAtt;
+      stopBtn.hidden = !stopping;
+      sendBtn.hidden = stopping;
       sendBtn.disabled = uploading || (!hasText && !hasAtt);
+      composerBox.classList.toggle('has-text', hasText || hasAtt);
       updateSuggestion();
     }
 
@@ -196,7 +213,8 @@
     attachStrip.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-att-rm]');
       if (!btn || !currentTab) return;
-      currentTab.attachments.splice(Number(btn.dataset.attRm), 1);
+      const [gone] = currentTab.attachments.splice(Number(btn.dataset.attRm), 1);
+      if (gone && gone.thumbUrl) URL.revokeObjectURL(gone.thumbUrl);
       renderAttachments();
     });
 
@@ -221,6 +239,22 @@
       return out;
     }
 
+    // The first match is what Enter runs: exact name, then names starting with the text, then names containing
+    // it, and only then descriptions ("/co" must offer /compact and /cost before a command that mentions "code")
+    function rankSlash(list, query) {
+      if (!query) return list;
+      const score = (c) => {
+        const n = c.name.toLowerCase();
+        if (n === query) return 0;
+        if (n.startsWith(query)) return 1;
+        if (n.split(/[:\-_]/).some((p) => p.startsWith(query))) return 2;
+        if (n.includes(query)) return 3;
+        return c.description && c.description.toLowerCase().includes(query) ? 4 : -1;
+      };
+      return list.map((c, i) => ({ c, i, s: score(c) })).filter((x) => x.s >= 0)
+        .sort((a, b) => a.s - b.s || a.i - b.i).map((x) => x.c);
+    }
+
     function updateSlashMenu() {
       const val = textarea.value;
       if (!val.startsWith('/') || val.includes('\n') || val.slice(1).includes(' ')) {
@@ -229,9 +263,7 @@
         return;
       }
       const query = val.slice(1).toLowerCase();
-      slashMatches = allSlashCommands().filter((c) => (
-        !query || c.name.toLowerCase().includes(query) || (c.description && c.description.toLowerCase().includes(query))
-      )).slice(0, 40);
+      slashMatches = rankSlash(allSlashCommands(), query).slice(0, 40);
 
       if (!slashMatches.length) {
         slashMenu.hidden = true;
@@ -245,6 +277,21 @@
         </button>
       `).join('');
       slashMenu.hidden = false;
+      const cur = slashMenu.querySelector('.is-focus');
+      if (cur) cur.scrollIntoView({ block: 'nearest' });
+    }
+
+    // Enter or a click runs the command; one that needs arguments ("<name>") is only filled in, as is any with Tab
+    function runSlash(idx) {
+      const cmd = slashMatches[idx];
+      if (!cmd) return;
+      if (/^\s*</.test(String(cmd.argumentHint || ''))) {
+        acceptSlash(idx);
+        return;
+      }
+      textarea.value = `/${cmd.name}`;
+      if (currentTab) currentTab.draft = textarea.value;
+      submit();
     }
 
     function acceptSlash(idx) {
@@ -260,7 +307,7 @@
 
     slashMenu.addEventListener('click', (e) => {
       const item = e.target.closest('[data-slash-idx]');
-      if (item) acceptSlash(Number(item.dataset.slashIdx));
+      if (item) runSlash(Number(item.dataset.slashIdx));
     });
 
     function submit() {
@@ -275,13 +322,26 @@
         actions.onRefresh();
         return;
       }
+      // the composer has its own picker for these two
+      if ((text === '/model' || text === '/effort') && !modelBtn.disabled) {
+        textarea.value = '';
+        currentTab.draft = '';
+        slashMenu.hidden = true;
+        autoGrow();
+        updateSendState();
+        if (openPopover !== 'model') modelBtn.click();
+        return;
+      }
+      // Enter while an image uploads would send without it and drop the upload
+      if (currentTab.attachments.some((a) => a.uploading)) {
+        if (actions.onToast) actions.onToast('图片上传中，传完再发送');
+        return;
+      }
       const readyAtts = currentTab.attachments.filter((a) => !a.uploading && !a.error && a.remotePath);
       if (!text && !readyAtts.length) return;
-      const st0 = currentTab.state || {};
-      if (st0.claudeRunning === false && st0.tmuxAlive && !st0.stale) {
-        // without Claude the text would be run by the shell
-        if (!confirm('这个标签页的终端里没有运行 Claude，消息会直接输入到 shell。\n\n仍然发送吗？（建议先点「启动 Claude」）')) return;
-      }
+
+      // the text and attachments are only cleared once the message was sent or queued
+      if (actions.onSend({ text, attachments: readyAtts }) === false) return;
 
       if (text) {
         currentTab.promptHistory.push(text);
@@ -289,7 +349,6 @@
         currentTab.histCursor = -1;
       }
 
-      const openTerminalAfter = TUI_PICKER_SLASH_RE.test(text);
       // the suggestion on screen belongs to the turn that just ended; a state update in flight may still carry it
       currentTab.suggestionAtSend = String((currentTab.state && currentTab.state.suggestion) || '').trim();
       currentTab.suggestionHoldUntil = Date.now() + 8000;
@@ -297,25 +356,28 @@
       setTimeout(() => { if (currentTab === heldTab) updateSuggestion(); }, 8050);
       textarea.value = '';
       currentTab.draft = '';
+      for (const a of currentTab.attachments) {
+        if (a.thumbUrl) URL.revokeObjectURL(a.thumbUrl);
+      }
       currentTab.attachments = [];
       slashMenu.hidden = true;
       renderAttachments();
       autoGrow();
       updateSendState();
-      actions.onSend({ text, attachments: readyAtts });
-      if (openTerminalAfter) {
-        actions.onSwitchTerminal();
-      }
     }
 
     sendBtn.addEventListener('click', submit);
     stopBtn.addEventListener('click', () => actions.onInterrupt());
     permBtn.addEventListener('click', () => actions.onCyclePermissionMode());
 
+    let lastInputAt = 0;
+    let escArmedAt = 0;
     textarea.addEventListener('input', () => {
+      lastInputAt = Date.now();
       if (currentTab) currentTab.draft = textarea.value;
       autoGrow();
       updateSendState();
+      slashIdx = 0;
       updateSlashMenu();
     });
 
@@ -346,10 +408,18 @@
           acceptSlash(slashIdx);
           return;
         }
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          runSlash(slashIdx);
+          return;
+        }
       }
 
-      // Single-key 1-9 answer when a non-multi tmux ask prompt is waiting and input is empty
-      if (st.status === 'asking' && st.ask && !textarea.value && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // Single-key 1-9 answer when a non-multi tmux ask prompt is waiting and input is empty. The card must have
+      // been on screen for a moment and nothing typed since, so the first digit of a new message is not an answer.
+      const askShownAt = actions.getAskShownAt ? actions.getAskShownAt() : 0;
+      const askSettled = askShownAt > 0 && Date.now() - askShownAt > 800 && lastInputAt < askShownAt;
+      if (st.status === 'asking' && st.ask && askSettled && !textarea.value && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
         const idx = Number(e.key) - 1;
         if (idx < (st.ask.options || []).length && !st.ask.multiSelect && idx !== st.ask.freeTextIndex) {
           e.preventDefault();
@@ -369,9 +439,16 @@
           slashMenu.hidden = true;
           return;
         }
+        // a single Esc (leaving the box) must not stop Claude: a second one within a second does
         if (st.status === 'working' || st.status === 'asking') {
           e.preventDefault();
-          actions.onInterrupt();
+          if (Date.now() - escArmedAt < 1000) {
+            escArmedAt = 0;
+            actions.onInterrupt();
+          } else {
+            escArmedAt = Date.now();
+            if (actions.onToast) actions.onToast(st.status === 'asking' ? '再按一次 Esc 取消这个确认' : '再按一次 Esc 中断 Claude');
+          }
           return;
         }
       }
@@ -430,6 +507,13 @@
       }
     }
 
+    attachBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => {
+      const files = fileInput.files;
+      if (files && files.length) handleFiles(Array.from(files));
+      fileInput.value = '';
+    });
+
     textarea.addEventListener('paste', (e) => {
       const files = e.clipboardData && e.clipboardData.files;
       if (files && files.length > 0) {
@@ -464,48 +548,60 @@
       low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大', auto: '自动',
     };
 
+    // Entries come by version (Opus 5.6, Opus 5.5…); the bare names only cover the moment before they are read
     function modelEntries() {
       const off = (currentTab && currentTab.offlineMeta) || {};
       const baseModels = Array.isArray(off.models) && off.models.length
         ? off.models
         : [
-          { id: 'default', name: 'Default (CLI 默认)', line: '' },
-          { id: 'opus', name: 'Opus', line: 'opus' },
-          { id: 'sonnet', name: 'Sonnet', line: 'sonnet' },
-          { id: 'haiku', name: 'Haiku', line: 'haiku', efforts: ['low', 'medium', 'high'] },
+          { id: 'default', name: '默认（由 Claude Code 决定）', line: '' },
+          { id: 'opus', name: 'Opus（最新）', line: 'opus', latest: true },
+          { id: 'sonnet', name: 'Sonnet（最新）', line: 'sonnet', latest: true },
+          { id: 'haiku', name: 'Haiku（最新）', line: 'haiku', latest: true, efforts: ['low', 'medium', 'high'] },
         ];
-      const extra = Array.isArray(off.extraModels) ? off.extraModels : [];
       const seen = new Set(baseModels.map((m) => m.id));
-      return [...baseModels, ...extra.filter((m) => m.id && !seen.has(m.id))];
+      const extra = (Array.isArray(off.extraModels) ? off.extraModels : []).filter((m) => m.id && !seen.has(m.id))
+        .map((m) => (/^claude-/.test(m.id) ? { ...m, name: Act.formatModelName(m.id) } : m));
+      return [...baseModels, ...extra];
     }
 
-    function isCurrentModel(m, curModel) {
+    // "opus" means the newest Opus, "claude-opus-5-5-20260101" is Opus 5.5, "[1m]" is a variant of its own
+    function currentModelEntry(all, curModel) {
       const cur = String(curModel || '').toLowerCase();
-      if (m.id === 'default') return !cur || cur === 'default';
-      if (cur === String(m.id).toLowerCase()) return true;
-      const line = String(m.line || '').toLowerCase();
-      return Boolean(line) && cur.includes(line) && !/\[1m\]/.test(cur) === !/\[1m\]/.test(String(m.id));
+      if (!cur || cur === 'default') return all.find((m) => m.id === 'default');
+      const plain = (s) => String(s).toLowerCase().replace(/-\d{8}(?=$|\[)/, '');
+      return all.find((m) => plain(m.id) === plain(cur))
+        || all.find((m) => m.latest && m.line === cur.replace(/\[1m\]$/, ''))
+        || all.find((m) => m.id !== 'default' && plain(m.id) === plain(cur).replace(/\[1m\]$/, ''));
+    }
+
+    function modelDisplayName(model) {
+      if (!model || model === 'default') return '默认模型';
+      if (/^claude-/.test(model)) return Act.formatModelName(model);
+      const hit = currentModelEntry(modelEntries(), model);
+      return hit && hit.id !== 'default' && /^claude-/.test(hit.id) ? hit.name : Act.formatModelName(model);
     }
 
     function renderModelMenu() {
       const { model: curModel, effort: curEff } = resolvedModelAndEffort();
       const all = modelEntries();
-      const cur = all.find((m) => isCurrentModel(m, curModel));
+      const cur = currentModelEntry(all, curModel);
       const levels = (cur && Array.isArray(cur.efforts) && cur.efforts.length ? cur.efforts : ['low', 'medium', 'high', 'xhigh', 'max']).concat('auto');
       const check = '<svg class="cc-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
       modelMenu.innerHTML = `
         <div class="cc-menu-sec">模型</div>
-        ${all.map((m) => {
+        ${all.filter((m) => !m.older || m === cur || showOlderModels).map((m) => {
           const on = cur === m;
           return `
-          <button type="button" class="cc-menu-item${on ? ' is-current' : ''}" data-pick-model="${Md.escapeHtml(m.id)}">
+          <button type="button" class="cc-menu-item${on ? ' is-current' : ''}" data-pick-model="${Md.escapeHtml(m.id)}" title="${Md.escapeHtml(m.id)}">
             <div class="cc-menu-item-top">
               <span>${Md.escapeHtml(m.name || m.id)}</span>
-              ${on ? check : `<span class="cc-menu-tag">${Md.escapeHtml(m.id)}</span>`}
+              ${on ? check : (m.latest ? '<span class="cc-menu-tag">最新</span>' : '')}
             </div>
             ${m.description ? `<div class="cc-menu-desc">${Md.escapeHtml(m.description)}</div>` : ''}
           </button>`;
         }).join('')}
+        ${!showOlderModels && all.some((m) => m.older && m !== cur) ? '<button type="button" class="cc-menu-item cc-menu-more" data-more-models>更多型号…</button>' : ''}
         <div class="cc-menu-sep"></div>
         <div class="cc-menu-sec">思考强度</div>
         <div class="cc-effort-seg" role="radiogroup" aria-label="思考强度">
@@ -612,6 +708,12 @@
     });
 
     modelMenu.addEventListener('click', (e) => {
+      if (e.target.closest('[data-more-models]')) {
+        e.stopPropagation(); // the button is gone after the redraw: the outside-click check would close the menu
+        showOlderModels = true;
+        renderModelMenu();
+        return;
+      }
       const btn = e.target.closest('[data-pick-model]');
       if (btn) {
         closePopovers();
@@ -678,7 +780,7 @@
       permDot.className = `cc-perm-dot${modeId === 'plan' ? ' is-plan' : modeMeta.danger ? ' is-danger' : ''}`;
       permBtn.disabled = !st.claudeRunning;
 
-      modelLabel.textContent = model && model !== 'default' ? Act.formatModelName(model) : '默认模型';
+      modelLabel.textContent = modelDisplayName(model);
       effortLabel.textContent = effort ? EFFORT_LABELS[effort] || effort : '';
       effortLabel.hidden = !effort;
       const busy = st.status === 'working' || st.status === 'asking';

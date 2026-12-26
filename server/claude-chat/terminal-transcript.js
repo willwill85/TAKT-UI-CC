@@ -70,14 +70,66 @@ function stripNoise(s) {
     .trim();
 }
 
+const INTERRUPT_RE = /\[Request interrupted by user( for tool use)?[^\]]*\]/;
+
+function readBashOutput(raw) {
+  const s = String(raw || '');
+  if (!/<bash-std(?:out|err)>/.test(s)) return null;
+  const out = /<bash-stdout>([\s\S]*?)<\/bash-stdout>/.exec(s);
+  const err = /<bash-stderr>([\s\S]*?)<\/bash-stderr>/.exec(s);
+  return { stdout: out ? out[1].replace(/\s+$/, '') : '', stderr: err ? err[1].replace(/\s+$/, '') : '' };
+}
+
+function decodeEntities(s) {
+  return String(s || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+}
+
+// Code Mode: REPL answers "(dispatched #N)" and the script's output arrives later inside a Poll result as
+// <event kind="repl-eval" eval="N">…<log>…</log><result>…</result> (or <error>)…</event>
+function readReplEvents(text) {
+  const evs = [];
+  const re = /<event\b([^>]*)>([\s\S]*?)<\/event>/g;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) {
+    const attrs = m[1];
+    if (!/\bkind="repl-eval"/.test(attrs)) continue;
+    const n = /\beval="(\d+)"/.exec(attrs);
+    if (!n) continue;
+    const body = m[2];
+    const logs = [];
+    const lre = /<log>([\s\S]*?)<\/log>/g;
+    let lm;
+    while ((lm = lre.exec(body)) !== null) logs.push(decodeEntities(lm[1]));
+    const res = /<result>([\s\S]*?)<\/result>/.exec(body);
+    const err = /<error>([\s\S]*?)<\/error>/.exec(body);
+    evs.push({
+      evalNo: n[1],
+      logs,
+      result: res ? decodeEntities(res[1]) : '',
+      error: err ? decodeEntities(err[1]) : '',
+    });
+  }
+  return evs;
+}
+
+function readHookErrors(obj) {
+  const errs = Array.isArray(obj.hookErrors) ? obj.hookErrors : [];
+  const texts = errs.map((e) => (typeof e === 'string' ? e : (e && (e.error || e.message || e.stderr)) || '')).map((x) => String(x).trim()).filter(Boolean);
+  if (obj.preventedContinuation) texts.push(`Stop hook 阻止了继续${obj.stopReason ? `：${obj.stopReason}` : ''}`);
+  return texts;
+}
+
+// colours and links that commands such as /context print for the terminal
+const ANSI_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?]*[ -/]*[@-~]/g;
+
 function extractLocalCommandOutputs(raw) {
   const notices = [];
   const s = String(raw || '');
-  const re = /<(local-command-stdout|local-command-stderr)>([\s\S]*?)<\/\1>/g;
+  const re = /<(local-command-stdout|local-command-stderr)>([\s\S]*?)(?:<\/\1>|$)/g; // a long output is cut before its end tag
   let m;
   while ((m = re.exec(s)) !== null) {
-    const text = m[2].trim();
-    if (text) notices.push(text);
+    const text = m[2].replace(ANSI_RE, '').replace(/^\s*\n|\s+$/g, '').replace(/^ (?=\S)/, '');
+    if (text) notices.push({ text, isError: m[1] === 'local-command-stderr' });
   }
   return notices;
 }
@@ -185,18 +237,61 @@ function buildContextUsage(usage, model) {
   };
 }
 
-const HIDDEN_INTERNAL_TOOLS = new Set(['ToolSearch', 'searchTools', 'describeTool', 'Poll', 'REPL']);
+// Plumbing of Code Mode / deferred tools: never shown
+const HIDDEN_INTERNAL_TOOLS = new Set(['ToolSearch', 'searchTools', 'describeTool', 'Poll']);
+// Code Mode runs all real work through REPL: shown as one light "执行脚本" row, so the turn shows that work
+// was done and the prose before and after it stays two blocks
+const COMPACT_INTERNAL_TOOLS = new Set(['REPL']);
+const COMPACT_TOOL_CHARS = 6000;
 
-function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', existingToolNames, existingSeenMsgIds } = {}) {
+function compactInternalInput(input) {
+  const inp = input && typeof input === 'object' ? input : {};
+  const out = {};
+  if (typeof inp.description === 'string') out.description = inp.description.slice(0, 300);
+  if (typeof inp.code === 'string') out.code = clipText(inp.code, COMPACT_TOOL_CHARS);
+  return out;
+}
+
+// "/model opus" typed into Claude Code is stored as <command-name>/model</command-name><command-args>opus</command-args>
+function extractSlashCommand(raw) {
+  const s = String(raw || '');
+  const nm = /<command-name>([\s\S]*?)<\/command-name>/.exec(s);
+  if (!nm) return '';
+  const name = nm[1].trim();
+  if (!name) return '';
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(s);
+  return [name.startsWith('/') ? name : `/${name}`, args ? args[1].trim() : ''].filter(Boolean).join(' ');
+}
+
+// The same prompt recorded twice in a row within this window is one message; anything else is told apart
+// by uuid, so two identical prompts sent on purpose both show
+const USER_DUP_WINDOW_MS = 2000;
+
+/**
+ * existingToolNames / existingSeenMsgIds are updated in place (incremental parsing of a live transcript);
+ * carry holds the open turn and the last user message between incremental calls, so a turn_duration
+ * line that arrives in its own chunk still closes the turn with its full token counts.
+ */
+function parseJsonlRecordsToEvents(records, {
+  startSeq = 1,
+  idPrefix = 'hist',
+  existingToolNames,
+  existingSeenMsgIds,
+  carry = null,
+} = {}) {
   const events = [];
   let seq = startSeq;
-  const toolNameById = existingToolNames ? new Map(existingToolNames) : new Map();
-  const seenMsgIds = existingSeenMsgIds ? new Set(existingSeenMsgIds) : new Set();
+  const toolNameById = existingToolNames instanceof Map ? existingToolNames : new Map();
+  const seenMsgIds = existingSeenMsgIds instanceof Set ? existingSeenMsgIds : new Set();
   const emittedByMsg = new Map();
   const emittedUserTexts = [];
+  const seenUserUuids = new Set();
 
-  let openTurn = null;
-  let lastUserText = null;
+  let openTurn = (carry && carry.openTurn) || null;
+  let lastUser = (carry && carry.lastUser) || null; // { text, ts } of the previous user record, reset by any reply
+  let ended = Boolean(carry && carry.ended); // a turn_duration closed the last run: output after it is a new run
+  let pendingBash = (carry && carry.pendingBash) || null; // "! cmd" typed in the terminal, waiting for its output
+  const replByEval = carry && carry.replByEval instanceof Map ? carry.replByEval : new Map();
 
   const push = (type, payload, ts, suffix = '') => {
     const ev = {
@@ -233,6 +328,32 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
     openTurn = null;
   };
 
+  const newOpenTurn = (ts, model = '') => ({ startedAt: ts, lastTs: ts, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, model });
+
+  // A run nobody typed a prompt for (cron, a background task finishing, Claude continuing on its own)
+  const startAutoTurn = (origin, label, ts, detail = '') => {
+    flushTurnStats(ts);
+    push('turn.start', { origin, label: String(label || '').slice(0, 300), detail: String(detail || '').slice(0, 600) }, ts);
+    openTurn = newOpenTurn(ts);
+    ended = false;
+    lastUser = null;
+  };
+
+  const emitUser = (text, uuid, ts, images = [], extra = null) => {
+    const dupByUuid = Boolean(uuid) && seenUserUuids.has(uuid);
+    const dupByText = images.length === 0 && lastUser && lastUser.text === text
+      && Math.abs(ts - lastUser.ts) <= USER_DUP_WINDOW_MS;
+    if (uuid) seenUserUuids.add(uuid);
+    if (dupByUuid || dupByText) return false;
+    flushTurnStats(ts);
+    lastUser = { text, ts };
+    ended = false;
+    emittedUserTexts.push({ text, ts });
+    openTurn = newOpenTurn(ts);
+    push('message.user', { uuid: uuid || '', text, images: images.slice(0, 12), ...(extra || {}) }, ts);
+    return true;
+  };
+
   const meta = {
     permissionMode: '',
     model: '',
@@ -249,6 +370,7 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
     if (!obj || typeof obj !== 'object') continue;
     const t = obj.type;
     const ts = parseTs(obj.timestamp);
+    if (t === 'link') continue; // a record that only keeps the conversation tree connected
 
     if (t === 'permission-mode' && obj.permissionMode) {
       meta.permissionMode = String(obj.permissionMode);
@@ -278,9 +400,32 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
         }, ts);
       } else if (sub === 'turn_duration') {
         flushTurnStats(ts, Number(obj.durationMs || 0));
+        ended = true;
+      } else if (sub === 'local_command' && typeof obj.content === 'string') {
+        // slash commands typed in the terminal (/model, /usage, /restart …) and what they printed
+        const slash = extractSlashCommand(obj.content);
+        if (slash) emitUser(slash, obj.uuid, ts, [], { command: true });
+        for (const n of extractLocalCommandOutputs(obj.content)) {
+          push('native.notice', { kind: n.isError ? 'command-error' : 'command', text: n.text }, ts);
+        }
+      } else if (sub === 'scheduled_task_fire') {
+        startAutoTurn('cron', String(obj.content || '定时任务').trim(), ts, typeof obj.prompt === 'string' ? obj.prompt : '');
+      } else if (sub === 'away_summary' && obj.content) {
+        push('native.notice', { kind: 'recap', text: String(obj.content).trim() }, ts);
+      } else if (sub === 'stop_hook_summary') {
+        for (const text of readHookErrors(obj)) push('native.notice', { kind: 'hook-error', text }, ts);
+      } else if (sub === 'api_error') {
+        const err = obj.error && typeof obj.error === 'object' ? (obj.error.message || (obj.error.error && obj.error.error.message) || '') : String(obj.error || '');
+        const retry = Number(obj.retryInMs || 0) > 0 ? `，${Math.round(Number(obj.retryInMs) / 1000)} 秒后重试${obj.retryAttempt ? `（第 ${obj.retryAttempt}${obj.maxRetries ? `/${obj.maxRetries}` : ''} 次）` : ''}` : '';
+        push('native.notice', { kind: 'error', text: `API 错误${err ? `：${String(err).slice(0, 300)}` : ''}${retry}` }, ts);
       } else if (sub === 'informational' && obj.content && !obj.isMeta) {
         const text = String(obj.content).trim();
-        if (text && !/^Code Mode is on,/i.test(text)) {
+        const unknown = /^Unknown (?:slash )?command:\s*(\/\S+)/i.exec(text);
+        if (unknown) {
+          // the only trace of what was typed: shown as the command with its error
+          emitUser(unknown[1], obj.uuid, ts, [], { command: true });
+          push('native.notice', { kind: 'command-error', text: '没有这个命令' }, ts);
+        } else if (text && !/^Code Mode is on,/i.test(text)) {
           push('native.notice', { kind: 'info', text }, ts);
         }
       }
@@ -297,12 +442,25 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
       const taskEvents = [];
       const systemNotices = [];
       const commandNotices = [];
+      const bashOuts = [];
+      const originKind = obj.originKind || (obj.origin && obj.origin.kind) || '';
+      if (!obj.isMeta && originKind && originKind !== 'human' && !openTurn) {
+        startAutoTurn(originKind === 'task-notification' ? 'task' : 'auto', originKind === 'task-notification' ? '后台任务结束，Claude 继续' : 'Claude 自动继续', ts);
+      }
 
       const processUserText = (rawStr) => {
+        const slash = extractSlashCommand(rawStr);
+        if (slash) textParts.push(slash);
         const env = extractSystemUserEnvelopes(rawStr);
         if (env.taskEvents.length) taskEvents.push(...env.taskEvents);
         if (env.systemNotices.length) systemNotices.push(...env.systemNotices);
         commandNotices.push(...extractLocalCommandOutputs(env.strippedText));
+        const im = INTERRUPT_RE.exec(env.strippedText);
+        if (im) systemNotices.push({ kind: 'interrupt', text: im[1] ? '已中断：工具调用被取消' : '已中断' });
+        const bo = readBashOutput(env.strippedText);
+        if (bo) bashOuts.push(bo);
+        const bi = /<bash-input>([\s\S]*?)<\/bash-input>/.exec(env.strippedText);
+        if (bi) pendingBash = { command: bi[1].trim(), uuid: obj.uuid || '' };
         const clean = stripNoise(env.strippedText);
         if (!clean) return;
         if (/^This session is being continued from a previous conversation that ran out of context\./i.test(clean)) {
@@ -320,14 +478,37 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
           if (b.type === 'tool_result' && b.tool_use_id) {
             const toolUseId = String(b.tool_use_id);
             const toolName = toolNameById.get(toolUseId) || '';
+            if (toolName === 'Poll') {
+              // the output of earlier REPL scripts: shown on their own rows
+              for (const re of readReplEvents(extractToolResultContent(b.content).output)) {
+                const replId = replByEval.get(re.evalNo);
+                if (!replId) continue;
+                const body = [re.logs.join('\n'), re.error || re.result].filter((x) => x && x.trim()).join('\n');
+                push('tool.result', {
+                  toolUseId: replId,
+                  output: clipText(body || '（完成，无输出）', COMPACT_TOOL_CHARS),
+                  isError: Boolean(re.error),
+                  images: [],
+                  parentToolUseId: null,
+                }, ts);
+              }
+            }
             if (HIDDEN_INTERNAL_TOOLS.has(toolName)) continue;
-            const { output, images } = extractToolResultContent(b.content);
+            const extracted = extractToolResultContent(b.content);
+            const output = COMPACT_INTERNAL_TOOLS.has(toolName) ? clipText(extracted.output, COMPACT_TOOL_CHARS) : extracted.output;
+            if (toolName === 'REPL') {
+              const dm = /^\s*\(dispatched #(\d+)\)/.exec(output);
+              if (dm) replByEval.set(dm[1], toolUseId);
+            }
+            const { images } = extracted;
             push('tool.result', {
               toolUseId,
               output,
               isError: Boolean(b.is_error),
               images,
               parentToolUseId: null,
+              // the output was clipped: the record's byte offset, to fetch it whole when the step is opened
+              ...(Number.isInteger(b.full) && b.full >= 0 ? { fullOff: b.full } : {}),
             }, ts);
 
             if (toolName === 'AskUserQuestion') {
@@ -374,21 +555,24 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
         push('native.notice', sn, ts);
       }
       for (const n of commandNotices) {
-        push('native.notice', { kind: 'command', text: n }, ts);
+        push('native.notice', { kind: n.isError ? 'command-error' : 'command', text: n.text }, ts);
       }
 
       if (!obj.isMeta && (textParts.length > 0 || userImages.length > 0)) {
-        const joined = textParts.join('\n\n');
-        if (userImages.length > 0 || joined !== lastUserText) {
-          flushTurnStats(ts);
-          lastUserText = joined;
-          emittedUserTexts.push({ text: joined, ts });
-          openTurn = { startedAt: ts, lastTs: ts, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, model: '' };
-          push('message.user', {
-            uuid: obj.uuid || '',
-            text: joined,
-            images: userImages.slice(0, 12),
-          }, ts);
+        emitUser(textParts.join('\n\n'), obj.uuid, ts, userImages);
+      }
+      // "! cmd" run in the terminal's bash mode: one Bash row with what it printed
+      for (const bo of bashOuts) {
+        const output = [bo.stdout, bo.stderr].filter(Boolean).join('\n');
+        if (pendingBash) {
+          const toolUseId = `bang-${pendingBash.uuid || obj.uuid || seq}`;
+          const input = { command: pendingBash.command };
+          toolNameById.set(toolUseId, 'Bash');
+          push('tool.requested', { toolUseId, toolName: 'Bash', input, parentToolUseId: null }, ts);
+          push('tool.result', { toolUseId, output: clipText(output), isError: Boolean(bo.stderr && !bo.stdout), images: [], parentToolUseId: null }, ts);
+          pendingBash = null;
+        } else if (output) {
+          push('native.notice', { kind: 'command', text: output }, ts);
         }
       }
       continue;
@@ -397,6 +581,15 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
     if (t === 'assistant' && obj.message && typeof obj.message === 'object') {
       if (obj.isMeta) continue;
       const m = obj.message;
+      if (obj.isApiErrorMessage) {
+        // "You've hit your limit", "API Error: …": written by Claude Code, not an answer from the model
+        const parts = typeof m.content === 'string' ? [m.content] : (Array.isArray(m.content) ? m.content.filter((b) => b && b.type === 'text').map((b) => b.text) : []);
+        const message = parts.map((x) => String(x || '').trim()).filter(Boolean).join('\n') || 'API 错误';
+        lastUser = null;
+        push('run.error', { message: clipText(message, 2000), kind: String(obj.apiError || 'api_error') }, ts);
+        continue;
+      }
+      if (!openTurn && ended && !obj.isVirtual) startAutoTurn('auto', 'Claude 自动继续', ts);
       const mid = m.id || obj.uuid || `asst-${i}`;
       const rawModel = obj.requestedModel || m.model;
       if (typeof rawModel === 'string' && rawModel && !rawModel.startsWith('<')) {
@@ -409,9 +602,7 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
         meta.effort = obj.perTurnEffort;
       }
 
-      if (!openTurn) {
-        openTurn = { startedAt: ts, lastTs: ts, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, model: meta.model };
-      }
+      if (!openTurn) openTurn = newOpenTurn(ts, meta.model);
       openTurn.lastTs = ts;
       if (meta.model) openTurn.model = meta.model;
 
@@ -448,7 +639,7 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
         const clean = stripNoise(content);
         if (clean && clean !== 'No response requested.' && !seen.texts.has(clean)) {
           seen.texts.add(clean);
-          lastUserText = null;
+          lastUser = null;
           push('text.delta', { text: clean, parentToolUseId: null }, ts);
         }
       } else if (Array.isArray(content)) {
@@ -458,13 +649,18 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
           if (b.type === 'thinking' && typeof b.thinking === 'string') {
             if (!b.thinking.trim() || seen.thinkings.has(b.thinking)) continue;
             seen.thinkings.add(b.thinking);
-            lastUserText = null;
-            push('thinking.delta', { text: clipText(b.thinking, 120000), parentToolUseId: null }, ts);
+            lastUser = null;
+            // thinkingDisplay "updates": short progress notes the terminal prints as ordinary "●" lines
+            push('thinking.delta', {
+              text: clipText(b.thinking, 120000),
+              parentToolUseId: null,
+              ...(obj.thinkingDisplay === 'updates' ? { display: 'updates' } : {}),
+            }, ts);
           } else if (b.type === 'text' && typeof b.text === 'string') {
             const clean = stripNoise(b.text);
             if (!clean || clean === 'No response requested.' || seen.texts.has(clean)) continue;
             seen.texts.add(clean);
-            lastUserText = null;
+            lastUser = null;
             push('text.delta', { text: clean, parentToolUseId: null }, ts);
           } else if (b.type === 'tool_use' && b.name) {
             const toolUseId = String(b.id || `hist-tool-${i}-${bIdx}`);
@@ -472,12 +668,14 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
             toolNameById.set(toolUseId, toolName);
             if (HIDDEN_INTERNAL_TOOLS.has(toolName) || seen.toolIds.has(toolUseId)) continue;
             seen.toolIds.add(toolUseId);
-            lastUserText = null;
-            const input = b.input && typeof b.input === 'object' ? b.input : {};
-            push('tool.requested', { toolUseId, toolName, input, parentToolUseId: null }, ts);
-            if (Object.keys(input).length > 0) {
-              push('tool.input', { toolUseId, toolName, input, parentToolUseId: null }, ts);
+            lastUser = null;
+            if (COMPACT_INTERNAL_TOOLS.has(toolName)) {
+              push('tool.requested', { toolUseId, toolName, input: compactInternalInput(b.input), parentToolUseId: null, compact: true }, ts);
+              continue;
             }
+            const input = b.input && typeof b.input === 'object' ? b.input : {};
+            // (the input travels once: a separate tool.input event would only repeat it)
+            push('tool.requested', { toolUseId, toolName, input, parentToolUseId: null }, ts);
           }
         }
       }
@@ -491,6 +689,7 @@ function parseJsonlRecordsToEvents(records, { startSeq = 1, idPrefix = 'hist', e
     seenMsgIds,
     emittedUserTexts,
     meta,
+    carry: { openTurn, lastUser, ended, pendingBash, replByEval },
   };
 }
 

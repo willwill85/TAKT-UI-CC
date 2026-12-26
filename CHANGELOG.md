@@ -2,6 +2,34 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Conversation: subagents and background tasks**
+- The subagents a turn starts stand under it as a card: what each one is doing right now, model, steps and time, live. A click opens its own conversation in a pane at the right, which follows along while it works.
+- A column beside the conversation lists the plan (进度) and everything that runs in the background (subagents, background commands, monitors), finished ones folded. A background command opens with its output. On a narrow window the column becomes a chip above the input box; the button in the context bar opens and closes it and shows how many run.
+- A running subagent or command can be stopped from there. TAKT does it through Claude Code's own `/tasks` panel, on the row of exactly that task; when two have the same name it stops nothing and says so.
+- While only background subagents are left, the status line says how many Claude waits for instead of repeating the last command.
+
+**Opening a conversation is faster**
+- The end of every conversation is kept on this computer (`<TAKT_HOME>/chat-cache`, compressed, readable by you only, 80 conversations / 30 days) and shown at once, while the current state is fetched. A thin line on top shows that it is still loading; a conversation opened for the first time shows a placeholder instead of the "start Claude" greeting.
+- Conversations whose Claude is running are read ahead in the background while TAKT is open, also those without a tab, and kept current (only what was added; one read at a time per machine). Opening one shows its latest state at once.
+- Transcript pages and the reader itself travel compressed (about a third of the bytes).
+
+**Fixes**
+- After a page reload in a browser, the terminal answered old questions in the replayed output again and typed `1;2c0;276;0c` into the shell, which also broke starting Claude there.
+- "Continued in another Claude window" no longer shows when only a note of Claude Code's own followed the last answer.
+
+**Conversation: first message, pictures, links, scrolling, models**
+- A message sent before Claude runs in the tab (a new tab, a conversation just reopened) starts Claude and goes out once its input box is there, instead of being refused or typed into the shell. A question Claude asks on the way is shown first; the message follows the answer.
+- Pictures an answer or a message points at by path show as thumbnails (click to enlarge); web addresses and file paths are links also in inline code, in your own messages and in command output. Pictures on the web stay links and are never loaded unasked.
+- Loading earlier turns keeps the text you are reading where it is, also in the macOS app (WebKit has no scroll anchoring), and goes on loading when you are already at the very top.
+- The model menu lists versions (Opus 5.6, Opus 5.5 …) from what Claude Code on that machine knows; older ones under 更多型号.
+- The prompt outline on the right also shows in 简洁. The "+" button opens the file chooser in the macOS app. Stopping a tab whose terminal is gone says so.
+
+**The macOS app's terminal follows the theme**
+- Light, dark and 跟随系统 also apply to the native terminal, and programs that ask are told (through tmux): a Claude Code whose theme is `auto` switches along. In a browser, colours meant for a dark terminal are darkened on the light themes.
+
+**Terminal reconnect**
+- After a network drop the tab no longer fills with mouse-escape garbage (`ESC[<35;…M`): the SSH launcher resets the terminal modes tmux left on and discards input queued during the outage. Dead links are detected in ~30 s instead of 90 s.
+
 **Claude usage per account (UsageBar style)**
 - Each machine's usage is read with Claude Code's own `/usage`: TAKT starts Claude Code in a hidden tmux server on the node (`tmux -L takt-usage`, apart from every terminal tab), types `/usage`, reads "Current session / Current week" off the screen and `/exit`s. No API calls, no credentials; the account (email, plan) comes from Claude Code's ~/.claude.json and its usage cache only adds exact reset times when it matches what /usage showed. Runs every 15 min while TAKT is open (设置 → 用量: 10 / 15 / 30 / 60 min or off), one machine at a time, never twice within a minute; offline machines are skipped.
 - Status bar: one split ring per account (upper half 5-hour, lower half weekly remaining, amber ≤ 25 %, red ≤ 10 %); click for UsageBar-like cards with remaining %, reset countdowns, plan and machines (accounts shared by several machines are merged); machines without numbers (API-key / gateway logins) are listed in one line. The composer's context popover, the empty conversation and the home screen show the same numbers.
