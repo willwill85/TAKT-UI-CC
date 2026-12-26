@@ -141,6 +141,8 @@ test('a paired phone reaches the listed addresses only, and the workbench sees a
 
 test('other host names and other sites are refused', async (t) => {
   const { port, seen, chats, cookie } = await setup(t);
+  const plain = await call(port, 'GET', '/', { headers: { cookie, 'x-forwarded-proto': 'http' } });
+  assert.deepEqual([plain.status, plain.headers.location], [301, ORIGIN + '/']);
   assert.equal((await call(port, 'GET', '/api/session-state', { headers: { cookie, host: '127.0.0.1' } })).status, 421);
   assert.equal((await call(port, 'POST', '/api/ui/focus', { headers: { cookie }, body: '{}' })).status, 403);
   assert.equal((await call(port, 'POST', '/api/ui/focus', { headers: { cookie, origin: 'https://evil.example' }, body: '{}' })).status, 403);

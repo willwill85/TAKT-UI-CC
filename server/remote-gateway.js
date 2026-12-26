@@ -60,7 +60,7 @@ function secure(res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000');
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'no-store, no-transform'); // no-transform: the edge adds no scripts of its own
 }
 
 function reply(res, code, body = '', type = 'text/plain; charset=utf-8') {
@@ -127,6 +127,10 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
     if (!rightHost(req)) return reply(res, 421, 'wrong host');
     let u;
     try { u = new URL(req.url, origin); } catch { return reply(res, 400, 'bad request'); }
+    if (req.headers['x-forwarded-proto'] === 'http') { // the tunnel's edge also answers plain HTTP
+      res.setHeader('Location', origin + '/');
+      return reply(res, 301);
+    }
     const get = req.method === 'GET';
     if (!get && req.headers.origin !== origin) return reply(res, 403, 'forbidden');
 
