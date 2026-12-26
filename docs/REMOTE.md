@@ -18,6 +18,8 @@ The script creates a Cloudflare Tunnel and its DNS record, and two launch agents
 
 For a home screen icon, use "Add to Home Screen" first, open TAKT from there and type the code: on iOS that app has its own cookies, apart from Safari's.
 
+**Slow?** 机器 → 测线路 on the phone shows where it enters Cloudflare and how long a trip takes. When the part between Cloudflare and your computer is the slow one (a proxy, a far entry point) and a server of yours has a good line: `bash scripts/remote-access.sh via <node id or ssh host>`. The tunnel then runs over ssh through that server, which only passes on encrypted bytes; without the server it goes directly, by itself. `via off` undoes it.
+
 `status` checks it, `off` stops it. TAKT has to run and the computer has to be awake.
 
 On Linux, write `$TAKT_HOME/remote.json` (`{"host": "takt.example.com"}`), run `node server/remote-gateway.js` as a service and point a tunnel, or a reverse proxy with HTTPS, at `http://127.0.0.1:3081` with the original `Host` header.

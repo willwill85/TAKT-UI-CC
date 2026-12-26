@@ -270,6 +270,35 @@
       ${d ? (d.sessions || []).map((x) => `<div class="m-sess" data-session="${esc(x.name)}"><b>${esc(x.title || P.nameOf(x.cwd) || x.name)}</b><small>${esc([x.busy ? '执行中' : x.hasClaude ? '空闲' : '只有终端', x.rssKb ? gb(x.rssKb) : ''].filter(Boolean).join(' · '))}</small><button type="button" class="m-link is-danger" data-act="kill">关闭</button></div>`).join('') || '<small>没有会话</small>' : ''}
     </div>`;
   }
+  // Where the phone enters Cloudflare, and how long a trip takes to there and on to the computer
+  const ENTRY = { ICN: '首尔', NRT: '东京', KIX: '大阪', HKG: '香港', TPE: '台北', SIN: '新加坡', LAX: '洛杉矶', SJC: '圣何塞', SEA: '西雅图', AMS: '阿姆斯特丹', FRA: '法兰克福', LHR: '伦敦' };
+  let line = '';
+  async function trip(url) {
+    let best = Infinity;
+    let text = '';
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now();
+      const r = await fetch(url, { cache: 'no-store' });
+      text = await r.text();
+      if (!r.ok) return null;
+      if (i) best = Math.min(best, performance.now() - t0); // the first may still be connecting
+    }
+    return { ms: Math.round(best), text };
+  }
+  async function measureLine() {
+    try {
+      const entry = await trip('/cdn-cgi/trace');
+      const whole = await trip('/sw.js');
+      const colo = ((entry && entry.text.match(/^colo=([A-Z]{3})$/m)) || [])[1];
+      if (!whole) return;
+      line = `${colo ? `经${ENTRY[colo] || ` ${colo} `}，到那里 ${entry.ms} 毫秒，` : ''}到电脑 ${whole.ms} 毫秒`;
+    } catch {
+      line = '';
+    }
+    const el = document.getElementById('line');
+    if (el) el.textContent = line && `线路：${line}`;
+  }
+
   function renderNodes() {
     if ($('pNodes').hidden) return;
     const t = store.get('theme', 'auto');
@@ -278,7 +307,8 @@
       ${tree.nodes.map(nodeHtml).join('')}
       <div class="m-group"><span>这台手机</span></div>
       <div class="m-card"><div class="m-seg" role="group" aria-label="外观">${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([k, name]) => `<button type="button" data-theme-to="${k}" aria-pressed="${k === t}">${name}</button>`).join('')}</div>
-        <div class="m-card-acts"><button type="button" class="m-link is-danger" data-act="logout">退出这台设备</button></div></div>`;
+        <small id="line">${line && `线路：${line}`}</small>
+        <div class="m-card-acts"><button type="button" class="m-link" data-act="line">测线路</button><button type="button" class="m-link is-danger" data-act="logout">退出这台设备</button></div></div>`;
   }
   $('pNodes').addEventListener('click', async (ev) => {
     const b = ev.target.closest('button');
@@ -291,6 +321,7 @@
     const act = b.dataset.act;
     const card = b.closest('[data-node]');
     const id = card && card.dataset.node;
+    if (act === 'line') { toast('正在测…'); measureLine(); }
     if (act === 'usage') loadUsage(true);
     if (act === 'nodes') { loadNodes(); for (const k of details.keys()) loadDetail(k, true); }
     if (act === 'sessions') {

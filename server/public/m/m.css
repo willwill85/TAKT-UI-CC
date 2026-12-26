@@ -95,6 +95,8 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .m-card header b { font-weight: 600; }
 .m-card header span:last-child { margin-left: auto; font-size: 13px; color: var(--text-muted); text-align: right; }
 .m-card small { display: block; font-size: 13px; color: var(--text-muted); }
+.m-seg + small { margin-top: 10px; }
+.m-card small:empty { display: none; }
 .m-card small.is-bad { color: var(--st-error); }
 .m-card-acts { display: flex; flex-wrap: wrap; gap: 0 20px; margin-bottom: -8px; }
 .m-meter { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding-top: 12px; font-size: 14px; }

@@ -4,6 +4,7 @@
 #   bash scripts/remote-access.sh takt.example.com   set up (safe to run again) and open the pairing page
 #   bash scripts/remote-access.sh status
 #   bash scripts/remote-access.sh pair               open the pairing page
+#   bash scripts/remote-access.sh via <server>       reach Cloudflare over one of your servers ("via off": directly)
 #   bash scripts/remote-access.sh off                stop it and remove the launch agents
 . "$(dirname "$0")/_common.sh"
 
@@ -24,6 +25,7 @@ status() {
   [ -n "$host" ] || { warn "not set up"; return 1; }
   loaded "$GATEWAY" && http_ok "http://127.0.0.1:$(conf adminPort 3082)/state" && ok "gateway is running" || fail "gateway is not running (log: $LOG_DIR/remote-gateway.log)"
   loaded "$TUNNEL" && ok "tunnel is loaded (log: $LOG_DIR/remote-tunnel.log)" || fail "tunnel is not loaded"
+  [ -z "$(conf via)" ] || ok "goes to Cloudflare over $(conf via)"
   if curl -fsS -m 10 "https://$host/m/manifest.webmanifest" >/dev/null 2>&1; then ok "https://$host answers"; else warn "https://$host does not answer yet (a new DNS record can take a minute)"; fi
 }
 
@@ -49,12 +51,26 @@ agent() { # label, log name, then the command
   launchctl bootstrap "$DOMAIN" "$plist"
 }
 
+# with "via" in remote.json, remote-line.js starts cloudflared
+start_tunnel() {
+  local bin; bin="$(command -v cloudflared)" || { fail "cloudflared is missing: brew install cloudflared"; return 1; }
+  if [ -n "$(conf via)" ]; then agent "$TUNNEL" remote-tunnel "$NODE_BIN" "$REPO_ROOT/server/remote-line.js" "$bin" "$TUNNEL_CONF"
+  else agent "$TUNNEL" remote-tunnel "$bin" tunnel --no-autoupdate --config "$TUNNEL_CONF" run; fi
+}
+wait_public() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do curl -fsS -m 5 "https://$(conf host)/m/manifest.webmanifest" >/dev/null 2>&1 && return 0; sleep 3; done; return 1; }
+
 [ "$(uname)" = Darwin ] || { fail "this script uses launchd (macOS); on Linux see docs/REMOTE.md"; exit 1; }
 
 case "${1:-}" in
-  ''|-h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  ''|-h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   status) status; exit ;;
   pair) open "http://127.0.0.1:$(conf adminPort 3082)/"; exit ;;
+  via)
+    [ -n "$(conf host)" ] || { fail "not set up"; exit 1; }
+    [ -n "${2:-}" ] || { conf via "directly"; exit 0; }
+    "$NODE_BIN" -e 'const fs=require("fs"),[f,v]=process.argv.slice(1),c=JSON.parse(fs.readFileSync(f,"utf8"));if(v==="off")delete c.via;else c.via=v;fs.writeFileSync(f,JSON.stringify(c,null,2)+"\n")' "$CONF" "$2" || exit 1
+    start_tunnel || { fail "could not start the tunnel"; exit 1; }
+    wait_public; status; exit ;;
   off)
     for l in "$TUNNEL" "$GATEWAY"; do launchctl bootout "$DOMAIN/$l" 2>/dev/null; rm -f "$AGENTS/$l.plist"; done
     ok "remote access is off. The tunnel and its DNS record still exist on Cloudflare; paired phones are kept in $TAKT_HOME/remote-devices.json"
@@ -79,7 +95,7 @@ CRED="$HOME/.cloudflared/$ID.json"
 ok "tunnel $TUNNEL_NAME"
 
 PORT="$(conf port 3081)"; ADMIN="$(conf adminPort 3082)"
-"$NODE_BIN" -e 'const [f,host,port,adminPort]=process.argv.slice(1);require("fs").writeFileSync(f,JSON.stringify({host,port:+port,adminPort:+adminPort},null,2)+"\n")' "$CONF" "$HOST" "$PORT" "$ADMIN"
+"$NODE_BIN" -e 'const [f,host,port,adminPort,via]=process.argv.slice(1);require("fs").writeFileSync(f,JSON.stringify({host,port:+port,adminPort:+adminPort,...(via?{via}:{})},null,2)+"\n")' "$CONF" "$HOST" "$PORT" "$ADMIN" "$(conf via)"
 cat >"$TUNNEL_CONF" <<YML
 tunnel: $ID
 credentials-file: $CRED
@@ -96,8 +112,8 @@ http_ok "http://127.0.0.1:$ADMIN/state" || { fail "the gateway does not answer (
 ok "gateway on 127.0.0.1:$PORT"
 # an existing record of that name is left alone: it may belong to something else
 "$CLOUDFLARED" tunnel --config "$TUNNEL_CONF" route dns "$ID" "$HOST" || { fail "no DNS record made: is $HOST already used, or its domain not on this Cloudflare account?"; exit 1; }
-agent "$TUNNEL" remote-tunnel "$CLOUDFLARED" tunnel --no-autoupdate --config "$TUNNEL_CONF" run || { fail "could not start the tunnel"; exit 1; }
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do curl -fsS -m 5 "https://$HOST/m/manifest.webmanifest" >/dev/null 2>&1 && break; sleep 3; done
+start_tunnel || { fail "could not start the tunnel"; exit 1; }
+wait_public
 status
 [ -n "${TAKT_NO_OPEN:-}" ] || open "http://127.0.0.1:$ADMIN/"
 echo "  Pair a phone: http://127.0.0.1:$ADMIN/"

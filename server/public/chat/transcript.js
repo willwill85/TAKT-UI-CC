@@ -256,6 +256,15 @@
         }
         break;
       }
+      case 'tool.pending': {
+        // sent off, still running: if its end never shows up in the transcript that says nothing about it
+        const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
+        if (tool) {
+          tool.sentOff = true;
+          touchTool(st, tool);
+        }
+        break;
+      }
       case 'tool.result': {
         const tool = p.toolUseId ? toolsById.get(p.toolUseId) : null;
         if (tool) {
@@ -362,6 +371,7 @@
           noticeKind: p.kind || 'info',
           text: String(p.text || ''),
           detail: String(p.detail || ''),
+          failed: Boolean(p.failed),
           ts,
         });
         break;
@@ -623,9 +633,10 @@
   }
 
   // ---- 简洁 (Claude Desktop-like) reading of a turn ----
-  // The final answer (text after the turn's last tool call) stays in full; everything before it — tool calls,
-  // narration, thinking — is one list of steps; notices nobody needs to read (system wake-ups, recaps, task
-  // notifications, informational lines) are left out, errors and interrupts become one-line marks.
+  // The final answer (text after the turn's last tool call) stays in full. `flow` is the turn in the order it
+  // happened, as the terminal prints it: what Claude said, the group of tool calls that followed, questions,
+  // errors, background tasks that ended, the answer. `steps` is the same work as one flat list. Notices nobody
+  // needs to read (recaps, informational lines) are left out.
   const BRIEF_HIDDEN_NOTICES = new Set(['task', 'recap', 'info', 'fork']);
   const SLASH_RE = /^\/[\w:.-]+(?:\s|$)/;
 
@@ -639,6 +650,26 @@
     const marks = [];
     const answer = [];
     const commandOut = [];
+    const flow = [];
+    let group = null;
+    const intoGroup = (step) => {
+      // a script (Code Mode) is a piece of work of its own: the calls it makes follow it
+      if (group && step.kind === 'tool' && step.tool.toolName === 'REPL' && group.steps.some((s) => s.kind === 'tool')) group = null;
+      if (!group) {
+        group = { kind: 'work', id: step.id, steps: [] };
+        flow.push(group);
+      }
+      group.steps.push(step);
+      steps.push(step);
+    };
+    const put = (block) => {
+      group = null;
+      flow.push(block);
+    };
+    const addNote = (note) => {
+      steps.push(note);
+      put(note);
+    };
     let tools = 0;
     let failed = 0;
     let running = null;
@@ -646,31 +677,40 @@
       switch (it.kind) {
         case 'tool':
           if (isInteractiveCardTool(it)) {
-            cards.push({ kind: it.toolName === 'AskUserQuestion' ? 'question' : 'plan', id: `${turn.id}:${it.id}`, tool: it });
+            const card = { kind: it.toolName === 'AskUserQuestion' ? 'question' : 'plan', id: `${turn.id}:${it.id}`, tool: it };
+            cards.push(card);
+            put({ kind: 'card', id: card.id, card });
           } else {
-            steps.push({ kind: 'tool', id: it.id, tool: it });
+            intoGroup({ kind: 'tool', id: it.id, tool: it });
             tools += 1;
             if (it.isError) failed += 1;
-            if (it.status === 'running' || (it.approval && it.approval.status === 'pending')) running = it;
+            if ((it.status === 'running' && !(it.sentOff && turn.stats)) || (it.approval && it.approval.status === 'pending')) running = it;
           }
           break;
         case 'text':
-          if (i > lastTool) answer.push(it);
-          else steps.push({ kind: 'note', id: it.id, text: it.text });
+          if (i > lastTool) {
+            answer.push(it);
+            if (answer.length === 1) put({ kind: 'answer', id: it.id });
+          } else addNote({ kind: 'note', id: it.id, text: it.text });
           break;
         case 'narration':
-          steps.push({ kind: 'note', id: it.id, text: it.text, narration: true });
+          addNote({ kind: 'note', id: it.id, text: it.text, narration: true });
           break;
         case 'thinking':
-          steps.push({ kind: 'thinking', id: it.id, text: it.text, active: Boolean(it.active) });
+          intoGroup({ kind: 'thinking', id: it.id, text: it.text, active: Boolean(it.active) });
           break;
         case 'compact':
           marks.push(it);
+          put({ kind: 'mark', id: it.id, mark: it });
           break;
         case 'notice': {
           const k = it.noticeKind || 'info';
           if (k === 'command' || k === 'command-error') commandOut.push(it);
-          else if (!BRIEF_HIDDEN_NOTICES.has(k)) marks.push(it); // interrupts, errors
+          else if (k === 'task') put({ kind: 'task', id: it.id, text: it.text, failed: Boolean(it.failed) });
+          else if (!BRIEF_HIDDEN_NOTICES.has(k)) { // interrupts, errors
+            marks.push(it);
+            put({ kind: 'mark', id: it.id, mark: it });
+          }
           break;
         }
         default:
@@ -687,9 +727,15 @@
       if (at >= 0 && steps.length - at - 1 <= 4) {
         const [note] = steps.splice(at, 1);
         answer.push({ id: note.id, text: note.text });
+        flow.splice(flow.indexOf(note), 1);
+        flow.push({ kind: 'answer', id: note.id });
       }
     }
-    for (const er of turn.errors || []) marks.push({ kind: 'notice', id: er.id, noticeKind: 'error', text: er.message || '执行失败', ts: er.ts });
+    for (const er of turn.errors || []) {
+      const mark = { kind: 'notice', id: er.id, noticeKind: 'error', text: er.message || '执行失败', ts: er.ts };
+      marks.push(mark);
+      flow.push({ kind: 'mark', id: er.id, mark });
+    }
     const u = turn.user;
     const isCommand = Boolean(u && (u.command || (SLASH_RE.test(u.text || '') && !/\n/.test(u.text || '')))
       && tools === 0 && answer.length === 0);
@@ -700,12 +746,19 @@
     } else {
       // what a command printed outside a command turn ("! cmd" output without its input)
       for (const n of commandOut) {
-        if (n.noticeKind === 'command-error') marks.push(n);
-        else steps.push({ kind: 'note', id: n.id, text: n.text, output: true });
+        if (n.noticeKind === 'command-error') {
+          marks.push(n);
+          flow.push({ kind: 'mark', id: n.id, mark: n });
+        } else {
+          const note = { kind: 'note', id: n.id, text: n.text, output: true };
+          steps.push(note);
+          flow.push(note);
+        }
       }
     }
     return {
       steps,
+      flow,
       tools,
       failed,
       running,

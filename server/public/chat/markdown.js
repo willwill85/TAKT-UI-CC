@@ -584,19 +584,23 @@
       lines.push(row('ctx', ' ', num(k), num(k), a[k]));
     }
     const remEnd = a.length - tail;
-    for (let k = head; k < remEnd && lines.length < maxLines; k++) {
+    const addEnd = b.length - tail;
+    // clipped: removed and added lines share the room, so a short preview shows what replaced what
+    const room = Math.max(1, maxLines - lines.length);
+    const delShow = Math.min(remEnd - head, Math.max(room - (addEnd - head), Math.ceil(room / 2)));
+    const addShow = Math.min(addEnd - head, room - delShow);
+    for (let k = head; k < head + delShow; k++) {
       lines.push(row('del', '-', num(k), '', a[k]));
     }
-    const addEnd = b.length - tail;
-    for (let k = head; k < addEnd && lines.length < maxLines; k++) {
+    for (let k = head; k < head + addShow; k++) {
       lines.push(row('add', '+', '', num(k), b[k]));
     }
     const tailCtxEnd = Math.min(a.length, remEnd + 2);
     for (let k = remEnd; k < tailCtxEnd && lines.length < maxLines; k++) {
       lines.push(row('ctx', ' ', num(k), num(k - remEnd + addEnd), a[k]));
     }
-    const omitted = (remEnd - head) + (addEnd - head) > maxLines;
-    return `<div class="cc-diff${n0 ? ' has-nums' : ''}">${lines.join('')}${omitted ? '<div class="cc-diff-more">… 其余变更已折叠</div>' : ''}</div>`;
+    const omitted = (remEnd - head - delShow) + (addEnd - head - addShow);
+    return `<div class="cc-diff${n0 ? ' has-nums' : ''}">${lines.join('')}${omitted ? `<div class="cc-diff-more">… 还有 ${omitted} 行</div>` : ''}</div>`;
   }
 
   function buildImageThumbUrl(img, tabState) {

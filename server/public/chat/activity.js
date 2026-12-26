@@ -70,7 +70,10 @@
 
   function countLines(str) {
     if (typeof str !== 'string' || !str) return 0;
-    return str.split('\n').length;
+    const n = str.replace(/\n$/, '').split('\n').length;
+    // a long file arrives without its middle, which is marked with the number of lines left out
+    const cut = /\n… \[已截断 \d+ 字符 · (\d+) 行\] …\n/.exec(str);
+    return cut ? n - 2 + Number(cut[1]) : n;
   }
 
   function diffCounts(oldStr, newStr) {
@@ -502,6 +505,105 @@
     return sorted.length > 3 ? `${text} 等 ${list.length} 步` : text;
   }
 
+  const isScript = (t) => t.toolName === 'REPL';
+
+  // The first words of a command that say something: "cd /x && FOO=1 npm test" → "npm test"
+  function commandGist(command) {
+    let s = String(command || '').replace(/\\\n/g, ' ').trim();
+    for (let i = 0; i < 6; i++) {
+      const next = s
+        .replace(/^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;|\n)\s*/, '')
+        .replace(/^(?:export\s+)?[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&"']*)\s*(?:&&|;|\n)?\s*/, '')
+        .replace(/^(?:set\s+-\w+|#[^\n]*)\s*(?:&&|;|\n)\s*/, '');
+      if (next === s) break;
+      s = next;
+    }
+    return trimOne(s.split('\n')[0] || s, 72);
+  }
+
+  // One group of steps in two parts: `main` is what it was for (the descriptions Claude gave its commands,
+  // scripts and subagents), `sub` is what it consisted of. Without descriptions the counts come first and
+  // the files or the first command follow.
+  // (changed files have their own rows and are not counted again)
+  function groupLabel(tools) {
+    const list = (Array.isArray(tools) ? tools : []).filter(Boolean);
+    const work = list.filter((t) => !isChange(t));
+    const real = work.some((t) => !isScript(t)) ? work.filter((t) => !isScript(t)) : work;
+    const counts = workSummary(real);
+    const said = [];
+    for (const t of list) {
+      const inp = t.input && typeof t.input === 'object' ? t.input : {};
+      const text = inp.description && inp.description !== inp.command ? trimOne(String(inp.description), 80) : '';
+      if (text && !said.includes(text)) said.push(text);
+    }
+    // the group a script started is that script's work: its own description covers the calls inside
+    if (said.length) {
+      const more = said.length > 3 ? ` 等 ${said.length} 件事` : '';
+      return { main: `${said.slice(0, 3).join('；')}${more}`, sub: counts };
+    }
+    const files = [];
+    let gist = '';
+    for (const t of real) {
+      const d = describe(t, false);
+      const f = d.filePath ? basename(d.filePath) : '';
+      if (f && !files.includes(f)) files.push(f);
+      if (!gist && d.category === 'bash') gist = commandGist(t.input && t.input.command);
+    }
+    const names = files.length ? `${files.slice(0, 3).join('、')}${files.length > 3 ? ` 等 ${files.length} 个` : ''}` : '';
+    return { main: counts, sub: gist && !(names && files.length > 1) ? gist : names };
+  }
+
+  // The files a group of steps changed, each once: lines added and removed, and the edits themselves
+  const CHANGE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+  function isChange(t) {
+    return Boolean(t) && CHANGE_TOOLS.has(t.toolName) && !t.isError && t.status !== 'error';
+  }
+  function fileChanges(tools) {
+    const byPath = new Map();
+    for (const t of Array.isArray(tools) ? tools : []) {
+      if (!isChange(t)) continue;
+      const d = describe(t, false);
+      if (!d.filePath) continue;
+      const c = byPath.get(d.filePath) || { path: d.filePath, name: d.target, added: 0, removed: 0, tools: [] };
+      c.added += d.added;
+      c.removed += d.removed;
+      c.tools.push(t);
+      byPath.set(d.filePath, c);
+    }
+    return Array.from(byPath.values());
+  }
+
+  // Why a step failed, in one line; '' when it only ended with code 1 and said nothing (grep without a match)
+  function failReason(t) {
+    if (!t || !t.isError) return '';
+    const lines = String(t.output || '').replace(/<\/?tool_use_error>/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      .split('\n').map((l) => l.trim()).filter(Boolean);
+    const code = lines.map((l) => /^(?:Error: )?Exit code (\d+)$/i.exec(l)).find(Boolean);
+    // ("# fail 0" and "0 failed" are counts of nothing)
+    const said = lines.filter((l) => !/^(?:Error: )?Exit code \d+$/i.test(l) && !/\bfail(?:ed|ures?|s)?:?\s+0\b|\b0\s+(?:fail|error)/i.test(l));
+    const line = said.find((l) => /error|fail|not found|denied|fatal|refused|cannot|can't|unable|timed? ?out|失败|错误|找不到/i.test(l)) || said[0] || '';
+    if (line) return trimOne(line, 200);
+    return code && code[1] !== '1' ? `退出码 ${code[1]}` : '';
+  }
+
+  // Claude Code's spinner line: "Stewing… (Import assets · 1h 30m 54s · ↓ 77.9k tokens)". The word is
+  // decoration; the task it works on and the tokens so far are not. An older CLI puts the task before the "…".
+  const SPIN_WORD_RE = /^\S+…$/;
+  function readSpinner(line) {
+    const out = { task: '', tokens: '' };
+    const m = /^(.*?…)\s*(?:\((.*?)\)?)?$/.exec(String(line || '').trim());
+    if (!m) return out;
+    if (!SPIN_WORD_RE.test(m[1])) out.task = m[1].replace(/…$/, '').trim();
+    for (const raw of String(m[2] || '').split(' · ')) {
+      const p = raw.trim();
+      if (!p || /^(?:\d+[dhms]\s*)+$/.test(p) || /interrupt/i.test(p)) continue;
+      const tk = /([\d.,]+[kKmM]?)\s+tokens/.exec(p);
+      if (tk) out.tokens = tk[1];
+      else if (!/^(?:thinking|thought|still|almost|running|esc)\b/i.test(p) && !out.task) out.task = p;
+    }
+    return out;
+  }
+
   function duration(ms) {
     const n = Number(ms);
     if (!Number.isFinite(n) || n < 0) return '';
@@ -544,6 +646,11 @@
     describe,
     summarize,
     workSummary,
+    groupLabel,
+    fileChanges,
+    isChange,
+    failReason,
+    readSpinner,
     duration,
     formatTokens,
     formatModelName,

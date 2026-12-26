@@ -149,10 +149,19 @@ function formatTaskNotification(body) {
   const toolUses = readXmlTag(usageXml, 'tool_uses');
   const durationMs = Number(readXmlTag(usageXml, 'duration_ms') || 0);
 
-  let statusLabel = '后台任务更新';
-  if (rawStatus === 'completed') statusLabel = '子代理完成';
-  else if (rawStatus === 'failed' || rawStatus === 'error') statusLabel = '子代理失败';
-  else if (rawStatus === 'killed' || rawStatus === 'stopped') statusLabel = '子代理已停止';
+  // the summary names what ended: Background command "…" failed with exit code 1 / Agent "…" finished /
+  // MCP task x1 (server/tool) completed. / Monitor "…" stream ended
+  const said = /^(Background command|Agent|Monitor|MCP task)\s+(?:"([\s\S]*)"|(\S+(?: \([^)]*\))?))\s*([^"]*)$/.exec(decodeEntities(summary));
+  const KINDS = { 'Background command': '后台命令', Agent: '子代理', Monitor: '监听', 'MCP task': 'MCP 任务' };
+  const what = said ? KINDS[said[1]] : (toolUses ? '子代理' : '后台任务');
+  const exit = said && /exit code (-?\d+)/.exec(said[4]);
+  const why = said && /^failed:\s*([\s\S]+)/.exec(said[4]);
+  const failed = rawStatus === 'failed' || rawStatus === 'error';
+  let statusLabel = `${what}更新`;
+  if (rawStatus === 'completed') statusLabel = `${what}${said && said[1] === 'Monitor' ? '结束' : '完成'}`;
+  else if (failed) statusLabel = `${what}失败${exit ? `（退出码 ${exit[1]}）` : ''}`;
+  else if (rawStatus === 'killed' || rawStatus === 'stopped') statusLabel = `${what}已停止`;
+  const name = said ? `${String(said[2] || said[3]).replace(/\s+/g, ' ').trim()}${why ? `：${why[1].trim()}` : ''}` : summary;
 
   const metaParts = [];
   if (toolUses && /^\d+$/.test(toolUses)) metaParts.push(`${toolUses} 次工具`);
@@ -160,7 +169,7 @@ function formatTaskNotification(body) {
     metaParts.push(durationMs >= 1000 ? `${Math.round(durationMs / 1000)}s` : `${Math.round(durationMs)}ms`);
   }
 
-  const noticeText = `${statusLabel}${summary ? ` · ${summary}` : ''}${metaParts.length ? `（${metaParts.join(' · ')}）` : ''}`;
+  const noticeText = `${statusLabel}${name ? ` · ${name}` : ''}${metaParts.length ? `（${metaParts.join(' · ')}）` : ''}`;
   return {
     taskId,
     toolUseId,
@@ -168,6 +177,7 @@ function formatTaskNotification(body) {
     summary,
     outputFile,
     noticeText,
+    failed,
   };
 }
 
@@ -292,6 +302,7 @@ function parseJsonlRecordsToEvents(records, {
   let ended = Boolean(carry && carry.ended); // a turn_duration closed the last run: output after it is a new run
   let pendingBash = (carry && carry.pendingBash) || null; // "! cmd" typed in the terminal, waiting for its output
   const replByEval = carry && carry.replByEval instanceof Map ? carry.replByEval : new Map();
+  const replOpen = carry && carry.replOpen instanceof Set ? carry.replOpen : new Set(); // scripts still running
 
   const push = (type, payload, ts, suffix = '') => {
     const ev = {
@@ -390,9 +401,10 @@ function parseJsonlRecordsToEvents(records, {
     if (t === 'system') {
       const sub = obj.subtype;
       if (sub === 'compact_boundary') {
-        flushTurnStats(ts);
         meta.contextUsage = null;
         const cm = obj.compactMetadata && typeof obj.compactMetadata === 'object' ? obj.compactMetadata : {};
+        // an automatic compaction happens in the middle of a turn, which goes on after it
+        if (cm.trigger === 'manual') flushTurnStats(ts);
         push('native.compact', {
           status: 'completed',
           trigger: cm.trigger || 'auto',
@@ -483,6 +495,7 @@ function parseJsonlRecordsToEvents(records, {
               for (const re of readReplEvents(extractToolResultContent(b.content).output)) {
                 const replId = replByEval.get(re.evalNo);
                 if (!replId) continue;
+                replOpen.delete(re.evalNo);
                 const body = [re.logs.join('\n'), re.error || re.result].filter((x) => x && x.trim()).join('\n');
                 push('tool.result', {
                   toolUseId: replId,
@@ -493,12 +506,31 @@ function parseJsonlRecordsToEvents(records, {
                 }, ts);
               }
             }
+            if (toolName === 'Poll' && replOpen.size) {
+              // "2 evals still pending: #12 running for 3s; …": a script not named there has ended although its
+              // result can't be read (a long answer arrives clipped)
+              const polled = extractToolResultContent(b.content).output;
+              const still = new Set(Array.from(polled.matchAll(/#(\d+) (?:running|waiting|queued|detached)/g), (x) => x[1]));
+              if (/kind="repl-(?:eval|status)"/.test(polled)) {
+                for (const no of Array.from(replOpen)) {
+                  if (still.has(no)) continue;
+                  replOpen.delete(no);
+                  push('tool.result', { toolUseId: replByEval.get(no), output: '（完成）', isError: false, images: [], parentToolUseId: null }, ts);
+                }
+              }
+            }
             if (HIDDEN_INTERNAL_TOOLS.has(toolName)) continue;
             const extracted = extractToolResultContent(b.content);
             const output = COMPACT_INTERNAL_TOOLS.has(toolName) ? clipText(extracted.output, COMPACT_TOOL_CHARS) : extracted.output;
             if (toolName === 'REPL') {
               const dm = /^\s*\(dispatched #(\d+)\)/.exec(output);
-              if (dm) replByEval.set(dm[1], toolUseId);
+              if (dm) {
+                // only sent off: it runs until a Poll brings its result
+                replByEval.set(dm[1], toolUseId);
+                replOpen.add(dm[1]);
+                push('tool.pending', { toolUseId }, ts);
+                continue;
+              }
             }
             const { images } = extracted;
             push('tool.result', {
@@ -549,7 +581,7 @@ function parseJsonlRecordsToEvents(records, {
             outputFile: te.outputFile || '',
           }, ts);
         }
-        push('native.notice', { kind: 'task', text: te.noticeText }, ts);
+        push('native.notice', { kind: 'task', text: te.noticeText, ...(te.failed ? { failed: true } : {}) }, ts);
       }
       for (const sn of systemNotices) {
         push('native.notice', sn, ts);
@@ -689,7 +721,7 @@ function parseJsonlRecordsToEvents(records, {
     seenMsgIds,
     emittedUserTexts,
     meta,
-    carry: { openTurn, lastUser, ended, pendingBash, replByEval },
+    carry: { openTurn, lastUser, ended, pendingBash, replByEval, replOpen },
   };
 }
 

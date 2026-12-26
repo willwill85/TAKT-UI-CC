@@ -1,7 +1,8 @@
 'use strict';
 
-// 简洁 view: how a turn is read (transcript.js briefTurn): the final answer in full, everything before it as
-// one list of steps, noise left out, errors and interrupts as one-line marks.
+// 简洁 view: how a turn is read (transcript.js briefTurn): in the order it happened, as the terminal prints it
+// (what Claude said, the group of steps that followed, errors, background tasks that ended, the answer), and
+// the same work as one flat list of steps; and what a group's row says (activity.js).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -128,6 +129,66 @@ test('a finished turn whose last words came before a little housekeeping still s
   const [b] = brief(events);
   assert.equal(b.answer.text, '发好了。');
   assert.deepEqual(stepKinds(b), ['tool:Bash', 'tool:TodoWrite']);
+});
+
+test('a turn reads in the order it happened: notes, the groups of steps between them, the answer', () => {
+  const [b] = brief([
+    ev('message.user', { uuid: 'u1', text: 'go' }),
+    ev('text.delta', { text: '先看代码。' }),
+    ev('tool.requested', { toolUseId: 't1', toolName: 'Read', input: { file_path: '/a.js' } }),
+    ev('tool.result', { toolUseId: 't1', output: '…' }),
+    ev('tool.requested', { toolUseId: 't2', toolName: 'Bash', input: { command: 'npm test' } }),
+    ev('tool.result', { toolUseId: 't2', output: 'boom', isError: true }),
+    ev('native.notice', { kind: 'task', text: '后台命令失败（退出码 1） · build', failed: true }),
+    ev('thinking.delta', { text: '测试没过，改一处。', display: 'updates' }),
+    ev('tool.requested', { toolUseId: 's1', toolName: 'REPL', input: { description: 'Fix it' } }),
+    ev('tool.requested', { toolUseId: 't3', toolName: 'Edit', input: { file_path: '/a.js', old_string: 'a', new_string: 'b' } }),
+    ev('tool.requested', { toolUseId: 's2', toolName: 'REPL', input: { description: 'Test again' } }),
+    ev('native.compact', { status: 'completed', trigger: 'auto', preTokens: 1000 }),
+    ev('text.delta', { text: '好了。' }),
+    ev('turn.stats', { durationMs: 5000 }),
+  ]);
+  assert.deepEqual(b.flow.map((x) => (x.kind === 'work' ? x.steps.map((s) => s.tool.id).join('+') : x.kind)), ['note', 't1+t2', 'task', 'note', 's1+t3', 's2', 'mark', 'answer']);
+  assert.equal(b.flow[2].failed, true);
+  assert.equal(b.flow[3].text, '测试没过，改一处。');
+  assert.equal(b.answer.text, '好了。');
+});
+
+function loadActivity() {
+  const actx = { window: {}, console, Math, Number, String, Array, Object, Set, Map, JSON, Boolean, Date };
+  vm.createContext(actx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'server', 'public', 'chat', 'activity.js'), 'utf8'), actx, { filename: 'activity.js' });
+  return actx.window.TaktChatActivity;
+}
+
+test('a group of steps says what it was for, what it did, what it changed and why it failed', () => {
+  const Act = loadActivity();
+  const tool = (toolName, input, extra) => ({ toolName, input, status: 'done', ...extra });
+  const label = (tools) => plain(Act.groupLabel(tools));
+  assert.deepEqual(label([tool('Bash', { command: 'npm test', description: 'Run the tests' }), tool('Read', { file_path: '/a.js' })]), { main: 'Run the tests', sub: '运行 1 条命令 · 读取 1 个文件' });
+  assert.deepEqual(label([tool('REPL', { description: 'Fix it' }), tool('Bash', { command: 'ls' }), tool('Edit', { file_path: '/a.js', old_string: 'a', new_string: 'b' })]), { main: 'Fix it', sub: '运行 1 条命令' });
+  assert.deepEqual(label([tool('Read', { file_path: '/x/a.js' }), tool('Read', { file_path: '/x/b.js' })]), { main: '读取 2 个文件', sub: 'a.js、b.js' });
+  assert.deepEqual(label([tool('Bash', { command: 'cd /srv/app && NODE_ENV=test npm test' }), tool('Bash', { command: 'ls' })]), { main: '运行 2 条命令', sub: 'npm test' });
+  const changes = plain(Act.fileChanges([
+    tool('Edit', { file_path: '/a.js', old_string: 'x', new_string: 'y\nz' }), tool('Edit', { file_path: '/a.js', old_string: 'q', new_string: 'r' }),
+    tool('Write', { file_path: '/b.js', content: 'one\n… [已截断 900 字符 · 40 行] …\ntwo\n' }),
+    tool('Edit', { file_path: '/c.js', old_string: 'x', new_string: 'y' }, { isError: true }),
+  ]));
+  assert.deepEqual(changes.map((c) => [c.name, c.added, c.removed, c.tools.length]), [['a.js', 3, 2, 2], ['b.js', 41, 0, 1]]);
+  const why = (output) => Act.failReason(tool('Bash', { command: 'x' }, { isError: true, output }));
+  assert.equal(why('Exit code 1'), '');
+  assert.equal(why('Exit code 144'), '退出码 144');
+  assert.equal(why('Exit code 1\n> build\n# fail 0\nError: Cannot find module x\nat y'), 'Error: Cannot find module x');
+  assert.equal(why('<tool_use_error>File has not been read yet.</tool_use_error>'), 'File has not been read yet.');
+});
+
+test('the terminal\'s spinner line gives the task and the tokens, not its decorative word', () => {
+  const read = (s) => plain(loadActivity().readSpinner(s));
+  assert.deepEqual(read('Stewing… (Import assets and render first harbour view · 1h 30m 54s · ↓ 77.9k tokens)'), { task: 'Import assets and render first harbour view', tokens: '77.9k' });
+  assert.deepEqual(read('Baking… (12s · ↑ 512 tokens · thinking)'), { task: '', tokens: '512' });
+  assert.deepEqual(read('Baking…'), { task: '', tokens: '' });
+  assert.deepEqual(read('Running the tests… (3s'), { task: 'Running the tests', tokens: '' });
+  assert.deepEqual(read(''), { task: '', tokens: '' });
 });
 
 test('a finished turn is summed up by its most frequent kinds of step', () => {

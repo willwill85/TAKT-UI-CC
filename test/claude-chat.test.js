@@ -318,7 +318,7 @@ test('1M context window heuristic, Code Mode filtering, task-notification preser
   const taskNotice = parsedTask.events.find((e) => e.type === 'native.notice' && e.payload.kind === 'task');
   assert.ok(taskNotice);
   assert.ok(taskNotice.payload.text.includes('子代理完成'));
-  assert.ok(taskNotice.payload.text.includes('Agent "Claude Code context window" finished'));
+  assert.ok(taskNotice.payload.text.includes('Claude Code context window'));
   assert.ok(taskNotice.payload.text.includes('4 次工具'));
   assert.ok(taskNotice.payload.text.includes('25s'));
   assert.ok(parsedTask.events.some((e) => e.type === 'tool.task' && e.payload.toolUseId === 'repl_5a77e6af'));
@@ -373,6 +373,35 @@ test('1M context window heuristic, Code Mode filtering, task-notification preser
   assert.equal(spinner.status, 'working');
   assert.equal(spinner.activity, 'Reading server/server.js…');
   assert.equal(spinner.liveText, '');
+});
+
+test('a script runs until a Poll brings its result; an automatic compaction does not end the turn; ended tasks are named', () => {
+  const ts = (n) => new Date(1700000000000 + n * 1000).toISOString();
+  const asst = (n, name, id, input) => ({ type: 'assistant', uuid: `a${n}`, timestamp: ts(n), message: { id: `m${n}`, model: 'claude-opus-5-6', content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (n, id, content) => ({ type: 'user', uuid: `r${n}`, timestamp: ts(n), message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+  const first = parseJsonlRecordsToEvents([
+    { type: 'user', uuid: 'u1', timestamp: ts(0), message: { content: 'go' } },
+    asst(1, 'REPL', 'x1', { code: 'a()', description: 'Build' }), result(2, 'x1', '(dispatched #7)'),
+    asst(3, 'REPL', 'x2', { code: 'b()', description: 'Test' }), result(4, 'x2', '(dispatched #8)'),
+    { type: 'system', subtype: 'compact_boundary', timestamp: ts(5), compactMetadata: { trigger: 'auto', preTokens: 10 } },
+  ]);
+  const kinds = (p) => p.events.map((e) => e.type);
+  assert.equal(kinds(first).includes('turn.stats'), false);
+  assert.equal(first.events.filter((e) => e.type === 'tool.pending').length, 2);
+  assert.equal(first.events.some((e) => e.type === 'tool.result'), false);
+  // #7 ended (its result was clipped away), #8 still runs
+  const second = parseJsonlRecordsToEvents([
+    asst(6, 'Poll', 'p1', {}),
+    result(7, 'p1', '<event nonce="a" kind="repl-status" at="x" pending="1">1 eval still pending: #8 running for 3m 46s (detached: later evals run beside it).</event>'),
+  ], { startSeq: first.nextSeq, toolNameById: first.toolNameById, carry: first.carry });
+  assert.deepEqual(second.events.filter((e) => e.type === 'tool.result').map((e) => e.payload.toolUseId), ['x1']);
+
+  const note = (summary, status) => parseJsonlRecordsToEvents([{ type: 'user', uuid: 'n1', timestamp: ts(9), origin: { kind: 'task-notification' }, message: { content: `<task-notification>\n<task-id>t</task-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>` } }])
+    .events.find((e) => e.type === 'native.notice').payload;
+  assert.deepEqual(note('Background command "npm run build" failed with exit code 144', 'failed'), { kind: 'task', text: '后台命令失败（退出码 144） · npm run build', failed: true });
+  assert.deepEqual(note('Background command "npm test" completed (exit code 0)', 'completed'), { kind: 'task', text: '后台命令完成 · npm test' });
+  assert.equal(note('Agent "Look around" failed: API error', 'failed').text, '子代理失败 · Look around：API error');
+  assert.equal(note('MCP task k5 (mac/exec) completed.', 'completed').text, 'MCP 任务完成 · k5 (mac/exec)');
 });
 
 test('extractLiveStreamText extracts streaming pane prose cleanly and REMOTE_JSONL_PY compiles', () => {
