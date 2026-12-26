@@ -140,6 +140,8 @@ bash scripts/remote-access.sh takt.example.com        # 换成你自己的、还
 
 完成后会打开配对页，用手机相机扫码。以后要加设备：`bash scripts/remote-access.sh pair`，或在 TAKT 的「设置 → 手机」里打开。`status` 查看状态，`off` 关闭。
 
+觉得慢时，先在手机「机器」页点「测线路」。如果慢在 Cloudflare 到电脑这一段，而你有一台网络好的服务器，可以借道它：`bash scripts/remote-access.sh via <机器 id 或 ssh 主机>`。服务器只转发加密后的数据；它连不上时会自动改回直连。`via off` 取消。
+
 想从主屏幕打开，先「添加到主屏幕」，再从主屏幕打开并输入配对码（iOS 主屏幕应用和 Safari 的登录是分开的）。
 
 配对过的手机可以指挥 Claude，也能打开服务器的终端。手机丢了，请马上在配对页移除它。机器设置、删除对话、远程桌面和 MCP 不会通过这个网址开放；你电脑上的文件只能打开同步的工作目录，以及对话里出现的图片。细节见 [REMOTE.md](../REMOTE.md)。
