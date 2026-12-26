@@ -3322,6 +3322,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     // API: Claude usage (5h / weekly) + model list + configured model/effort for a node
+    // API: the phone page (remote-gateway.js, a process of its own), when scripts/remote-access.sh has set it up
+    if (req.method === 'GET' && u.pathname === '/api/remote-access') {
+      const conf = await fsp.readFile(path.join(BASE_TAKT_DIR, 'remote.json'), 'utf8').then(JSON.parse).catch(() => null);
+      sendJson(res, 200, conf && conf.host ? { ok: true, host: String(conf.host), adminPort: Number(conf.adminPort) || 3082 } : { ok: true, host: '' });
+      return;
+    }
     // API: Claude usage per account (from /usage, refreshed periodically while TAKT is open)
     if (req.method === 'GET' && u.pathname === '/api/usage') {
       sendJson(res, 200, usagePoller.snapshot());

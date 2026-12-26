@@ -437,3 +437,9 @@ test('createSessionState: rounds, hints, done-unread, viewed, notifications, rea
   ss.stop();
   bad.stop();
 });
+
+test('screen: the trust question of a new folder counts as waiting for you (options without numbers)', () => {
+  const r = S.classifyScreen(['─'.repeat(60), ' Trust this folder?', ' /srv/app', ' Files here can run code without asking. Learn more', ' ❯ No, exit', '   Yes, I trust this folder', ' enter to confirm · esc to cancel'].join('\n'));
+  assert.equal(r.state, 'asking');
+  assert.equal(r.ask.question, 'Trust this folder?');
+});

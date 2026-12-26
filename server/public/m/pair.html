@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>TAKT 配对</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="TAKT" />
+  <link rel="manifest" href="/m/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/m/icon-180.png" />
+  <link rel="stylesheet" href="/m/theme.css" />
+  <link rel="stylesheet" href="/m/m.css" />
+</head>
+<body class="p-body">
+  <div class="p-page"><div class="p-box">
+    <img src="/m/icon-180.png" alt="" />
+    <h1>配对这台手机</h1>
+    <p id="hint">在电脑上打开 TAKT 的手机配对页，扫描二维码，或者输入那里显示的 12 位配对码。</p>
+    <form id="form">
+      <input id="code" aria-label="配对码" placeholder="XXXX-XXXX-XXXX" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" />
+      <button class="p-btn" id="go">配对</button>
+      <div class="p-err" id="err" role="alert"></div>
+    </form>
+  </div></div>
+  <script src="/m/pair.js"></script>
+</body>
+</html>

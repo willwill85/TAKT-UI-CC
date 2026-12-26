@@ -1,0 +1,90 @@
+/* Phone page: list of running conversations, and one conversation at a time (the same view as on the computer) */
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { background: var(--bg-app); color: var(--text-primary); font: 16px/1.5 var(--font-sans, system-ui, sans-serif); -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
+.scroller, .m-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+
+.m-app { position: fixed; inset: 0; height: var(--vvh, 100dvh); overflow: hidden; }
+.m-list, .m-chat { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg-app); }
+.m-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top) + 10px) 16px 10px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border-hairline); }
+.m-bar h1 { font-size: 20px; font-weight: 650; letter-spacing: 0.01em; }
+.m-net { margin-left: auto; font-size: 13px; color: var(--text-muted); }
+.m-net.is-bad { color: var(--st-error); }
+.m-scroll { flex: 1 1 auto; min-height: 0; padding: 4px 0 calc(env(safe-area-inset-bottom) + 24px); }
+.m-empty { padding: 48px 28px; text-align: center; color: var(--text-muted); font-size: 15px; }
+
+.m-group { display: flex; justify-content: space-between; padding: 18px 16px 6px; font-size: 13px; color: var(--text-muted); }
+.m-group.is-wait { color: var(--st-wait-ink); font-weight: 600; }
+.m-row { display: grid; grid-template-columns: 10px 1fr auto; column-gap: 12px; width: 100%; padding: 12px 16px; border: 0; background: none; text-align: left; }
+.m-row + .m-row { border-top: 1px solid var(--border-hairline); }
+.m-row:active { background: var(--bg-active); }
+.m-row.is-wait { background: var(--st-wait-tint); }
+.m-lamp { width: 9px; height: 9px; margin-top: 8px; border-radius: 50%; background: var(--st-idle); }
+.m-lamp.is-working { background: var(--st-working); animation: mBreath 1.6s ease-in-out infinite; }
+.m-lamp.is-asking { background: var(--st-wait); box-shadow: 0 0 10px var(--st-wait-glow); }
+.m-lamp.is-done { background: var(--st-done); }
+.m-lamp.is-offline, .m-lamp.is-unknown { background: none; border: 2px solid var(--st-offline); }
+@keyframes mBreath { 50% { opacity: 0.35; } }
+.m-row b { font-size: 16px; font-weight: 550; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.m-row time { font-size: 13px; color: var(--text-muted); padding-top: 2px; white-space: nowrap; }
+.m-row small { grid-column: 2 / 4; font-size: 13px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-row em { grid-column: 2 / 4; margin-top: 4px; font-size: 14px; font-style: normal; color: var(--st-wait-ink); overflow-wrap: anywhere; }
+
+.m-bar--chat { position: relative; z-index: 60; padding-left: 4px; padding-right: 6px; gap: 2px; }
+.m-title { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.m-title b { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-title span { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-title span.is-asking { color: var(--st-wait-ink); }
+.m-title span.is-working { color: var(--st-working); }
+.m-ico { position: relative; flex: 0 0 auto; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: var(--radius-md); background: none; color: var(--text-secondary); }
+.m-ico:active { background: var(--bg-active); }
+.m-ico:disabled { opacity: 0.3; }
+.m-ico svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#more svg { stroke-width: 2.8; }
+.m-ico i { position: absolute; top: 4px; right: 3px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font: 600 11px/17px var(--font-sans); text-align: center; }
+.m-menu { position: absolute; top: calc(100% + 4px); right: 8px; min-width: 176px; padding: 6px; border-radius: var(--radius-lg); background: var(--bg-surface); box-shadow: var(--shadow-3); }
+.m-menu button { display: block; width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius-md); background: none; text-align: left; font-size: 15px; }
+.m-menu button:active { background: var(--bg-active); }
+.m-menu button[aria-pressed="true"]::after { content: "✓"; float: right; color: var(--accent); }
+.m-menu .is-danger { color: var(--st-error); }
+.m-stage { position: relative; flex: 1 1 auto; min-height: 0; }
+.m-toast { position: absolute; z-index: 90; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 150px); margin: auto; width: fit-content; max-width: calc(100% - 32px); padding: 10px 16px; border-radius: var(--radius-lg); background: var(--bg-elevated); box-shadow: var(--shadow-3); font-size: 14px; }
+
+/* the conversation on a narrow touch screen */
+.m-stage .cc-chat { --fs-chat: 1.08; }
+.m-stage .cc-input { font-size: 16px; } /* below that iOS zooms in when it is tapped */
+.m-stage .cc-perm-kbd, .m-stage .cc-suggest-btn kbd { display: none; }
+.m-stage .cc-chip-slot { padding-left: 12px; padding-right: 12px; }
+.m-stage .cc-side.is-pane-over { width: 100%; }
+.m-stage .cc-side.is-over .cc-rail { position: absolute; top: 0; right: 0; width: calc(100vw - 20px); max-width: none; padding: 0; border: 0; background: none; }
+.m-stage .cc-side.is-over .cc-rail > * { width: 100%; }
+.m-stage .cc-composer { padding: 4px 10px calc(env(safe-area-inset-bottom) + 10px); }
+.m-stage .cc-pick-btn { padding: 0 6px; white-space: nowrap; }
+.m-stage .cc-pick-btn, .m-stage .cc-attach-btn { min-height: 36px; }
+.m-stage [data-act="switch-term"], .m-stage [data-ask-switch-term] { display: none; } /* terminals stay on the computer */
+.m-stage .cc-pick { position: static; }
+.m-stage .cc-composer-box { position: relative; }
+.m-stage .cc-foot-right .cc-popover { left: 8px; right: 8px; bottom: calc(100% + 6px); width: auto; }
+
+/* pairing pages */
+.p-page { min-height: 100dvh; display: grid; place-items: center; padding: calc(env(safe-area-inset-top) + 24px) 20px 40px; }
+.p-box { width: 100%; max-width: 420px; }
+.p-box img { width: 60px; height: 60px; border-radius: 14px; }
+.p-box h1 { margin: 18px 0 8px; font-size: 24px; font-weight: 650; }
+.p-box p { color: var(--text-secondary); font-size: 15px; line-height: 1.6; }
+.p-box form { margin-top: 22px; display: grid; gap: 12px; }
+.p-box input { width: 100%; height: 52px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-input); color: var(--text-primary); font: 600 20px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.p-box input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.p-btn { height: 48px; padding: 0 18px; border: 0; border-radius: var(--radius-lg); background: var(--accent); color: var(--accent-ink); font-size: 16px; font-weight: 600; cursor: pointer; }
+.p-btn:disabled { opacity: 0.5; }
+.p-err { min-height: 24px; color: var(--st-error); font-size: 14px; }
+.p-admin { max-width: 640px; }
+.p-qr { margin: 22px 0 14px; display: flex; flex-wrap: wrap; gap: 24px; align-items: center; }
+.p-qr canvas { width: 232px; height: 232px; border-radius: var(--radius-lg); background: #fff; }
+.p-code { font: 600 22px var(--font-mono); letter-spacing: 0.04em; color: var(--text-primary); }
+.p-dev { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border-hairline); font-size: 15px; }
+.p-dev span { flex: 1; color: var(--text-muted); font-size: 13px; }
+.p-dev button { height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: none; color: var(--st-error); font-size: 13px; cursor: pointer; }
+.p-admin h2 { margin-top: 32px; padding-bottom: 10px; font-size: 16px; font-weight: 600; }

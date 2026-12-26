@@ -1,0 +1,36 @@
+# TAKT on your phone
+
+See what every running Claude is doing, answer its questions, send messages and stop it, from a phone browser on a host name of your own. Off until you set it up.
+
+中文说明见 [zh-CN/SETUP.md](zh-CN/SETUP.md#手机访问可选)。
+
+## Set up (macOS)
+
+You need a domain on Cloudflare (the free plan is enough).
+
+```bash
+brew install cloudflared
+cloudflared tunnel login                              # once; pick your domain
+bash scripts/remote-access.sh takt.example.com        # a name that is not in use yet
+```
+
+The script creates a Cloudflare Tunnel and its DNS record, and two launch agents: the gateway and the tunnel. No port is opened on your router. It then shows a QR code: scan it with the phone's camera. To pair another device later: `bash scripts/remote-access.sh pair`, or 设置 → 手机 in the workbench.
+
+For a home screen icon, use "Add to Home Screen" first, open TAKT from there and type the code: on iOS that app has its own cookies, apart from Safari's.
+
+`status` checks it, `off` stops it. TAKT has to run and the computer has to be awake.
+
+On Linux, write `$TAKT_HOME/remote.json` (`{"host": "takt.example.com"}`), run `node server/remote-gateway.js` as a service and point a tunnel, or a reverse proxy with HTTPS, at `http://127.0.0.1:3081` with the original `Host` header.
+
+## What is exposed
+
+```
+phone ── HTTPS ──▶ Cloudflare ── tunnel ──▶ remote-gateway.js (:3081) ── short list ──▶ workbench (:3080)
+```
+
+- The workbench keeps answering on loopback only. The gateway passes on session states, the conversation view, pictures and attachments. Terminals, files, machine settings and the MCP server are not reachable through it.
+- Without a paired device only the pairing page answers. A code has 12 characters, works once, for 5 minutes, and is dropped after 8 wrong tries. Codes are only made on the pairing page, which answers on the computer itself.
+- A paired device holds a random secret in a `Secure`, `HttpOnly` cookie; `$TAKT_HOME/remote-devices.json` keeps only its hash. It ends after 90 days without use, or at once when you remove the device.
+- Requests from other sites are refused (`Origin` check on every change and on the WebSocket).
+
+**A paired phone can tell Claude what to do, and Claude can run commands on your servers.** Lock the phone, and remove it on the pairing page if you lose it. Cloudflare ends the HTTPS connection, so it can technically see the traffic. For a second login in front, add a Cloudflare Access policy for the host name.

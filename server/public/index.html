@@ -8,206 +8,9 @@
   <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="stylesheet" href="/chat/chat.css" />
   <link rel="stylesheet" href="/chat/panel.css" />
+  <link rel="stylesheet" href="/chat/theme.css" />
   <style>
-        :root {
-      /* MANDATORY per modern-web-guidance `dark-mode` & `animate-to-intrinsic-sizes` */
-      color-scheme: dark;
-      interpolate-size: allow-keywords;
-
-      /* ==== Design tokens: "调度台 / Andon" (default dark = 石墨). Chrome (sidebar, tab bar, status bar) is the
-         darkest tone and the canvas sits one step lighter. Exactly one loud colour: amber = "waiting for you". ==== */
-      --ov: 214, 222, 235;               /* overlay base: cool white on dark, ink on light */
-      --bg-sidebar: #0d1014;             /* chrome */
-      --bg-app: #121519;                 /* canvas */
-      --term-bg: #101317;                /* the terminal reads as a well in the canvas */
-      --bg-surface: #181c23;             /* cards, composer, menus */
-      --bg-elevated: #1f242d;            /* active segment, dialogs' inner fills */
-      --bg-input: #0e1115;
-      --bg-code: #0e1115;
-      --bg-bubble: #232a37;              /* the user's own messages */
-      --bg-media: #0b0e12;
-      --bg-media-alt: #11151b;
-      --bg-hover: rgba(var(--ov), 0.05);
-      --bg-active: rgba(var(--ov), 0.085);
-      --bg-active-strong: rgba(var(--ov), 0.13);
-
-      --border-hairline: rgba(var(--ov), 0.075);
-      --border-strong: rgba(var(--ov), 0.14);
-      --border-crisp: rgba(var(--ov), 0.3);  /* hover highlight on outlined buttons */
-      --border-accent: color-mix(in srgb, var(--accent) 55%, transparent);
-      --border-subtle: var(--border-hairline);
-
-      --text-primary: #e6e9ef;
-      --text-prose: #d3d8e1;             /* assistant prose: a touch softer for long reading */
-      --text-soft: #c3c9d3;              /* code and tool output */
-      --text-secondary: #98a1b0;
-      --text-muted: #788191;
-      --text-dim: var(--text-muted);
-      --text-faint: #4b5261;             /* decoration only */
-
-      --accent: #7c9cff;                 /* actions, focus, selection, "working" */
-      --accent-hover: #98b1ff;
-      --accent-bright: #8faaff;
-      --accent-soft: rgba(124, 156, 255, 0.14);
-      --accent-ink: #0b1020;             /* text on accent fills */
-      --accent-glow: color-mix(in srgb, var(--accent) 42%, transparent);
-      --accent-top: color-mix(in srgb, var(--accent) 82%, #fff);   /* top of the primary button gradient */
-      --link: #79b8ff;
-
-      /* Signal lamps: one vocabulary for tabs, sidebar rows, the 需要你 group, chips and the status bar */
-      --st-working: #7c9cff;
-      --st-wait: #f2b33d;
-      --st-wait-ink: #f5bf55;
-      --st-wait-on: #1a1205;             /* text on a filled amber badge */
-      --st-wait-bg: rgba(242, 179, 61, 0.12);
-      --st-wait-tint: rgba(242, 179, 61, 0.06);
-      --st-wait-line: rgba(242, 179, 61, 0.42);
-      --st-wait-glow: rgba(242, 179, 61, 0.55);
-      --st-done: #4cc38a;
-      --st-done-bg: rgba(76, 195, 138, 0.12);
-      --st-error: #f07171;
-      --st-error-bg: rgba(240, 113, 113, 0.12);
-      --st-idle: #5a6272;
-      --st-offline: #6b7383;
-
-      /* Old names, kept so every existing rule still resolves */
-      --status-online: var(--st-done);
-      --status-err: var(--st-error);
-      --danger: var(--st-error);
-      --danger-bg: var(--st-error-bg);
-      --warning: var(--text-primary);    /* quota meters only: brighter as they fill, red when critical */
-      --warning-bg: rgba(var(--ov), 0.06);
-
-      --radius-xs: 4px;
-      --radius-sm: 6px;
-      --radius-md: 8px;
-      --radius-lg: 12px;
-
-      --shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.35);
-      --shadow-2: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(var(--ov), 0.06);
-      --shadow-3: 0 20px 56px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(var(--ov), 0.08);
-      --shadow-sm: var(--shadow-1);
-      --shadow-md: var(--shadow-2);
-      --inner-hi: inset 0 1px 0 rgba(255, 255, 255, 0.05);   /* 1px top highlight on raised controls */
-      --backdrop: rgba(5, 7, 10, 0.6);
-
-      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
-      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", "PingFang SC", "Noto Sans SC", monospace;
-
-      /* Type scale: every font-size is one of these steps (10.5 badges · 11.5 meta · 13 UI · 14.5 body · 16 · 20).
-         They scale with --fs; the chat area multiplies by --fs-chat and re-declares them for its own --fs. */
-      --fs-ui: 1;
-      --fs-chat: 1;
-      --fs: var(--fs-ui);
-      --t-micro: calc(10.5px * var(--fs, 1)); --t-meta: calc(11.5px * var(--fs, 1)); --t-ui: calc(13px * var(--fs, 1));
-      --t-body: calc(14.5px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1));
-
-      /* Motion: short, ease-out, transform / opacity / box-shadow only */
-      --dur: 120ms;
-      --dur-in: 160ms;
-      --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-
-      --left-width: 276px;
-      --right-width: 368px;
-      --right-top-ratio: 48%;
-      --chat-width: 780px;
-
-      --scrollbar-thumb: rgba(var(--ov), 0.16);
-      --scrollbar-thumb-hover: rgba(var(--ov), 0.28);
-      --scrollbar-track: transparent;
-      accent-color: var(--accent);
-    }
-
-    /* ---- Themes ---- */
-    html[data-theme="midnight"] {
-      --ov: 220, 228, 255;
-      --bg-app: #0d1324; --bg-sidebar: #080c19; --bg-surface: #151d35; --bg-elevated: #1d2744; --bg-input: #0c1224;
-      --bg-code: #0a1020; --bg-bubble: #1f2a4a;
-      --bg-media: #080c19; --bg-media-alt: #0c1224; --term-bg: #0b1121;
-      --text-primary: #e8edfb; --text-prose: #d6ddf2; --text-secondary: #9aa6c6; --text-muted: #7b86a5; --text-soft: #c6cfe8; --text-faint: #46506d;
-      --accent: #8ab4ff; --accent-hover: #b0cdff; --accent-bright: #a6c4ff; --accent-soft: rgba(138, 180, 255, 0.15); --accent-ink: #0b1020;
-      --st-working: #8ab4ff;
-      --shadow-2: 0 10px 28px rgba(2, 5, 16, 0.6), 0 0 0 1px rgba(var(--ov), 0.06);
-      --shadow-3: 0 20px 56px rgba(2, 5, 16, 0.7), 0 0 0 1px rgba(var(--ov), 0.08);
-    }
-    /* Light themes share the status lamps (darker amber, ink text on it) */
-    html[data-theme="light"], html[data-theme="paper"] {
-      color-scheme: light;
-      --st-working: #3b5bdb;
-      --st-wait: #e39b14;
-      --st-wait-ink: #8f5b00;
-      --st-wait-on: #1a1205;
-      --st-wait-bg: rgba(227, 155, 20, 0.14);
-      --st-wait-tint: rgba(227, 155, 20, 0.07);
-      --st-wait-line: rgba(200, 130, 10, 0.5);
-      --st-wait-glow: rgba(227, 155, 20, 0.5);
-      --st-done: #18935a;
-      --st-done-bg: rgba(24, 147, 90, 0.1);
-      --st-error: #d23f3f;
-      --st-error-bg: rgba(210, 63, 63, 0.1);
-      --st-idle: #a3aab6;
-      --st-offline: #8d95a2;
-      --border-crisp: rgba(var(--ov), 0.34);
-      --inner-hi: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-      --accent-top: color-mix(in srgb, var(--accent) 86%, #fff);
-      --backdrop: rgba(16, 24, 40, 0.32);
-      --scrollbar-thumb: rgba(var(--ov), 0.2);
-      --scrollbar-thumb-hover: rgba(var(--ov), 0.34);
-    }
-    html[data-theme="light"] {
-      --ov: 22, 30, 44;
-      --bg-sidebar: #edf0f4; --bg-app: #fafbfc; --term-bg: #ffffff; --bg-surface: #ffffff; --bg-elevated: #f0f2f5; --bg-input: #ffffff;
-      --bg-code: #f4f6f8; --bg-bubble: #e8edf7; --bg-media: #f1f3f6; --bg-media-alt: #e6e9ee;
-      --bg-hover: rgba(var(--ov), 0.045); --bg-active: rgba(var(--ov), 0.075); --bg-active-strong: rgba(var(--ov), 0.11);
-      --border-hairline: rgba(var(--ov), 0.09); --border-strong: rgba(var(--ov), 0.16);
-      --text-primary: #151a22; --text-prose: #222935; --text-soft: #2c3440; --text-secondary: #4a5361; --text-muted: #646d7c; --text-faint: #a3aab6;
-      --accent: #3b5bdb; --accent-hover: #2f4bc0; --accent-bright: #3552cc; --accent-soft: rgba(59, 91, 219, 0.11); --accent-ink: #ffffff;
-      --link: #2457d6;
-      --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
-      --shadow-2: 0 10px 28px rgba(16, 24, 40, 0.1), 0 0 0 1px rgba(var(--ov), 0.07);
-      --shadow-3: 0 20px 56px rgba(16, 24, 40, 0.16), 0 0 0 1px rgba(var(--ov), 0.08);
-    }
-    html[data-theme="paper"] {
-      --ov: 60, 46, 28;
-      --bg-app: #faf6ee; --bg-sidebar: #f2ecdf; --bg-surface: #fffdf8; --bg-elevated: #efe7d6; --bg-input: #fffdf8;
-      --bg-code: #f3ecdf; --bg-bubble: #ece4d3; --bg-media: #f0e9d9; --bg-media-alt: #e8dfcb; --term-bg: #fbf7ef;
-      --bg-hover: rgba(var(--ov), 0.06); --bg-active: rgba(var(--ov), 0.1); --bg-active-strong: rgba(var(--ov), 0.15);
-      --border-hairline: rgba(var(--ov), 0.12); --border-strong: rgba(var(--ov), 0.22);
-      --text-primary: #2b2418; --text-prose: #362e20; --text-secondary: #5f553f; --text-muted: #7a6f55; --text-soft: #43392a; --text-faint: #c2b697;
-      /* paper gives up its terracotta accent: too close to the amber that means "waiting for you" */
-      --accent: #2f5bb7; --accent-hover: #244a99; --accent-bright: #2a52a6; --accent-soft: rgba(47, 91, 183, 0.11); --accent-ink: #fffaf2;
-      --st-working: #2f5bb7;
-      --link: #2457d6;
-      --shadow-1: 0 1px 2px rgba(60, 46, 28, 0.08);
-      --shadow-2: 0 10px 28px rgba(60, 46, 28, 0.14), 0 0 0 1px rgba(var(--ov), 0.08);
-      --shadow-3: 0 20px 56px rgba(60, 46, 28, 0.2), 0 0 0 1px rgba(var(--ov), 0.1);
-    }
-    /* Density "紧凑": tighter rows in the sidebar and file tree, less air in the conversation */
-    html[data-density="compact"] .session-item,
-    html[data-density="compact"] .project-header { height: 24px; }
-    html[data-density="compact"] .sb-new { height: 26px; }
-    html[data-density="compact"] .sb-group { padding-top: 8px; }
-    html[data-density="compact"] .tree-row { padding-top: 2px; padding-bottom: 2px; }
-    html[data-density="compact"] .home-row { height: 26px; }
-    html[data-density="compact"] .cc-turns { gap: 14px; }
-    html[data-density="compact"] .cc-turn { gap: 8px; }
-    html[data-density="compact"] .cc-closing, html[data-density="compact"] .cc-mid-text { line-height: 1.6; }
-    html[data-density="compact"] .cc-p { margin-bottom: 7px; }
-    html[data-density="compact"] .cc-composer { padding-bottom: 8px; }
-    .st-density .seg-opt { height: 22px; padding: 0 14px; }
-    html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
-      animation-duration: 0.001ms !important; animation-iteration-count: 1 !important;
-      transition-duration: 0.001ms !important; scroll-behavior: auto !important;
-    }
-    /* Theme switch flips every token in one frame: no 120 ms cross-fade of each hover transition */
-    html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
-    /* Window in the background: freeze spinners and pulses so the compositor can idle */
-    html.is-inactive *, html.is-inactive *::before, html.is-inactive *::after { animation-play-state: paused !important; }
-    /* Chat area has its own text scale on top of the UI scale */
-    .reading, .composer, .cc-chat { --fs: calc(var(--fs-ui) * var(--fs-chat));
-      --t-micro: calc(10.5px * var(--fs, 1)); --t-meta: calc(11.5px * var(--fs, 1)); --t-ui: calc(13px * var(--fs, 1));
-      --t-body: calc(14.5px * var(--fs, 1)); --t-h: calc(16px * var(--fs, 1)); --t-title: calc(20px * var(--fs, 1)); }
+    /* tokens and themes: /chat/theme.css */
 
 
     * {
@@ -3368,6 +3171,11 @@
             <option value="10">每 10 分钟</option><option value="15">每 15 分钟</option><option value="30">每 30 分钟</option><option value="60">每小时</option><option value="0">不自动刷新</option>
           </select></label>
           <div class="st-note">在每台机器的隐藏终端里启动 Claude Code、输入 <code>/usage</code> 读取用量后退出，和你手动输入一样；不调用接口、不读登录凭据。只在 TAKT 开着时刷新。</div>
+        </div>
+        <div class="st-sec" id="stPhoneSec" hidden>
+          <h4>手机</h4>
+          <div class="st-row st-row--sel"><span id="stPhoneHost"></span><a class="btn" id="stPhonePair" target="_blank" rel="noopener">配对和管理设备</a></div>
+          <div class="st-note">配对后，手机上可以看运行中的对话、回复和停止 Claude。终端、文件和设置只能在这台电脑上用。</div>
         </div>
         <!-- SESSION STATE: 通知 -->
         <div class="st-sec" id="stNotifySec">
@@ -7965,6 +7773,13 @@
           }
         }
       });
+
+      fetch('/api/remote-access').then((r) => r.json()).then((r) => {
+        if (!r.host) return;
+        document.getElementById('stPhoneSec').hidden = false;
+        document.getElementById('stPhoneHost').textContent = r.host;
+        document.getElementById('stPhonePair').href = `http://127.0.0.1:${r.adminPort}/`;
+      }).catch(() => {});
 
       if (window.TaktChat) {
         window.TaktChat.init({

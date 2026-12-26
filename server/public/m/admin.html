@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <title>TAKT 手机配对</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="/theme.css" />
+  <link rel="stylesheet" href="/m.css" />
+</head>
+<body>
+  <div class="p-page"><div class="p-box p-admin">
+    <h1>用手机看 TAKT</h1>
+    <p>用手机相机扫描二维码。每个码只能配对一台设备，5 分钟内有效。配对后的手机可以看所有运行中的对话、回复和停止 Claude，所以不要把码发给别人。</p>
+    <div class="p-qr">
+      <canvas id="qr" width="464" height="464" role="img" aria-label="配对二维码"></canvas>
+      <div><p id="host"></p><p class="p-code" id="code"></p><p id="left"></p><button class="p-btn" id="new">换一个码</button></div>
+    </div>
+    <p>想从主屏幕打开：先在手机浏览器里选「添加到主屏幕」，再从主屏幕打开它，输入上面的配对码。</p>
+    <h2>已配对的设备</h2>
+    <div id="devices"></div>
+  </div></div>
+  <script src="/qrcode.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

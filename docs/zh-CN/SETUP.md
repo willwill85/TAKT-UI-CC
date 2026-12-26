@@ -127,3 +127,19 @@ rm -rf ~/.takt-ai            # 全部本地数据（含 work 镜像！它们只�
 ```
 
 服务器上如不再需要，删除 `~/.claude.json` 里的 `mac-industrial` 条目，以及 `~/.claude/settings.json` 里的 `mcp__mac-industrial*` 规则。
+
+## 手机访问（可选）
+
+在手机浏览器里看每个运行中的 Claude 在做什么，回答提问、发消息、停止任务。默认关闭。需要一个托管在 Cloudflare 的域名（免费版即可）：
+
+```bash
+brew install cloudflared
+cloudflared tunnel login                              # 只需一次，选择你的域名
+bash scripts/remote-access.sh takt.example.com        # 换成你自己的、还没用过的子域名
+```
+
+完成后会打开配对页，用手机相机扫码。以后要加设备：`bash scripts/remote-access.sh pair`，或在 TAKT 的「设置 → 手机」里打开。`status` 查看状态，`off` 关闭。
+
+想从主屏幕打开，先「添加到主屏幕」，再从主屏幕打开并输入配对码（iOS 主屏幕应用和 Safari 的登录是分开的）。
+
+配对过的手机可以指挥 Claude，而 Claude 能在你的服务器上执行命令。手机丢了，请马上在配对页移除它。终端、文件、设置和 MCP 不会通过这个网址开放。细节见 [REMOTE.md](../REMOTE.md)。
