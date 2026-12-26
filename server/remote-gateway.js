@@ -3,9 +3,9 @@
 /**
  * The phone page: a small door in front of the workbench, for use through a tunnel on a public host name.
  *
- * The workbench itself (terminals, files, settings) only answers on loopback and stays that way. This process
- * lets a paired device through to a short list of its addresses: session states, the conversation view (reading,
- * answering, stopping), pictures shown in conversations and attachments. Everything else is refused here.
+ * The workbench itself only answers on loopback and stays that way. This process lets a paired device through to a
+ * short list of its addresses: session states, conversations, terminals, the work folders' files, usage and the
+ * state of the machines. Machine setup, this computer's own files, its settings and the MCP server are refused here.
  *
  *   public  127.0.0.1:<port>       what the tunnel connects to; only the configured host name, HTTPS at the edge
  *   admin   127.0.0.1:<adminPort>  pairing (QR code) and the device list; only from this computer
@@ -17,25 +17,50 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createRemoteAuth } = require('./remote-auth');
+const { createAssets, encodingFor } = require('./remote-assets');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE = '__Host-takt';
 const COOKIE_AGE_S = 90 * 24 * 3600;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-const IMAGE_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|heic)$/i;
 const OPEN_FILES = new Set(['pair.html', 'pair.js', 'm.css', 'icon-180.png', 'icon-512.png', 'manifest.webmanifest']);
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const VENDOR_FILES = new Set(['xterm.js', 'addon-fit.js', 'xterm.css']);
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; font-src 'self'; frame-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const WS_MAX_BYTES = 4 * 1024 * 1024;
+const WS_PATHS = new Set(['/ws/chat', '/ws/term', '/ws/ready']);
 
 // what a paired device may reach on the workbench
-const GET_API = new Set(['/api/session-state', '/api/session-state/stream', '/api/claude-meta', '/api/chat-image', '/api/raw-file']);
-const POST_API = new Set(['/api/session-state/viewed', '/api/ui/focus', '/api/chat-upload']);
+const API = {
+  GET: new Set(['/api/session-state', '/api/session-state/stream', '/api/claude-meta', '/api/chat-image', '/api/raw-file',
+    '/api/tree', '/api/files', '/api/file-content', '/api/usage', '/api/status', '/api/sessions-health']),
+  POST: new Set(['/api/session-state/viewed', '/api/ui/focus', '/api/chat-upload', '/api/sessions/register', '/api/sessions/rename',
+    '/api/projects', '/api/files/upload', '/api/files/mkdir', '/api/usage/refresh', '/api/heal']),
+  PUT: new Set(['/api/project-tag']),
+};
+const NODE_API = { GET: /^\/api\/nodes\/[\w.%-]+\/sessions-health$/, POST: /^\/api\/nodes\/[\w.%-]+\/sessions(?:\/close|-settings)$/ };
+const FILE_API = new Set(['/api/raw-file', '/api/files', '/api/file-content']);
 
 function allowedApi(method, u) {
-  if (method === 'GET') return GET_API.has(u.pathname) && (u.pathname !== '/api/raw-file' || IMAGE_RE.test(u.searchParams.get('path') || ''));
-  return method === 'POST' && POST_API.has(u.pathname);
+  // files are named by their place on a machine; the workbench also checks where the name leads (closedToPhone)
+  if (FILE_API.has(u.pathname) && ['path', 'cwd'].some((k) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(u.searchParams.get(k) || ''))) return false;
+  return Boolean((API[method] && API[method].has(u.pathname)) || (NODE_API[method] && NODE_API[method].test(u.pathname)));
+}
+
+/** How a file of the work folders may be shown: a page or script in it must never run as part of the phone page */
+function fileHeaders(type, u) {
+  const t = String(type || '');
+  const name = path.posix.basename(u.searchParams.get('path') || 'file');
+  const out = {};
+  if (u.searchParams.get('dl') === '1') out['content-disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
+  if (/^(?:text\/html|application\/xhtml|image\/svg)/.test(t)) out['content-security-policy'] = "sandbox allow-scripts allow-forms allow-popups allow-modals; frame-ancestors 'self'";
+  else if (!/^(?:image|audio|video)\/|^application\/pdf/.test(t)) {
+    out['content-type'] = 'text/plain; charset=utf-8';
+    out['content-security-policy'] = "sandbox; default-src 'none'; frame-ancestors 'self'";
+  }
+  return out;
 }
 
 function cookieOf(req) {
@@ -90,8 +115,18 @@ function readSmallJson(req, max = 2048) {
   });
 }
 
+function sendPacked(req, res, packed, type, cache) {
+  const enc = encodingFor(req);
+  const body = enc ? packed[enc] : packed.raw;
+  if (cache) res.setHeader('Cache-Control', cache);
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, Vary: 'Accept-Encoding', ...(enc ? { 'Content-Encoding': enc } : {}) });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
 function createGateway({ host, auth, upstreamPort, log = console.log }) {
   const origin = `https://${host}`;
+  const assets = createAssets({ publicDir: PUBLIC_DIR });
+  assets.app().catch((e) => log(`[remote] page: ${e.message}`)); // compressed before the first phone asks
   const sockets = new Map(); // device id -> Set of open connections, closed when the device is removed
   const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_BYTES, perMessageDeflate: { threshold: 2048 } });
 
@@ -106,13 +141,25 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
 
   // The workbench sees a plain local request: no cookie, no origin, nothing of the tunnel's headers
   function forward(req, res, device, u) {
-    const headers = { host: `127.0.0.1:${upstreamPort}` };
+    const headers = { host: `127.0.0.1:${upstreamPort}`, 'x-takt-remote': '1' };
     for (const h of ['content-type', 'content-length', 'accept', 'range', 'x-filename']) if (req.headers[h]) headers[h] = req.headers[h];
     const up = http.request({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: u.pathname + u.search, headers }, (r) => {
       const out = {};
       for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'x-accel-buffering']) if (r.headers[h]) out[h] = r.headers[h];
       if (/^image\//.test(r.headers['content-type'] || '')) out['cache-control'] = 'private, max-age=3600';
       else if (/event-stream/.test(r.headers['content-type'] || '')) out['cache-control'] = 'no-cache, no-transform';
+      if (u.pathname === '/api/raw-file') Object.assign(out, fileHeaders(out['content-type'], u));
+      const enc = !out['content-range'] && /^(?:application\/json|text\/(?!event-stream))/.test(out['content-type'] || '') && !(Number(out['content-length']) < 1024) ? encodingFor(req) : '';
+      if (enc) {
+        delete out['content-length'];
+        Object.assign(out, { 'content-encoding': enc, vary: 'Accept-Encoding' });
+        const z = enc === 'br' ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } }) : zlib.createGzip({ level: 6 });
+        res.writeHead(r.statusCode, out);
+        z.on('error', () => res.destroy());
+        r.on('aborted', () => res.destroy());
+        r.pipe(z).pipe(res);
+        return;
+      }
       res.writeHead(r.statusCode, out);
       r.pipe(res);
     });
@@ -138,6 +185,12 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
     if (m && OPEN_FILES.has(m[1])) return sendFile(res, 'm', m[1]);
     if (get && u.pathname === '/m/theme.css') return sendFile(res, 'chat', 'theme.css');
     if (get && u.pathname === '/apple-touch-icon.png') return sendFile(res, 'm', 'icon-180.png');
+    // The program itself is no secret (it is on GitHub): these may be kept by the phone and by the edge near it
+    const bundle = m && /^app\.[0-9a-f]{12}\.(?:js|css)$/.test(m[1]) && await assets.bundle(m[1]);
+    if (bundle) return sendPacked(req, res, bundle, MIME[path.extname(m[1])], 'public, max-age=31536000, immutable');
+    const v = get && /^\/vendor\/([\w-]+\.(?:js|css))$/.exec(u.pathname);
+    if (v && VENDOR_FILES.has(v[1])) return sendPacked(req, res, await assets.plain(`vendor/${v[1]}`), MIME[path.extname(v[1])], 'public, max-age=604800');
+    if (get && u.pathname === '/sw.js') return sendPacked(req, res, await assets.plain('m/sw.js'), MIME['.js'], 'no-cache, no-transform');
 
     if (req.method === 'POST' && u.pathname === '/pair') {
       const body = await readSmallJson(req);
@@ -152,8 +205,10 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
 
     const device = auth.check(cookieOf(req));
     if (get && u.pathname === '/') {
-      if (device) res.setHeader('Set-Cookie', `${COOKIE}=${cookieOf(req)}; Path=/; Max-Age=${COOKIE_AGE_S}; Secure; HttpOnly; SameSite=Lax`);
-      return sendFile(res, 'm', device ? 'index.html' : 'pair.html');
+      if (!device) return sendFile(res, 'm', 'pair.html');
+      res.setHeader('Set-Cookie', `${COOKIE}=${cookieOf(req)}; Path=/; Max-Age=${COOKIE_AGE_S}; Secure; HttpOnly; SameSite=Lax`);
+      res.setHeader('X-Takt-Page', 'app'); // the service worker keeps this page, never the pairing page
+      return sendPacked(req, res, (await assets.app()).html, MIME['.html']);
     }
     if (!device) return json(res, 401, { ok: false, error: '这台设备还没有配对' });
     if (m) return m[1] === 'admin.html' || m[1] === 'admin.js' ? reply(res, 404, 'not found') : sendFile(res, 'm', m[1]);
@@ -173,15 +228,23 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
     const refuse = (code) => { socket.end(`HTTP/1.1 ${code}\r\nConnection: close\r\n\r\n`); };
     let u;
     try { u = new URL(req.url, origin); } catch { return refuse('400 Bad Request'); }
-    if (!rightHost(req) || req.headers.origin !== origin || u.pathname !== '/ws/chat') return refuse('403 Forbidden');
+    if (!rightHost(req) || req.headers.origin !== origin || !WS_PATHS.has(u.pathname)) return refuse('403 Forbidden');
     const device = auth.check(cookieOf(req));
     if (!device) return refuse('401 Unauthorized');
-    u.searchParams.delete('sshHost'); // only machines the workbench knows by id
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const up = new WebSocket(`ws://127.0.0.1:${upstreamPort}/ws/chat?${u.searchParams}`, { perMessageDeflate: false });
+      let up = null;
       const waiting = [];
       let alive = true;
-      const end = () => { clearInterval(ping); untrack(); try { ws.terminate(); } catch {} try { up.terminate(); } catch {} };
+      const end = () => { clearInterval(ping); untrack(); try { ws.terminate(); } catch {} try { if (up) up.terminate(); } catch {} };
+      const open = (to) => {
+        to.searchParams.delete('sshHost'); // only machines the workbench knows by id
+        if (to.pathname === '/ws/term') to.searchParams.set('passing', '1');
+        up = new WebSocket(`ws://127.0.0.1:${upstreamPort}${to.pathname}?${to.searchParams}`, { perMessageDeflate: false });
+        up.on('open', () => waiting.splice(0).forEach((t) => up.send(t)));
+        up.on('message', (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(d.toString('utf8')); });
+        up.on('close', end);
+        up.on('error', end);
+      };
       const untrack = track(device.id, end);
       // keeps the tunnel's idle timer away, and notices a phone that is gone
       const ping = setInterval(() => {
@@ -193,15 +256,19 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
       ws.on('message', (d) => {
         alive = true;
         const text = d.toString('utf8');
+        if (!up) {
+          // connected ahead of time (/ws/ready): the first message says to what
+          let to = null;
+          try { to = new URL(text, origin); } catch {}
+          if (!to || to.origin !== origin || !WS_PATHS.has(to.pathname) || to.pathname === '/ws/ready') return end();
+          return open(to);
+        }
         if (up.readyState === WebSocket.OPEN) up.send(text);
         else if (waiting.length < 50) waiting.push(text);
       });
-      up.on('open', () => waiting.splice(0).forEach((t) => up.send(t)));
-      up.on('message', (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(d.toString('utf8')); });
-      for (const s of [ws, up]) {
-        s.on('close', end);
-        s.on('error', end);
-      }
+      ws.on('close', end);
+      ws.on('error', end);
+      if (u.pathname !== '/ws/ready') open(u);
     });
   }
 
@@ -266,4 +333,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { createGateway, createAdmin, allowedApi, deviceName };
+module.exports = { createGateway, createAdmin, allowedApi, fileHeaders, deviceName };

@@ -37,12 +37,15 @@ RPC='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 expect "MCP /mcp without token -> 401"   401 "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$RPC" "$MCP/mcp")"
 expect "MCP /mcp wrong token -> 401"     401 "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer nope' -H 'Content-Type: application/json' -d "$RPC" "$MCP/mcp")"
 expect "MCP /mcp with token -> 200"      200 "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$RPC" "$MCP/mcp")"
+VIEW() { curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$1" "$MCP/viewer/open"; }
+expect "viewer page: only its own buttons" 400 "$(VIEW '{"action":"mac_host_exec","command":"id"}')"
+expect "viewer page: only work files"     400 "$(VIEW '{"action":"blender_open_gui","file":"../mcp-token"}')"
 expect "MCP foreign Host rejected"       403 "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example.com' "$MCP/health")"
 expect "MCP foreign Origin rejected"     403 "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example.com' "$MCP/health")"
 
 BIND="$(lsof -iTCP:"$TAKT_MCP_PORT" -sTCP:LISTEN -n -P 2>/dev/null | awk 'NR==2{print $9}')"
 case "$BIND" in 127.0.0.1:*) pass "MCP bound to loopback ($BIND)";; *) bad "MCP bound to '$BIND'";; esac
-[ "$(stat -f '%Lp' "$TAKT_HOME/mcp-token" 2>/dev/null || stat -c '%a' "$TAKT_HOME/mcp-token")" = "600" ] && pass "token file mode 600" || bad "token file mode"
+[ "$(stat -c '%a' "$TAKT_HOME/mcp-token" 2>/dev/null || stat -f '%Lp' "$TAKT_HOME/mcp-token")" = "600" ] && pass "token file mode 600" || bad "token file mode"
 
 echo
 if [ "$FAILS" -eq 0 ]; then printf '\033[32mAll smoke tests passed.\033[0m\n'; else printf '\033[31m%s test(s) failed.\033[0m\n' "$FAILS"; fi

@@ -330,6 +330,8 @@
   color: var(--text-muted);
 }
 .cc-delivery.is-failed { color: var(--danger); }
+.cc-resend { margin-left: 6px; padding: 2px 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: none; color: var(--text-primary); font: inherit; cursor: pointer; }
+.cc-resend:hover { background: var(--bg-hover); }
 
 .cc-thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .cc-thumb {

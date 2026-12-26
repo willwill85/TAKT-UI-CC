@@ -448,10 +448,13 @@ if os.path.exists("/usr/local/bin/mac-industrial-mcp-client"):
         "env": {"TAKT_NODE_ID": ${JSON.stringify(node.id)}}
     }
 else:
+    old = cfg["mcpServers"].get("mac-industrial")
     cfg["mcpServers"]["mac-industrial"] = {
         "type": "http",
         "url": mcp_url
     }
+    if isinstance(old, dict) and old.get("headers"):  # the token, see mcp-server/node-access.js
+        cfg["mcpServers"]["mac-industrial"]["headers"] = old["headers"]
 
 if os.path.exists("/usr/local/bin/instabox-computer-use"):
     cfg["mcpServers"]["open-computer-use"] = {
@@ -468,6 +471,7 @@ def write_json_atomic(path, data, before):
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except Exception:
         try:
@@ -2526,6 +2530,33 @@ async function fetchClaudeMeta({ nodeId, cwd, parts, force }) {
 // ============================================================================
 // Request bodies above this are dropped (uploads arrive as base64 JSON; several copies live in memory at once)
 const MAX_JSON_BODY_BYTES = 128 * 1024 * 1024;
+/** Requests from the phone page (marked by remote-gateway.js): of this computer's files only the synced work folders */
+function closedToPhone(req, localPath, node) {
+  return Boolean(req.headers['x-takt-remote'] && localPath && !inWorkFolder(localPath, node));
+}
+
+function inWorkFolder(localPath, node) {
+  const base = realPath((node && node.localWorkDir) || LOCAL_WORK_DIR);
+  const p = realPath(localPath);
+  return p === base || p.startsWith(base + path.sep);
+}
+
+/** Where a path really leads (links followed), also for a file that does not exist yet */
+function realPath(p) {
+  let head = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(head), ...rest);
+    } catch {
+      const up = path.dirname(head);
+      if (up === head) return path.resolve(p);
+      rest.unshift(path.basename(head));
+      head = up;
+    }
+  }
+}
+
 function readJsonBody(req) {
   return new Promise((resolve) => {
     const body = createUtf8Collector();
@@ -2675,7 +2706,7 @@ const server = http.createServer(async (req, res) => {
         ]);
       }
       const tree = readTreeFromSqlite();
-      const openTabs = Array.from(activePtyTabs.values()).map((t) => ({
+      const openTabs = Array.from(activePtyTabs.values()).filter((t) => !t.passing).map((t) => ({
         tabId: t.tabId,
         sessionId: t.sessionId,
         title: t.title,
@@ -2997,7 +3028,8 @@ const server = http.createServer(async (req, res) => {
       const nodeId = String(u.searchParams.get('nodeId') || '').trim();
       const node = inferNodeFromPathOrId(cwd, nodeId);
       const localRoot = mapRemoteCwdToLocal(cwd, node.id);
-      const tree = await buildFileTree(localRoot, cwd, node);
+      const depth = Math.min(4, Math.max(1, Number(u.searchParams.get('depth')) || 4)); // the phone opens one folder at a time
+      const tree = await buildFileTree(localRoot, cwd, node, depth);
       sendJson(res, 200, tree);
       return;
     }
@@ -3012,6 +3044,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const { localPath, remotePath, lineNum, node } = resolveAnyFilePathToLocalAndRemote(reqPath, cwd, nodeId);
+      if (closedToPhone(req, localPath, node)) {
+        sendJson(res, 403, { ok: false, error: '手机上只能看工作目录和服务器里的文件' });
+        return;
+      }
       const displayPath = localPath || remotePath;
       const baseName = path.basename(displayPath);
       const lowerBase = baseName.toLowerCase();
@@ -3224,6 +3260,11 @@ const server = http.createServer(async (req, res) => {
       const nodeId = String(u.searchParams.get('nodeId') || '').trim();
       const found = await resolveReadableLocalFile(reqPath, cwd, nodeId, REMOTE_PREVIEW_MAX_BYTES);
       const ext = path.extname(found.localPath || found.remotePath || '').toLowerCase();
+      if (!/^\.(?:png|jpe?g|gif|webp|avif|bmp|heic)$/.test(ext) && closedToPhone(req, found.localPath, found.node)) {
+        res.writeHead(403);
+        res.end('forbidden');
+        return;
+      }
       const contentType = MIME_MAP[ext] || 'application/octet-stream';
 
       if (found.readPath && !found.isDir) {
@@ -3407,7 +3448,7 @@ const server = http.createServer(async (req, res) => {
       const dstDirInfo = resolveAnyFilePathToLocalAndRemote(body.targetDirPath || cwd, cwd, nodeId);
       const fileName = path.basename(String(body.fileName || '').trim());
       const contentBase64 = String(body.contentBase64 || '');
-      if (!fileName || !dstDirInfo.localPath || !dstDirInfo.localPath.startsWith(BASE_TAKT_DIR)) {
+      if (!fileName || !dstDirInfo.localPath || !(inWorkFolder(dstDirInfo.localPath, dstDirInfo.node) || (dstDirInfo.localPath.startsWith(BASE_TAKT_DIR) && !req.headers['x-takt-remote']))) {
         sendJson(res, 400, { ok: false, error: '无效的文件名或目标目录' });
         return;
       }
@@ -3426,7 +3467,7 @@ const server = http.createServer(async (req, res) => {
       const nodeId = String(body.nodeId || '').trim();
       const parentInfo = resolveAnyFilePathToLocalAndRemote(body.parentDirPath || cwd, cwd, nodeId);
       const folderName = path.basename(String(body.name || '').trim());
-      if (!folderName || !parentInfo.localPath || !parentInfo.localPath.startsWith(BASE_TAKT_DIR)) {
+      if (!folderName || !parentInfo.localPath || !(inWorkFolder(parentInfo.localPath, parentInfo.node) || (parentInfo.localPath.startsWith(BASE_TAKT_DIR) && !req.headers['x-takt-remote']))) {
         sendJson(res, 400, { ok: false, error: '目录名不能为空' });
         return;
       }
@@ -3565,7 +3606,11 @@ wss.on('connection', (ws, _req, u) => {
     }
   }
 
+  const isNew = !activePtyTabs.has(tabId);
   const tab = getOrCreatePtyTab({ tabId, sessionId, title, cwd, resume, mode, nodeId, sshHost });
+  // A terminal opened on the phone goes when the phone leaves it; the tmux session on the machine stays
+  if (u.searchParams.get('passing') !== '1') tab.passing = false;
+  else if (isNew) tab.passing = true;
   tab.clients.add(ws);
 
   try {
@@ -3600,6 +3645,9 @@ wss.on('connection', (ws, _req, u) => {
 
   ws.on('close', () => {
     tab.clients.delete(ws);
+    if (!tab.passing || tab.clients.size) return;
+    if (activePtyTabs.get(tab.tabId) === tab) activePtyTabs.delete(tab.tabId);
+    try { tab.ptyProc.kill(); } catch {}
   });
 });
 

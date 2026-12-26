@@ -175,12 +175,13 @@ async function runGuard({ runCmd, sshOpts = [], sshHost, convId, self, cwd, laun
   try {
     r = await runCmd('ssh', [...optsFor(sshOpts, sshHost), sshHost, `sh -c ${P.shSingleQuote(script)}`], timeoutMs + (Number(waitSec) || 0) * 1000);
   } catch (err) {
-    return { state: 'error', error: String((err && err.message) || err) };
+    return { state: 'error', unreachable: true, error: String((err && err.message) || err) };
   }
   const parsed = parseGuardOutput(r && r.stdout);
   const ranLine = String((r && r.stdout) || '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('@@CMD '));
   if (ranLine && parsed.state === 'launched') parsed.cmd = ranLine.slice(6);
   if (parsed.state === 'error' && parsed.error === 'no-result') {
+    parsed.unreachable = true; // the script always prints a result, so it did not run or its answer was lost
     parsed.error = String((r && r.stderr) || '').trim().split('\n').pop() || `SSH 失败 (${r && r.exitCode})`;
   }
   return parsed;

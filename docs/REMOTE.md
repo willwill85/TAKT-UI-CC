@@ -1,6 +1,6 @@
 # TAKT on your phone
 
-See what every running Claude is doing, answer its questions, send messages and stop it, from a phone browser on a host name of your own. Off until you set it up.
+Most of the workbench, from a phone browser on a host name of your own: running Claudes, all conversations, new ones, terminals, files, usage and the state of your machines. Off until you set it up.
 
 中文说明见 [zh-CN/SETUP.md](zh-CN/SETUP.md#手机访问可选)。
 
@@ -28,9 +28,12 @@ On Linux, write `$TAKT_HOME/remote.json` (`{"host": "takt.example.com"}`), run `
 phone ── HTTPS ──▶ Cloudflare ── tunnel ──▶ remote-gateway.js (:3081) ── short list ──▶ workbench (:3080)
 ```
 
-- The workbench keeps answering on loopback only. The gateway passes on session states, the conversation view, pictures and attachments. Terminals, files, machine settings and the MCP server are not reachable through it.
+- The workbench keeps answering on loopback only. The gateway passes on a fixed list (`remote-gateway.js`): conversations, terminals, files in the work folders of your servers, usage, machine states, and closing sessions.
+- Not on the list: adding or changing machines, routes, settings, deleting conversations or files, remote desktop, and the MCP server. Of the files on your computer only the synced work folders can be opened, and pictures that appear in a conversation.
+- HTML and SVG files are shown in a sandbox without access to the page or its cookie.
+- The phone keeps the page itself and the last lists, to open faster. Signing out clears the lists.
 - Without a paired device only the pairing page answers. A code has 12 characters, works once, for 5 minutes, and is dropped after 8 wrong tries. Codes are only made on the pairing page, which answers on the computer itself.
 - A paired device holds a random secret in a `Secure`, `HttpOnly` cookie; `$TAKT_HOME/remote-devices.json` keeps only its hash. It ends after 90 days without use, or at once when you remove the device.
 - Requests from other sites are refused (`Origin` check on every change and on the WebSocket).
 
-**A paired phone can tell Claude what to do, and Claude can run commands on your servers.** Lock the phone, and remove it on the pairing page if you lose it. Cloudflare ends the HTTPS connection, so it can technically see the traffic. For a second login in front, add a Cloudflare Access policy for the host name.
+**A paired phone has a terminal on your servers, and can tell Claude what to do there.** Lock the phone, and remove it on the pairing page if you lose it. Cloudflare ends the HTTPS connection, so it can technically see the traffic. For a second login in front, add a Cloudflare Access policy for the host name.

@@ -422,6 +422,8 @@ test('reaper: manual close refuses open tabs and needs force for busy sessions',
   assert.equal(busy.ok, false);
   assert.equal(busy.needsForce, true);
   assert.equal((await reaper.closeNow('n1', 'takt_D', { force: true })).ok, true);
+  assert.equal((await reaper.closeNow('n1', 'takt_C', { force: true })).openTab, true); // open on the computer: asked apart
+  assert.equal((await reaper.closeNow('n1', 'takt_C', { force: true, evenOpen: true })).ok, true);
   const r = await reaper.closeNow('n1', 'takt_A');
   assert.equal(r.ok, true);
   assert.equal(r.record.reason, 'manual');

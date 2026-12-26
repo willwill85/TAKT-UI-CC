@@ -751,7 +751,7 @@ function createSessionReaper({
   }
 
   // manual "close now" from the UI
-  async function closeNow(nodeId, name, { force = false } = {}) {
+  async function closeNow(nodeId, name, { force = false, evenOpen = false } = {}) {
     const node = nodeById(nodeId);
     if (!node) return { ok: false, status: 404, error: '没有这台机器' };
     if (!TAKT_SESSION_RE.test(String(name || ''))) return { ok: false, status: 400, error: '只能关闭 takt_* 会话' };
@@ -760,7 +760,7 @@ function createSessionReaper({
     if (!sess) return { ok: false, status: 404, error: (st && st.error) || '会话已经不存在' };
     let open = new Set();
     try { open = openTmuxSessions(node.id) || new Set(); } catch {}
-    if (open.has(name)) return { ok: false, status: 409, error: '这个会话在 TAKT 标签页里打开着，请直接关闭标签页' };
+    if (open.has(name) && !evenOpen) return { ok: false, status: 409, openTab: true, error: '这个会话在 TAKT 标签页里打开着，请直接关闭标签页' };
     if (!force && (sess.attached > 0 || sess.busy)) {
       return { ok: false, status: 409, needsForce: true, error: sess.busy ? 'Claude 正在工作' : '有终端连在这个会话上' };
     }

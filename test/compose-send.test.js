@@ -48,7 +48,7 @@ test('compose result: no answer from the node is a failure, never "sent"', () =>
 
 // the node's part, against a stand-in tmux that shows a fixed screen and records what it is asked to do
 // (`later`: what it shows from the third look on)
-function runOnScreen(screen, { program = 'bash', ...cfg }, hasSession = true, later = null) {
+function runOnScreen(screen, { program = 'bash', sent = '', ...cfg }, hasSession = true, later = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takt-compose-'));
   try {
     fs.writeFileSync(path.join(dir, 'screen'), screen.join('\n'));
@@ -60,6 +60,7 @@ case "$1" in
   capture-pane) if [ -f '${dir}/later' ] && [ "$(grep -c capture-pane '${dir}/log')" -gt 2 ]; then cat '${dir}/later'; else cat '${dir}/screen'; fi;;
   display-message) case "$*" in *pane_pid*) echo "0 ${program}";; *) echo 0;; esac;;
   load-buffer) cat > /dev/null;;
+  show-options) echo '${sent}';;
 esac
 `, { mode: 0o755 });
     const r = spawnSync('sh', ['-c', buildComposeCommand({ sess: 'takt_x', delay: 0.01, isAsk: false, ...cfg })], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
@@ -162,6 +163,76 @@ test('chat hub: the first message starts Claude, waits for a question to be answ
     await new Promise((r) => setTimeout(r, 1700));
     assert.deepEqual(log, ['not_running', 'launch', 'asking', 'ok']);
     assert.equal(hub.getSession('n1', 't1').pendingUsers[0].failed, '');
+  } finally {
+    hub.closeTab('t1');
+  }
+});
+
+test('node side: the same message again after a lost connection is not sent twice', () => {
+  const first = runOnScreen(BOX, { text: 'hi', claude: true, id: 'm1' });
+  assert.match(first.log, /set-option -t =takt_x: @takt_sent m1\n[\s\S]*Enter/);
+  const again = runOnScreen(BOX, { text: 'hi', claude: true, id: 'm1', sent: 'm1' });
+  assert.equal(again.ok, true);
+  assert.doesNotMatch(again.log, /paste-buffer|send-keys/);
+  assert.match(runOnScreen(BOX, { text: 'hi', claude: true, id: 'm2', sent: 'm1' }).log, /paste-buffer/);
+});
+
+// the script a send runs on the node, with its settings; null for any other command
+function composeCfg(line) {
+  const py = Buffer.from((line.match(/^python3 -c 'import base64;exec.*?([A-Za-z0-9+/=]{200,})/) || [])[1] || '', 'base64').toString();
+  if (!/load-buffer/.test(py)) return null;
+  return JSON.parse(Buffer.from(py.match(/b64decode\("([^"]+)"\)/)[1], 'base64').toString());
+}
+
+test('chat hub: a message waits for a machine that cannot be reached, then goes out under the same id', async () => {
+  const ids = [];
+  const { hub, sent, say } = openHub(async (cmd, args) => {
+    const c = composeCfg(args[args.length - 1]);
+    if (!c) return { exitCode: 0, stdout: '{"ok":true,"claudeRunning":true,"tmuxAlive":true,"paneText":"","records":[]}\n', stderr: '' };
+    ids.push(c.id);
+    return ids.length < 2 ? { exitCode: 255, stdout: '', stderr: 'Connection refused' } : { exitCode: 0, stdout: '{"ok":true}\n', stderr: '' };
+  });
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    await say({ type: 'send', text: 'hello' });
+    assert.equal(hub.getSession('n1', 't1').pendingUsers[0].waiting, 'net');
+    await new Promise((r) => setTimeout(r, 1200));
+    const p = hub.getSession('n1', 't1').pendingUsers[0];
+    assert.deepEqual([p.inflight, p.failed, p.waiting], [false, '', '']);
+    assert.equal(ids.length, 2);
+    assert.ok(ids[0] && ids[0] === ids[1]);
+    assert.deepEqual(sent.filter((m) => m.type === 'toast'), []);
+  } finally {
+    hub.closeTab('t1');
+  }
+});
+
+test('chat hub: a closed terminal is opened again by the next message, with time for Claude to start; a failed one can be resent', async () => {
+  const seen = [];
+  let answer = 'not_running';
+  const hub = createChatHub({
+    getNodeById: () => ({ id: 'n1', sshHost: 'takt-test.invalid' }),
+    runCmd: async (cmd, args) => {
+      const c = composeCfg(args[args.length - 1]);
+      if (c) seen.push(Boolean(c.booting));
+      return { exitCode: 0, stdout: c ? JSON.stringify(seen.length === 1 ? { ok: false, error: 'no_session' } : answer === 'ok' ? { ok: true } : { ok: false, error: answer }) + '\n' : '{"ok":true,"claudeRunning":false,"tmuxAlive":false,"paneText":"","records":[]}\n', stderr: '' };
+    },
+    sanitizeTmuxSessionId: (x) => `takt_${x}`,
+    launchGuard: async () => ({ handled: true, ok: true, state: 'launched', message: '' }),
+  });
+  const handlers = {};
+  const ws = { readyState: 1, send() {}, on: (evt, fn) => { handlers[evt] = fn; }, close() {} };
+  hub.handleConnection(ws, null, new URL('http://127.0.0.1/ws/chat?tabId=t1&nodeId=n1'));
+  const say = async (m) => { await handlers.message(Buffer.from(JSON.stringify(m))); await new Promise((r) => setTimeout(r, 40)); };
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    await say({ type: 'send', text: 'hello', clientId: 'c1' });
+    assert.deepEqual(seen, [false, true]);
+    const p = hub.getSession('n1', 't1').pendingUsers[0];
+    assert.equal(p.failed, 'error');
+    answer = 'ok';
+    await say({ type: 'resend', id: 'c1' });
+    assert.deepEqual([p.failed, p.inflight, hub.getSession('n1', 't1').pendingUsers.length], ['', false, 1]);
   } finally {
     hub.closeTab('t1');
   }

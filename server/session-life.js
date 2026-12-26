@@ -288,7 +288,7 @@ function createSessionLife({
         return { handled: true, ok: true, state: 'attached', session: r.session, conversationId: convId, message: '这个对话已经在运行，已连接到正在运行的会话' };
       }
       default:
-        return { handled: true, ok: false, state: 'error', conversationId: convId, message: `检查重复会话失败：${r.error || '未知错误'}` };
+        return { handled: true, ok: false, state: 'error', unreachable: Boolean(r.unreachable), conversationId: convId, message: `检查重复会话失败：${r.error || '未知错误'}` };
     }
   }
 
@@ -452,7 +452,7 @@ function createSessionLife({
         sendJson(res, 400, { ok: false, error: '只能关闭 takt_* 会话' });
         return true;
       }
-      const r = await reaper.closeNow(node.id, name, { force: body.force === true });
+      const r = await reaper.closeNow(node.id, name, { force: body.force === true, evenOpen: body.evenOpen === true });
       sendJson(res, r.ok ? 200 : (r.status || 500), r);
       return true;
     }
