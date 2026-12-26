@@ -8,6 +8,7 @@
 - The search in the sidebar, in ⌘K and on the phone also finds what was said, in all conversations of all machines. A hit opens the conversation at that place, however far back. Each machine keeps the words of its own conversations in `~/.cache/takt-search` (about a thousandth of the transcripts, readable by you only); the first search reads them once, later ones take a fraction of a second.
 - Stopping checks that Claude stopped: an open menu can take the first Esc for itself, so it is pressed again while the same turn still runs, and TAKT says when it did not help. A queued message that starts next is not cut off.
 - Automatic closing leaves sessions alone in which a command Claude started still runs in the background (a build, a dev server).
+- The macOS app's terminal names the server again while it reconnects; bash 3.2 swallowed the name and printed two broken characters.
 - Watching the sessions costs a machine about a third less per look, and a look every 5 s instead of 2 s while no TAKT window is visible.
 
 **Conversation: as much to read as in the terminal**

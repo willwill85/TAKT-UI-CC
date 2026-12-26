@@ -269,7 +269,7 @@ function makeSelector({ nodeList, probeTable, runDir }) {
 }
 
 test('selector: probes, switches with hysteresis, persists routes.json + .args, honours routeMode', async () => {
-  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'takt-route-'));
+  const runDir = fs.mkdtempSync('/tmp/takt-route-'); // short: macOS's own temporary folder is too long for a ControlPath
   try {
     fs.writeFileSync(path.join(runDir, 'ssh_config'), SSH_CONFIG);
     const nodeList = [{ ...nodes.alpha }, { ...nodes.beta }, { ...nodes.gamma }, { id: 'off', sshHost: 'x', enabled: false }];
