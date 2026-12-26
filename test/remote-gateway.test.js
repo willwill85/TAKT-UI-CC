@@ -1,0 +1,196 @@
+'use strict';
+
+// The phone page's door: what gets through, for whom, and how a phone is added and removed.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { WebSocket, WebSocketServer } = require('ws');
+const { createRemoteAuth } = require('../server/remote-auth');
+const { createGateway, createAdmin, allowedApi } = require('../server/remote-gateway');
+
+const HOST = 'takt.example.com';
+const ORIGIN = `https://${HOST}`;
+const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'takt-remote-')), 'devices.json');
+const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)));
+
+function call(port, method, url, { headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: '127.0.0.1', port, method, path: url, headers: { host: HOST, ...headers } }, (res) => {
+      let s = '';
+      res.on('data', (d) => { s += d; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: s }));
+    });
+    r.on('error', reject);
+    r.end(body);
+  });
+}
+
+async function setup(t) {
+  const seen = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, headers: req.headers });
+    if (req.url.startsWith('/api/session-state/stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: snapshot\ndata: {}\n\n');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'x=1', 'Access-Control-Allow-Origin': '*' });
+    res.end('{"ok":true}');
+  });
+  const wss = new WebSocketServer({ server: upstream });
+  const chats = [];
+  wss.on('connection', (ws, req) => {
+    chats.push({ url: req.url, headers: req.headers });
+    ws.send('hello');
+    ws.on('message', (d) => ws.send('echo ' + d));
+  });
+  const upstreamPort = await listen(upstream);
+  const auth = createRemoteAuth({ file: tmp() });
+  const gw = createGateway({ host: HOST, auth, upstreamPort, log() {} });
+  const port = await listen(gw.server);
+  t.after(() => {
+    for (const c of wss.clients) c.terminate();
+    for (const s of [upstream, gw.server]) { s.close(); s.closeAllConnections(); }
+  });
+  const cookie = `__Host-takt=${auth.pair(auth.newCode().code, { name: 'test' })}`;
+  return { port, auth, gw, seen, chats, cookie };
+}
+
+function chat(port, headers, query = 'tabId=a&sshHost=evil') {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/chat?${query}`, { headers: { host: HOST, ...headers } });
+    ws.on('message', (d) => resolve({ ws, first: String(d) }));
+    ws.on('unexpected-response', (_q, res) => { resolve({ status: res.statusCode }); ws.terminate(); });
+    ws.on('error', () => {});
+  });
+}
+
+test('codes: one use, short life, few tries; only hashes on disk; a removed or long unused phone is out', () => {
+  let t = 1e12;
+  const file = tmp();
+  const auth = createRemoteAuth({ file, now: () => t });
+  assert.equal(auth.pair('AAAA-AAAA-AAAA'), null); // no code open
+  const { code } = auth.newCode();
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const value = auth.pair(` ${code.toLowerCase().replace(/-/g, ' ')} `, { name: 'iPhone' });
+  assert.ok(value);
+  assert.equal(auth.pair(code), null);
+  const raw = fs.readFileSync(file, 'utf8');
+  assert.ok(!raw.includes(value.split('.')[1]));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(createRemoteAuth({ file, now: () => t }).check(value).name, 'iPhone'); // survives a restart
+  assert.equal(auth.check(value.slice(0, -1)), null);
+  assert.equal(auth.check(''), null);
+  assert.ok(!JSON.stringify(auth.list()).includes('secret'));
+
+  const late = auth.newCode().code;
+  t += 5 * 60 * 1000 + 1;
+  assert.equal(auth.pair(late), null);
+  const guessed = auth.newCode().code;
+  for (let i = 0; i < 8; i++) assert.equal(auth.pair('WRONG'), null);
+  assert.equal(auth.pair(guessed), null);
+
+  t += 89 * 24 * 3600 * 1000;
+  assert.ok(auth.check(value)); // counts as use
+  t += 89 * 24 * 3600 * 1000;
+  assert.ok(auth.check(value));
+  t += 91 * 24 * 3600 * 1000;
+  assert.equal(auth.check(value), null);
+  assert.equal(auth.list().length, 0);
+});
+
+test('without pairing nothing but the pairing page answers', async (t) => {
+  const { port, seen, chats } = await setup(t);
+  assert.match((await call(port, 'GET', '/')).body, /pair\.js/);
+  assert.equal((await call(port, 'GET', '/m/pair.js')).status, 200);
+  for (const url of ['/api/session-state', '/api/session-state/stream', '/m/m.js', '/m/admin.html', '/chat/conversation.js', '/api/nodes', '/ws/chat']) {
+    assert.equal((await call(port, 'GET', url)).status, 401, url);
+  }
+  assert.equal((await call(port, 'POST', '/api/chat-upload', { headers: { origin: ORIGIN }, body: 'x' })).status, 401);
+  assert.equal((await chat(port, { origin: ORIGIN })).status, 401);
+  assert.equal((await chat(port, { origin: ORIGIN, cookie: '__Host-takt=a.b' })).status, 401);
+  assert.equal(seen.length + chats.length, 0);
+});
+
+test('a paired phone reaches the listed addresses only, and the workbench sees a plain local request', async (t) => {
+  const { port, seen, cookie } = await setup(t);
+  const home = await call(port, 'GET', '/', { headers: { cookie } });
+  assert.match(home.body, /m\.js/);
+  assert.match(home.headers['set-cookie'][0], /Secure; HttpOnly; SameSite=Lax/);
+  assert.match(home.headers['content-security-policy'], /script-src 'self'/);
+  const ok = await call(port, 'GET', '/api/session-state', { headers: { cookie, 'x-forwarded-for': '1.2.3.4', origin: ORIGIN } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['set-cookie'], undefined);
+  assert.equal(ok.headers['access-control-allow-origin'], undefined);
+  const got = seen.pop();
+  assert.match(got.headers.host, /^127\.0\.0\.1:/);
+  for (const h of ['cookie', 'origin', 'x-forwarded-for']) assert.equal(got.headers[h], undefined, h);
+  for (const url of ['/api/nodes', '/api/usage', '/api/sessions', '/api/local-file?path=/etc/passwd', '/api/raw-file?path=/root/.ssh/id_rsa', '/api/raw-file?path=/a/x.svg',
+    '/api/session-state/settings', '/m/admin.html', '/m/..%2f..%2fserver.js', '/chat/..%2findex.html', '/index.html', '/vendor/xterm.js', '/api/session-state/../nodes']) {
+    assert.equal((await call(port, 'GET', url, { headers: { cookie } })).status, 404, url);
+  }
+  assert.equal((await call(port, 'POST', '/api/session-state/settings', { headers: { cookie, origin: ORIGIN }, body: '{}' })).status, 404);
+  assert.equal((await call(port, 'DELETE', '/api/sessions', { headers: { cookie, origin: ORIGIN } })).status, 404);
+  assert.equal(seen.length, 0);
+  assert.ok(allowedApi('GET', new URL('http://x/api/raw-file?path=/a/x.PNG')));
+});
+
+test('other host names and other sites are refused', async (t) => {
+  const { port, seen, chats, cookie } = await setup(t);
+  const plain = await call(port, 'GET', '/', { headers: { cookie, 'x-forwarded-proto': 'http' } });
+  assert.deepEqual([plain.status, plain.headers.location], [301, ORIGIN + '/']);
+  assert.equal((await call(port, 'GET', '/api/session-state', { headers: { cookie, host: '127.0.0.1' } })).status, 421);
+  assert.equal((await call(port, 'POST', '/api/ui/focus', { headers: { cookie }, body: '{}' })).status, 403);
+  assert.equal((await call(port, 'POST', '/api/ui/focus', { headers: { cookie, origin: 'https://evil.example' }, body: '{}' })).status, 403);
+  assert.equal((await call(port, 'POST', '/pair', { headers: { origin: 'null' }, body: '{}' })).status, 403);
+  assert.equal((await chat(port, { cookie, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await chat(port, { cookie })).status, 403);
+  assert.equal(seen.length + chats.length, 0);
+});
+
+test('pairing over HTTP, the conversation connection, and removing a device while it is connected', async (t) => {
+  const { port, auth, gw, chats } = await setup(t);
+  const bad = await call(port, 'POST', '/pair', { headers: { origin: ORIGIN }, body: '{"code":"NOPE"}' });
+  assert.equal(bad.status, 403);
+  const r = await call(port, 'POST', '/pair', { headers: { origin: ORIGIN, 'user-agent': 'Mozilla/5.0 (iPhone) Version/19 Safari/604.1' }, body: JSON.stringify({ code: auth.newCode().code }) });
+  assert.equal(r.status, 200);
+  const cookie = r.headers['set-cookie'][0].split(';')[0];
+  const dev = auth.list().find((d) => d.name === 'iPhone · Safari');
+  assert.ok(dev);
+
+  const c = await chat(port, { cookie, origin: ORIGIN });
+  assert.equal(c.first, 'hello');
+  assert.equal(chats[0].url, '/ws/chat?tabId=a');
+  assert.equal(chats[0].headers.cookie, undefined);
+  const echoed = new Promise((res) => c.ws.once('message', (d) => res(String(d))));
+  c.ws.send('ping');
+  assert.equal(await echoed, 'echo ping');
+
+  const closed = new Promise((res) => c.ws.once('close', res));
+  assert.equal(gw.dropDevice(dev.id), true);
+  await closed;
+  assert.equal((await chat(port, { cookie, origin: ORIGIN })).status, 401);
+});
+
+test('the pairing page answers this computer only', async (t) => {
+  const auth = createRemoteAuth({ file: tmp() });
+  const probe = http.createServer();
+  const port = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const admin = createAdmin({ host: HOST, auth, dropDevice: auth.revoke, port });
+  await new Promise((r) => admin.listen(port, '127.0.0.1', r));
+  t.after(() => { admin.close(); admin.closeAllConnections(); });
+  const local = { host: `127.0.0.1:${port}` };
+  assert.equal((await call(port, 'GET', '/state', { headers: local })).status, 200);
+  assert.equal((await call(port, 'GET', '/state')).status, 403);
+  assert.equal((await call(port, 'GET', '/state', { headers: { ...local, 'cf-ray': '1' } })).status, 403);
+  assert.equal((await call(port, 'POST', '/code', { headers: local })).status, 403);
+  assert.equal((await call(port, 'POST', '/code', { headers: { ...local, origin: 'https://evil.example' } })).status, 403);
+  assert.equal(auth.codeOpen(), false);
+  const code = JSON.parse((await call(port, 'POST', '/code', { headers: { ...local, origin: `http://127.0.0.1:${port}` } })).body).code;
+  assert.ok(auth.pair(code));
+});

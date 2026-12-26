@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <title>TAKT</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="TAKT" />
+  <meta name="theme-color" content="#0d1014" />
+  <link rel="manifest" href="/m/manifest.webmanifest" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" href="/m/icon-180.png" />
+  <link rel="icon" href="/m/icon-180.png" />
+  <link rel="stylesheet" href="/chat/chat.css" />
+  <link rel="stylesheet" href="/chat/panel.css" />
+  <link rel="stylesheet" href="/chat/theme.css" />
+  <link rel="stylesheet" href="/m/m.css" />
+</head>
+<body>
+  <div class="m-app" id="app">
+    <main class="m-list" id="list">
+      <header class="m-bar">
+        <h1>TAKT</h1>
+        <span class="m-net" id="net" role="status"></span>
+      </header>
+      <div class="m-scroll" id="rows"><p class="m-empty">正在读取会话…</p></div>
+    </main>
+    <section class="m-chat" id="chat" hidden>
+      <header class="m-bar m-bar--chat">
+        <button type="button" class="m-ico" id="back" aria-label="返回列表"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <div class="m-title"><b id="title"></b><span id="sub"></span></div>
+        <button type="button" class="m-ico" id="tasks" aria-label="后台任务" disabled><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M14.5 5v14"/></svg><i id="tasksN" hidden></i></button>
+        <button type="button" class="m-ico" id="more" aria-label="更多" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg></button>
+        <div class="m-menu" id="menu" hidden>
+          <button type="button" data-view="brief">简洁</button>
+          <button type="button" data-view="full">详细</button>
+          <button type="button" data-act="reload">重新读取对话</button>
+          <button type="button" data-act="logout" class="is-danger">退出这台设备</button>
+        </div>
+      </header>
+      <div class="m-stage"><div class="dockterm-panechat cc-chat" id="stage"></div></div>
+    </section>
+    <div class="m-toast" id="toast" role="status" hidden></div>
+  </div>
+  <script src="/chat/activity.js"></script>
+  <script src="/chat/transcript.js"></script>
+  <script src="/chat/markdown.js"></script>
+  <script src="/chat/tasks.js"></script>
+  <script src="/chat/conversation.js"></script>
+  <script src="/chat/composer.js"></script>
+  <script src="/chat/panel.js"></script>
+  <script src="/chat/chat-controller.js"></script>
+  <script src="/m/m.js"></script>
+</body>
+</html>

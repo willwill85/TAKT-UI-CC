@@ -2,6 +2,10 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**TAKT on your phone (optional, off by default)**
+- `bash scripts/remote-access.sh takt.example.com` puts a phone page on a host name of your own through a Cloudflare Tunnel: which conversations wait for you, run or are done, and the conversation itself with answering, sending, attachments and stopping. Phones are paired with a one-time QR code and can be removed at any time. Terminals, files, settings and MCP are not reachable through it. See [docs/REMOTE.md](docs/REMOTE.md).
+- The "Trust this folder?" question of newer Claude Code versions counts as waiting for you.
+
 **Conversation: subagents and background tasks**
 - The subagents a turn starts stand under it as a card: what each one is doing right now, model, steps and time, live. A click opens its own conversation in a pane at the right, which follows along while it works.
 - A column beside the conversation lists the plan (进度) and everything that runs in the background (subagents, background commands, monitors), finished ones folded. A background command opens with its output. On a narrow window the column becomes a chip above the input box; the button in the context bar opens and closes it and shows how many run.

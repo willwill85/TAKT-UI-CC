@@ -26,7 +26,7 @@ A connected node can call every MCP tool: render in Blender, flash firmware, tak
 - [ ] Use key-based SSH with passphrases / an agent; disable password auth on your servers.
 - [ ] Give macOS permissions (Screen Recording, Accessibility…) only to the terminals/apps that need them.
 - [ ] Review `~/.claude/settings.json` on servers: the `permissions.ask` entry for `mcp__mac-industrial__mac_host_exec` should be present.
-- [ ] Don't expose `3080` or `18765` through a reverse proxy, port-forward or tunnel to other machines.
+- [ ] Don't expose `3080`, `3082` or `18765` through a reverse proxy, port-forward or tunnel to other machines. For access from a phone there is a separate gateway with its own login, off by default: [REMOTE.md](REMOTE.md).
 - [ ] Syncthing: the folders are shared only between your Mac and each node. If you let nodes sync with other devices, anything in the work folders can leave your machine.
 
 ## Local data
