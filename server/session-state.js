@@ -21,9 +21,11 @@
  *
  * HTTP:
  *   GET  /api/session-state                 snapshot (JSON)
- *   GET  /api/session-state/stream          SSE: "snapshot" on connect, then "change" { upserts, removed, nodes }
+ *   GET  /api/session-state/stream          SSE: "snapshot" on connect, then "change" { upserts, removed, nodes };
+ *                                           "note" { events, needsYou }: something to notify about (phone-push.js)
  *   POST /api/session-state/viewed          { tabId | session, nodeId }  clears done-unread
  *   GET|POST /api/session-state/settings    { notifyAsking, notifyDone, sound }
+ *   POST /api/session-state/mute            { id: conversation id or session key, muted }  no notifications about it
  *   POST /api/ui/focus                      { clientId, tabId, nodeId, visible }  what the UI is showing
  */
 
@@ -34,6 +36,7 @@ const P = require('./remote-procs');
 const R = require('./session-reaper');
 
 const HOT_MS = 2000;
+const AWAY_MS = 5000; // Claude works but nobody looks: soon enough for a notification, less than half the work for the node
 const COLD_MS = 10000;
 const ROUND_TIMEOUT_MS = 15000;
 const IDLE_CONFIRM_MS = 4500;
@@ -408,6 +411,10 @@ def rec(o):
         x = text_of(c).strip()
         if x:
             r["x"] = x[:200]
+    elif r["t"] == "assistant":
+        y = text_of(c).strip()
+        if y:
+            r["y"] = y[:400]
     return r
 def tail(fh, size):
     for span in (65536, 1048576):
@@ -550,10 +557,16 @@ function buildStateScript({ hints = [] } = {}) {
   const jsonlCmd = [
     'if [ -n "$CL" ] && command -v python3 >/dev/null 2>&1; then',
     '  HINTS=' + P.shSingleQuote(hintText),
-    '  python3 -c "import base64;exec(base64.b64decode(\'' + py + '\'))" "$HINTS" $CL 2>/dev/null',
+    // one interpreter for both programs (starting it costs more than they do); -I -S: only the standard library
+    '  python3 -I -S -c "import sys,base64',
+    'try: exec(base64.b64decode(\'' + py + '\'),{})',
+    'except Exception: pass',
+    'print(\'@@PIDS\')',
+    'sys.argv[1:]=sys.argv[2:]',
+    'exec(base64.b64decode(\'' + Buffer.from(P.PIDS_PY, 'utf8').toString('base64') + '\'),{})" "$HINTS" $CL 2>/dev/null',
     'fi',
   ].join('\n');
-  return R.buildSnapshotScript({ screenHistory: SCREEN_LINES, screenLines: SCREEN_LINES, screenCols: SCREEN_COLS, paneCommands: true, jsonlCmd });
+  return R.buildSnapshotScript({ screenHistory: SCREEN_LINES, screenLines: SCREEN_LINES, screenCols: SCREEN_COLS, paneCommands: true, jsonlCmd, pidsCmd: '' });
 }
 
 /** -> { ok, snapshot, screens: Map name -> lines, tx: Map conversation id -> record } */
@@ -617,7 +630,7 @@ function decideNotifications(events, { settings = DEFAULT_SETTINGS, lastSent = n
     if (ev.kind !== 'asking' && ev.kind !== 'done') continue;
     if (ev.kind === 'asking' && !settings.notifyAsking) continue;
     if (ev.kind === 'done' && !settings.notifyDone) continue;
-    if (ev.looking) continue;
+    if (ev.looking || ev.muted) continue;
     const k = ev.key + '|' + ev.kind;
     if (taken.has(k)) continue;
     if (lastSent.has(k) && now - lastSent.get(k) < minGapMs) continue;
@@ -626,6 +639,13 @@ function decideNotifications(events, { settings = DEFAULT_SETTINGS, lastSent = n
   }
   for (const ev of out) lastSent.set(ev.key + '|' + ev.kind, now);
   return out;
+}
+
+/** What Claude said last, as one plain line for a notification */
+function lastWords(tx) {
+  const r = tx && Array.isArray(tx.last) ? tx.last.find((x) => x && x.t === 'assistant' && x.y) : null;
+  if (!r) return '';
+  return cleanTitle(String(r.y).replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/^[#>\-*\s]+/gm, '').replace(/[*`]+/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'), 160);
 }
 
 function tabUrl(port, tabId) {
@@ -642,7 +662,7 @@ function buildNotification(events, { port = 3080 } = {}) {
     return {
       title: e.kind === 'asking' ? 'Claude 等你确认' : 'Claude 已完成',
       subtitle: e.nodeBadge || '',
-      message: cleanTitle(name(e), 80) + (e.kind === 'asking' && e.question ? '：' + cleanTitle(e.question, 80) : ''),
+      message: cleanTitle(name(e), 80) + (e.kind === 'asking' && e.question ? '：' + cleanTitle(e.question, 80) : e.kind === 'done' && e.said ? '：' + cleanTitle(e.said, 80) : ''),
       url: tabUrl(port, e.tabId),
       group: 'takt-' + String(e.key).replace(/[^A-Za-z0-9_-]/g, '_'),
     };
@@ -758,6 +778,7 @@ function createSessionState({
   const nodes = new Map(); // nodeId -> { inflight, lastStart, fails, online, error, down, at, badge }
   const entries = new Map(); // "<nodeId>/<session>" -> entry
   const txCache = new Map(); // "<nodeId>|<conversation id>" -> mergeTx() result
+  const notedLast = new Map(); // like lastSent, for the "note" event
   const clients = new Map(); // UI clientId -> { tabId, nodeId, visible, at }
   const sse = new Set();
   const lastSent = new Map();
@@ -767,13 +788,16 @@ function createSessionState({
   let noteTimer = null;
   let timer = null;
   let keepAlive = null;
+  const muted = new Set(); // conversation ids (session keys without one)
   let settings = loadSettings();
   let warnedNoNotifier = false;
 
   function loadSettings() {
     if (!settingsFile) return normalizeSettings(null);
     try {
-      return normalizeSettings(JSON.parse(fs.readFileSync(settingsFile, 'utf8')));
+      const o = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      for (const id of Array.isArray(o.muted) ? o.muted : []) muted.add(String(id));
+      return normalizeSettings(o);
     } catch {
       return normalizeSettings(null);
     }
@@ -785,7 +809,7 @@ function createSessionState({
       try {
         fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
         const tmp = settingsFile + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
+        fs.writeFileSync(tmp, JSON.stringify({ ...settings, muted: Array.from(muted) }, null, 2) + '\n');
         fs.renameSync(tmp, settingsFile);
       } catch (err) {
         log('cannot save settings: ' + (err && err.message));
@@ -855,7 +879,7 @@ function createSessionState({
   function intervalFor(node) {
     const ns = nodeState(node.id);
     if (ns.fails >= OFFLINE_AFTER_FAILS) return Math.min(60000, COLD_MS * 2 ** Math.min(3, ns.fails - OFFLINE_AFTER_FAILS));
-    return anyUiVisible() || nodeHot(node.id) ? HOT_MS : COLD_MS;
+    return anyUiVisible() ? HOT_MS : nodeHot(node.id) ? AWAY_MS : COLD_MS;
   }
 
   function setNodeOffline(nodeId, why) {
@@ -1051,7 +1075,24 @@ function createSessionState({
       paneCommand: e.paneCommand,
       cwd: e.cwd,
       ask: e.ask || null,
+      muted: isMuted(e),
     };
+  }
+
+  const isMuted = (e) => muted.has(e.conversationId || e.key) || muted.has(e.key);
+
+  function setMuted(id, on) {
+    if (!id || id.length > 200) return;
+    if (on) {
+      while (muted.size >= 500) muted.delete(muted.values().next().value);
+      muted.add(id);
+    } else {
+      // also by its other name: muted before its conversation was known
+      for (const e of entries.values()) if (e.conversationId === id) muted.delete(e.key);
+      muted.delete(id);
+    }
+    saveSettings();
+    publish();
   }
 
   function nodesView() {
@@ -1091,6 +1132,8 @@ function createSessionState({
       nodeBadge: (nodes.get(entry.nodeId) || {}).badge || entry.nodeId,
       tabId: entry.tabIds[0] || '',
       question: entry.ask && entry.ask.question,
+      said: kind === 'done' ? lastWords(txCache.get(entry.nodeId + '|' + entry.conversationId)) : '',
+      muted: isMuted(entry),
     });
     if (!noteTimer) {
       noteTimer = setTimeout(flushNotes, coalesceMs);
@@ -1109,6 +1152,13 @@ function createSessionState({
       if (ev.kind === 'asking') return e.sm.state === 'asking' && !isLooking(e);
       return e.sm.state === 'idle' && e.sm.unread;
     });
+    // the phones choose for themselves what they want to hear about
+    const noted = sse.size ? decideNotifications(current, { lastSent: notedLast }) : [];
+    if (noted.length) {
+      const events = noted.map(({ kind, key, title, session, nodeBadge, question, said }) => ({ kind, key, title, session, nodeBadge, question: question || '', said }));
+      const needsYou = snapshot().needsYou;
+      for (const res of sse) sseWrite(res, 'note', { events, needsYou });
+    }
     const send = decideNotifications(current, { settings, lastSent });
     if (!send.length) return null;
     const note = buildNotification(send, { port });
@@ -1205,6 +1255,12 @@ function createSessionState({
       sendJson(res, 200, { ok: true, cleared: n });
       return true;
     }
+    if (p === '/api/session-state/mute' && req.method === 'POST') {
+      const body = (await readJsonBody(req)) || {};
+      setMuted(String(body.id || ''), body.muted === true);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
     if (p === '/api/ui/focus' && req.method === 'POST') {
       const body = (await readJsonBody(req)) || {};
       noteFocus({ clientId: body.clientId, tabId: body.tabId, nodeId: body.nodeId, visible: body.visible === true });
@@ -1283,6 +1339,7 @@ module.exports = {
   diffSessions,
   normalizeSettings,
   decideNotifications,
+  lastWords,
   buildNotification,
   appleScriptString,
   buildNotifyCommand,
@@ -1290,5 +1347,6 @@ module.exports = {
   DEFAULT_SETTINGS,
   IDLE_CONFIRM_MS,
   HOT_MS,
+  AWAY_MS,
   COLD_MS,
 };

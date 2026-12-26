@@ -734,6 +734,12 @@
       if (convView) convView.toggleFind();
     }
 
+    /** In the conversation on screen: go to the newest place with this text */
+    function findText(text) {
+      const tv = activeView();
+      if (tv && convView) convView.findText(tv, text);
+    }
+
     // "展开 / 折叠全部步骤" lives in the context bar above the conversation
     function toggleExpandAll() {
       const tv = activeView();
@@ -792,6 +798,7 @@
       insertText,
       uploadFiles,
       toggleFind,
+      findText,
       toggleExpandAll,
       isExpandAll,
       getViewMode,

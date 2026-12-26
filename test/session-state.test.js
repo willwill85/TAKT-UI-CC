@@ -355,6 +355,48 @@ test('decideNotifications: settings, looking, 30 s per session and kind', () => 
   assert.equal(S.decideNotifications([ev('n/x', 'asking'), ev('n/y', 'done')], { settings: { notifyAsking: false, notifyDone: false }, lastSent, now: 99999 }).length, 0);
 });
 
+test('muted: not on this computer, not on a phone; the "note" event ignores the settings of this computer', async (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'takt-mute-')), 'notify.json');
+  fs.writeFileSync(file, JSON.stringify({ notifyAsking: false, notifyDone: false }));
+  const name = 'takt_' + X.slice(0, 28);
+  let screen = SCREENS.working;
+  const tx = [{ id: X, size: 500, mtime: NOW, off: 500, dir: '-srv-demo', last: [{ t: 'system', s: 'turn_duration', ts: iso(NOW - 1) }, { t: 'assistant', k: ['text'], y: '## Done\n**All** tests [pass](x).' }], a: 'Session feed' }];
+  const node = { id: 'n1', badge: 'KR-1', sshHost: 'host-1', enabled: true };
+  const make = () => S.createSessionState({ loadNodes: () => [node], settingsFile: file, coalesceMs: 60000, log() {}, platform: 'linux', which: () => null,
+    sendJson() {}, readJsonBody: async (req) => JSON.parse((await req.toArray()).join('')),
+    runCmd: async () => ({ exitCode: 0, stdout: stateOutput({ sessions: [{ name, claude: true, conv: X, screen }], tx }), stderr: '' }) });
+  const ss = make();
+  t.after(() => ss.stop());
+  const seen = [];
+  const res = { writeHead() {}, write: (s) => seen.push(String(s)), on() {} };
+  const http = async (method, url, body) => {
+    const req = Object.assign(require('node:stream').Readable.from([JSON.stringify(body || {})]), { method, headers: {} });
+    const out = url.endsWith('/stream') ? res : { writeHead() {}, setHeader() {}, end() {} };
+    await ss.handleHttp(req, out, new URL('http://localhost' + url));
+  };
+  await http('GET', '/api/session-state/stream');
+  const turn = async () => {
+    screen = SCREENS.working;
+    await ss.round(node);
+    screen = SCREENS.idle;
+    await ss.round(node);
+    ss.flushNotes();
+    return seen.splice(0).filter((s) => s.startsWith('event: note')).map((s) => JSON.parse(s.slice(s.indexOf('data: ') + 6)));
+  };
+  await http('POST', '/api/session-state/mute', { id: X, muted: true });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).muted[0], X);
+  assert.deepEqual(await turn(), []);
+  assert.equal(ss.snapshot().sessions[0].muted, true);
+  const again = make(); // kept over a restart
+  await again.round(node);
+  assert.equal(again.snapshot().sessions[0].muted, true);
+  again.stop();
+  await http('POST', '/api/session-state/mute', { id: X, muted: false });
+  const [note] = await turn();
+  assert.equal(note.needsYou, 1);
+  assert.deepEqual(note.events, [{ kind: 'done', key: 'n1/' + name, title: 'Session feed', session: name, nodeBadge: 'KR-1', question: '', said: 'Done All tests pass.' }]);
+});
+
 test('buildNotification: one session, or a coalesced burst', () => {
   const one = S.buildNotification([{ key: 'n1/takt_A', kind: 'asking', title: 'Fix the parser', nodeBadge: 'KR-1', tabId: X, question: 'Do you want to proceed?' }], { port: 3190 });
   assert.deepEqual([one.title, one.subtitle, one.message, one.url], ['Claude 等你确认', 'KR-1', 'Fix the parser：Do you want to proceed?', 'http://localhost:3190/?tab=' + X]);

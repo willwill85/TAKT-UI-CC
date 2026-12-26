@@ -21,6 +21,7 @@ const zlib = require('node:zlib');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createRemoteAuth } = require('./remote-auth');
 const { createAssets, encodingFor } = require('./remote-assets');
+const { createPhonePush } = require('./phone-push');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE = '__Host-takt';
@@ -35,8 +36,8 @@ const WS_PATHS = new Set(['/ws/chat', '/ws/term', '/ws/ready']);
 // what a paired device may reach on the workbench
 const API = {
   GET: new Set(['/api/session-state', '/api/session-state/stream', '/api/claude-meta', '/api/chat-image', '/api/raw-file',
-    '/api/tree', '/api/files', '/api/file-content', '/api/usage', '/api/status', '/api/sessions-health']),
-  POST: new Set(['/api/session-state/viewed', '/api/ui/focus', '/api/chat-upload', '/api/sessions/register', '/api/sessions/rename',
+    '/api/tree', '/api/files', '/api/file-content', '/api/usage', '/api/status', '/api/sessions-health', '/api/chat-search']),
+  POST: new Set(['/api/session-state/viewed', '/api/session-state/mute', '/api/ui/focus', '/api/chat-upload', '/api/sessions/register', '/api/sessions/rename',
     '/api/projects', '/api/files/upload', '/api/files/mkdir', '/api/usage/refresh', '/api/heal']),
   PUT: new Set(['/api/project-tag']),
 };
@@ -123,7 +124,7 @@ function sendPacked(req, res, packed, type, cache) {
   res.end(req.method === 'HEAD' ? undefined : body);
 }
 
-function createGateway({ host, auth, upstreamPort, log = console.log }) {
+function createGateway({ host, auth, upstreamPort, push = null, log = console.log }) {
   const origin = `https://${host}`;
   const assets = createAssets({ publicDir: PUBLIC_DIR });
   assets.app().catch((e) => log(`[remote] page: ${e.message}`)); // compressed before the first phone asks
@@ -219,6 +220,16 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
       res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
       return json(res, 200, { ok: true });
     }
+    if (push && u.pathname === '/push') {
+      if (get) return json(res, 200, { ok: true, ...push.get(device.id) });
+      if (req.method === 'POST') {
+        const body = (await readSmallJson(req, 4096)) || {};
+        if (body.off) push.drop(device.id);
+        else if (!push.set(device.id, body)) return json(res, 400, { ok: false, error: '这个浏览器的推送服务不受支持' });
+        const sent = body.test === true && await push.test(device.id);
+        return json(res, 200, { ok: true, ...push.get(device.id), sent });
+      }
+    }
     if (allowedApi(req.method, u)) return forward(req, res, device, u);
     return reply(res, 404, 'not found');
   }
@@ -274,6 +285,7 @@ function createGateway({ host, auth, upstreamPort, log = console.log }) {
 
   function dropDevice(id) {
     const gone = auth.revoke(id);
+    if (push) push.drop(id);
     for (const close of Array.from(sockets.get(id) || [])) close();
     sockets.delete(id);
     return gone;
@@ -326,7 +338,9 @@ function main() {
   const port = Number(conf.port || 3081);
   const adminPort = Number(conf.adminPort || 3082);
   const auth = createRemoteAuth({ file: path.join(cfg.TAKT_HOME, 'remote-devices.json') });
-  const gw = createGateway({ host, auth, upstreamPort: cfg.PORT });
+  const push = createPhonePush({ file: path.join(cfg.TAKT_HOME, 'remote-push.json'), host, devices: auth.list });
+  push.follow({ port: cfg.PORT });
+  const gw = createGateway({ host, auth, upstreamPort: cfg.PORT, push });
   gw.server.listen(port, '127.0.0.1', () => console.log(`[remote] https://${host} -> 127.0.0.1:${port}`));
   createAdmin({ host, auth, dropDevice: gw.dropDevice, port: adminPort }).listen(adminPort, '127.0.0.1', () => console.log(`[remote] pairing: http://127.0.0.1:${adminPort}/`));
 }

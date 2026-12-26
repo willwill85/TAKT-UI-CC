@@ -170,7 +170,7 @@ while true; do
       else
         printf "\r\n"
       fi
-      wait_before_retry "$(retry_delay "$QUICK_FAILS")" "第 $QUICK_FAILS 次无法连接 $SSH_HOST，"
+      wait_before_retry "$(retry_delay "$QUICK_FAILS")" "第 $QUICK_FAILS 次无法连接 ${SSH_HOST}，"
     fi
     flush_input
     continue

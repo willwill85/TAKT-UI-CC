@@ -18,6 +18,8 @@ The script creates a Cloudflare Tunnel and its DNS record, and two launch agents
 
 For a home screen icon, use "Add to Home Screen" first, open TAKT from there and type the code: on iOS that app has its own cookies, apart from Safari's.
 
+**Notifications.** 机器 → 这台手机 → 开启通知: the phone tells you when Claude waits for an answer or is done, without the page being open; a tap opens that conversation. Each phone chooses what it wants to hear about, and 不再通知 in the menu of a conversation silences that one everywhere. On an iPhone this needs TAKT on the home screen (iOS 16.4 or later).
+
 **Slow?** 机器 → 测线路 on the phone shows where it enters Cloudflare and how long a trip takes. When the part between Cloudflare and your computer is the slow one (a proxy, a far entry point) and a server of yours has a good line: `bash scripts/remote-access.sh via <node id or ssh host>`. The tunnel then runs over ssh through that server, which only passes on encrypted bytes; without the server it goes directly, by itself. `via off` undoes it.
 
 `status` checks it, `off` stops it. TAKT has to run and the computer has to be awake.
@@ -36,6 +38,7 @@ phone ── HTTPS ──▶ Cloudflare ── tunnel ──▶ remote-gateway.j
 - The phone keeps the page itself and the last lists, to open faster. Signing out clears the lists.
 - Without a paired device only the pairing page answers. A code has 12 characters, works once, for 5 minutes, and is dropped after 8 wrong tries. Codes are only made on the pairing page, which answers on the computer itself.
 - A paired device holds a random secret in a `Secure`, `HttpOnly` cookie; `$TAKT_HOME/remote-devices.json` keeps only its hash. It ends after 90 days without use, or at once when you remove the device.
+- Notifications go from your computer through the push service of the phone's browser (Apple, Google, Mozilla or Microsoft). They are encrypted for that one phone (RFC 8291): the service sees that something was sent, not what. `$TAKT_HOME/remote-push.json` holds the signing key and the subscriptions, readable by you only; removing a device or signing out ends its subscription. No other address is ever called.
 - Requests from other sites are refused (`Origin` check on every change and on the WebSocket).
 
 **A paired phone has a terminal on your servers, and can tell Claude what to do there.** Lock the phone, and remove it on the pairing page if you lose it. Cloudflare ends the HTTPS connection, so it can technically see the traffic. For a second login in front, add a Cloudflare Access policy for the host name.

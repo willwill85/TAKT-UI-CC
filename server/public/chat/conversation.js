@@ -250,6 +250,40 @@
       applyFindHighlight(scroll);
     }
 
+    /** Opened from a search over all conversations: shows the newest place with these words, reading older pages for it */
+    function findText(tabView, text) {
+      tabView.wantFind = { text: String(text || ''), pages: 0, version: -1 };
+      if (currentTab === tabView) continueFind();
+    }
+    function continueFind() {
+      const want = currentTab && currentTab.wantFind;
+      const st = (currentTab && currentTab.state) || {};
+      const version = Number((currentTab && currentTab.eventsVersion) || 0);
+      if (!want || !lastConversation || st.loading || st.loadingOlder || version === want.version) return;
+      findBar.hidden = false;
+      findInput.value = want.text;
+      const q = want.text.trim().toLowerCase();
+      const turn = lastConversation.turns.filter((t) => turnSearchText(t).includes(q)).pop();
+      if (!turn && st.hasOlder && want.pages < 80) {
+        want.pages += 1;
+        want.version = version; // go on when that page is there
+        findCount.textContent = '往前找…';
+        actions.onLoadOlder();
+        return;
+      }
+      currentTab.wantFind = null;
+      if (!turn) {
+        runFind();
+        return;
+      }
+      noteHeld();
+      pinnedToBottom = false;
+      expandFindToTurn(turn.id);
+      // the words stand there, but not in one piece (formatting between them): the turn itself then
+      const el = turnsEl.querySelector(`[data-turn-id="${CSS.escape(turn.id)}"]`);
+      if (el && !(findRanges[findIdx] && rangeTurnEl(findRanges[findIdx]) === el)) el.scrollIntoView({ block: 'start' });
+    }
+
     // Re-run after the conversation changed, without moving the view or the selected match
     let findRefreshTimer = 0;
     function scheduleFindRefresh() {
@@ -2546,6 +2580,7 @@
       } else {
         keepHeld();
       }
+      if (tabView.wantFind) setTimeout(continueFind, 0);
 
       return conv;
     }
@@ -2863,6 +2898,7 @@
       prependEventsPreserveScroll,
       scrollToBottom,
       toggleFind,
+      findText,
       pause,
       todoHtml: renderTodoInlineHtml,
       refreshTodos: () => { if (lastTodoArgs) renderTodoDock(...lastTodoArgs); },
