@@ -598,7 +598,7 @@ async function sendTmuxInput({
       sshHost,
       `tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} ${keyArgs}`,
     ], 5000);
-    return { ok: r.exitCode === 0, via: 'tmux-key' };
+    return { ok: r.exitCode === 0, sshFailed: r.exitCode !== 0 && r.exitCode !== 1, via: 'tmux-key' };
   }
 
   const rawText = String(text || '');
@@ -669,15 +669,15 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
 }
 
 /** A message from the conversation view: see compose-send.js */
-async function sendComposed({ sshHost, tmuxSess, text, claudeRunning = true, isAsk = false, shell = false, runCmd, sshOpts = [] }) {
+async function sendComposed({ sshHost, tmuxSess, text, claudeRunning = true, isAsk = false, booting = false, waitSec = 20, runCmd, sshOpts = [] }) {
   if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
   const delay = Math.min(1.5, 0.09 + text.length / 20000);
   const r = await runCmd('ssh', [
     ...sshArgsFor(sshHost, { mux: true }),
     ...sshOpts,
     sshHost,
-    buildComposeCommand({ sess: tmuxSess, text, delay, claude: Boolean(claudeRunning), isAsk: Boolean(isAsk), shell: Boolean(shell) }),
-  ], 20000);
+    buildComposeCommand({ sess: tmuxSess, text, delay, claude: Boolean(claudeRunning), isAsk: Boolean(isAsk), booting: Boolean(booting), wait: waitSec }),
+  ], (waitSec + 20) * 1000);
   return parseComposeResult(r);
 }
 
@@ -765,7 +765,7 @@ async function launchClaudeInTmux({
   // Ensure tmux session exists before launching claude (e.g. if user opened Chat before Terminal)
   const qc = shSingleQuote(cwd || '/root/work');
   const qs = shSingleQuote(tmuxSess);
-  const ensureCmd = `${launchChoiceShell(launchOpts)}; mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- "$CMD" && tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter && printf '%s\\n' "$CMD"`;
+  const ensureCmd = `${launchChoiceShell(launchOpts)}; mkdir -p ${qc} 2>/dev/null || true; tmux has-session -t ${shSingleQuote(`=${tmuxSess}:`)} 2>/dev/null || tmux new-session -d -s ${qs} -c ${qc} 'bash -l'; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} C-u; tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} -l -- "$CMD" && tmux send-keys -t ${shSingleQuote(`=${tmuxSess}:`)} Enter && printf '%s\\n' "$CMD"`;
   const r = await runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, ensureCmd], 6000);
   const ran = String(r.stdout || '').trim().split('\n').pop();
   if (/^claude\b/.test(ran)) cmd = ran;

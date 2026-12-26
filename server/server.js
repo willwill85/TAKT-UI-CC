@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
+const { modelList } = require('./claude-chat/model-list');
 const { createUtf8Collector } = require('./utf8-text');
 const { createUsagePoller } = require('./usage-probe');
 const { createRouteSelector } = require('./route-selector');
@@ -1942,12 +1943,8 @@ if mode == "meta":
         res["usageError"] = err if res["usage"] else "no-cache"
 
     if "models" in want:
-        res["models"] = [
-            {"id": "default", "name": "Default (CLI 默认)", "line": "", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-            {"id": "opus", "name": "Opus", "line": "opus", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-            {"id": "sonnet", "name": "Sonnet", "line": "sonnet", "efforts": ["low", "medium", "high", "xhigh", "max"]},
-            {"id": "haiku", "name": "Haiku", "line": "haiku", "efforts": ["low", "medium", "high"]},
-        ]
+        known = cj.get("additionalModelCostsCache")
+        res["modelIds"] = [k for k in known if isinstance(k, str)][:200] if isinstance(known, dict) else []
         extra = cj.get("additionalModelOptionsCache")
         res["extraModels"] = [
             {"id": o.get("value"), "name": o.get("label") or o.get("value"), "description": o.get("description") or ""}
@@ -2493,7 +2490,7 @@ async function fetchClaudeMeta({ nodeId, cwd, parts, force }) {
       error = '无法连接节点';
     } else {
       if (need.includes('usage')) c.usage = { at: now, data: { usage: raw.usage || null, error: raw.usageError || '', plan: raw.plan || '' } };
-      if (need.includes('models')) c.models = { at: now, data: { models: Array.isArray(raw.models) ? raw.models : [], extraModels: Array.isArray(raw.extraModels) ? raw.extraModels : [], error: '' } };
+      if (need.includes('models')) c.models = { at: now, data: { models: modelList(raw.modelIds), extraModels: Array.isArray(raw.extraModels) ? raw.extraModels : [], error: '' } };
       if (need.includes('commands')) c.commandsByCwd.set(cleanCwd, { at: now, commands: Array.isArray(raw.commands) ? raw.commands : [] });
       if (need.includes('current')) settings = raw.settings || null;
     }

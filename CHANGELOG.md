@@ -2,6 +2,16 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Conversation: first message, pictures, links, scrolling, models**
+- A message sent before Claude runs in the tab (a new tab, a conversation just reopened) starts Claude and goes out once its input box is there, instead of being refused or typed into the shell. A question Claude asks on the way is shown first; the message follows the answer.
+- Pictures an answer or a message points at by path show as thumbnails (click to enlarge); web addresses and file paths are links also in inline code, in your own messages and in command output. Pictures on the web stay links and are never loaded unasked.
+- Loading earlier turns keeps the text you are reading where it is, also in the macOS app (WebKit has no scroll anchoring), and goes on loading when you are already at the very top.
+- The model menu lists versions (Opus 5.6, Opus 5.5 …) from what Claude Code on that machine knows; older ones under 更多型号.
+- The prompt outline on the right also shows in 简洁. The "+" button opens the file chooser in the macOS app. Stopping a tab whose terminal is gone says so.
+
+**The macOS app's terminal follows the theme**
+- Light, dark and 跟随系统 also apply to the native terminal, and programs that ask are told (through tmux): a Claude Code whose theme is `auto` switches along. In a browser, colours meant for a dark terminal are darkened on the light themes.
+
 **Terminal reconnect**
 - After a network drop the tab no longer fills with mouse-escape garbage (`ESC[<35;…M`): the SSH launcher resets the terminal modes tmux left on and discards input queued during the outage. Dead links are detected in ~30 s instead of 90 s.
 

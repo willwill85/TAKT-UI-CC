@@ -23,6 +23,32 @@
   // A bare "/word" is usually a slash command (/compact, /model), not a path.
   const ROOT_DIR_RE = /^\/(?:tmp|etc|usr|var|opt|home|root|srv|mnt|dev|proc|bin|sbin|lib|Users|Applications|Library|Volumes|private|System)$/;
 
+  const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i;
+  const EXT_ALT = `${FILE_EXT_RE.source.slice(5, -2)}|bmp|mp4|mov|webm|mp3|wav|zip|log|docx?|xlsx?|pptx?`;
+  // A path written in running text: absolute, ~/ or ./, no spaces, ending in a known extension
+  const PATH_SEG = '[\\w.@%+~\\-一-鿿]';
+  const barePathRe = () => new RegExp(`(^|[^\\w/.~:&;\\-]|&(?:quot|#39|lt|gt);)((?:~|\\.{1,2})?/(?:${PATH_SEG}+/)*?${PATH_SEG}+?\\.(?:${EXT_ALT})(?::\\d+){0,2})(?![\\w/\\-]|\\.\\w)`, 'gi');
+  const fileLinkHtml = (escapedPath, label) => `<a href="#" class="md-file-link cc-file-chip" data-file-path="${escapedPath}" title="点击预览 · ⌘点击在 Mac 打开 · ⌥点击在 Finder 中显示">${label || escapedPath}</a>`;
+
+  // Images a text points at by path, in order (code blocks don't count): shown as pictures under it
+  function imagePaths(text, max = 8) {
+    const src = String(text || '').replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1[ \t]*$|$(?![\s\S]))/gm, '');
+    if (!/\.(?:png|jpe?g|gif|webp|svg|bmp)/i.test(src)) return [];
+    const found = [];
+    const add = (at, p) => {
+      const clean = p.trim().replace(/(?::\d+){1,2}$/, '');
+      if (IMAGE_EXT_RE.test(clean) && clean.includes('/') && !/[*{}<>$?|]/.test(clean) && looksLikeFilePath(clean)) found.push([at, clean]);
+    };
+    let m;
+    const code = /`([^`\n]+)`/g;
+    while ((m = code.exec(src)) !== null) add(m.index, m[1]);
+    const link = /\]\(([^\s()]+)\)/g;
+    while ((m = link.exec(src)) !== null) add(m.index, m[1]);
+    const bare = barePathRe();
+    while ((m = bare.exec(src)) !== null) add(m.index, m[2]);
+    return [...new Set(found.sort((a, b) => a[0] - b[0]).map((x) => x[1]))].slice(0, max);
+  }
+
   function looksLikeFilePath(str) {
     const s = String(str || '').trim();
     if (!s || s.length > 260 || /\s/.test(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return false;
@@ -152,6 +178,9 @@
 
     // 2. Inline code (`...`), before math so "`kill $$`" stays code
     text = text.replace(/`([^`\n]+)`/g, (_, code) => {
+      if (/^https?:\/\/[^\s<>"]+$/i.test(code)) {
+        return pushToken(`<a href="${escapeHtml(code)}" target="_blank" rel="noopener noreferrer" class="cc-ext-link">${escapeHtml(code)}</a>`);
+      }
       if (looksLikeFilePath(code)) {
         return pushToken(`<a href="#" class="md-file-link cc-file-chip" data-file-path="${escapeHtml(code)}" title="点击预览 · ⌘点击在 Mac 打开 · ⌥点击在 Finder 中显示">${escapeHtml(code)}</a>`);
       }
@@ -204,6 +233,14 @@
       return `LNK${idx}`;
     };
 
+    // ![alt](src): a local picture is shown under the text (imagePaths), one on the web stays a link: loading it
+    // unasked would call a server the answer picked
+    s = s.replace(/!\[([^\]\n]*)\]\(/g, (_, alt) => `[${alt.trim() || '图片'}](`);
+    s = s.replace(/\[([^\]\n]{1,500})\]\(([^\s()]+)\)/g, (m, label, target) => {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target) || !looksLikeFilePath(target)) return m;
+      return holdLink(fileLinkHtml(target, formatInlineEmphasis(label)));
+    });
+
     // Safe external links — `s` is already HTML-escaped, so preserve &amp; as-is
     s = s.replace(MD_LINK_RE, (_, label, url) => {
       return holdLink(`<a href="${url}" target="_blank" rel="noopener noreferrer" class="cc-ext-link">${formatInlineEmphasis(label)}</a>`);
@@ -216,9 +253,29 @@
       if (/^https?:\/\/$/i.test(clean)) return m;
       return `${pre}${holdLink(`<a href="${clean}" target="_blank" rel="noopener noreferrer" class="cc-ext-link">${clean}</a>`)}${url.slice(end)}`;
     });
+    s = s.replace(barePathRe(), (_, pre, p) => `${pre}${holdLink(fileLinkHtml(p))}`);
     s = formatInlineEmphasis(s);
     s = s.replace(/LNK(\d+)/g, (_, idx) => linkTokens[Number(idx)] || '');
     return restoreTokens(s, tokens);
+  }
+
+  // Plain text (what the user typed, a command's output) with its links clickable and nothing else changed
+  function linkText(raw, { paths = true } = {}) {
+    const held = [];
+    const hold = (html) => `\x02${held.push(html) - 1}\x03`;
+    let s = escapeHtml(String(raw == null ? '' : raw).replace(/[\x02\x03]/g, ''));
+    if (s.includes('://')) {
+      s = s.replace(BARE_URL_RE, (m, pre, url) => {
+        let end = url.length;
+        while (end > 0 && URL_TRAIL_CHARS.includes(url[end - 1])) end -= 1;
+        if (url[end] === ';' && url.slice(0, end).endsWith('&amp')) end -= 4;
+        const clean = url.slice(0, end);
+        if (/^https?:\/\/$/i.test(clean)) return m;
+        return `${pre}${hold(`<a href="${clean}" target="_blank" rel="noopener noreferrer" class="cc-ext-link">${clean}</a>`)}${url.slice(end)}`;
+      });
+    }
+    if (paths && s.includes('/')) s = s.replace(barePathRe(), (_, pre, p) => `${pre}${hold(fileLinkHtml(p))}`);
+    return s.replace(/\x02(\d+)\x03/g, (_, i) => held[Number(i)] || '');
   }
 
   const LIST_LINE_RE = /^([ \t]*)([-*+]|\d+[.)])\s+(.*)$/;
@@ -562,6 +619,8 @@
     escapeHtml,
     stripAnsi,
     renderMarkdown,
+    linkText,
+    imagePaths,
     renderDiffHtml,
     buildImageThumbUrl,
     looksLikeFilePath,

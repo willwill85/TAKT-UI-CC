@@ -2916,7 +2916,9 @@
       selectionBackground: 'rgba(' + ov + ', ' + (dark ? 0.18 : 0.16) + ')'
     });
     return { fontFamily: (MONO[S.mono] || MONO.jetbrains)[1].replace(/, ?monospace$/, '') + ', "PingFang SC", monospace',
-      fontSize: S.termSize, lineHeight: S.termLH, cursorStyle: S.cursor, cursorBlink: !!S.blink, theme: th };
+      fontSize: S.termSize, lineHeight: S.termLH, cursorStyle: S.cursor, cursorBlink: !!S.blink, theme: th,
+      // on a light page, colours a program chose for a dark terminal are darkened until they can be read
+      minimumContrastRatio: dark ? 1 : 4.5 };
   }
   function fire() { var o = termOptions(); listeners.forEach(function (fn) { try { fn(S, o); } catch (e) { console.error(e); } }); }
 
@@ -3864,6 +3866,7 @@
           if (!term) return;
           try {
             term.options.theme = o.theme;
+            term.options.minimumContrastRatio = o.minimumContrastRatio;
             term.options.fontFamily = o.fontFamily;
             term.options.fontSize = o.fontSize;
             term.options.lineHeight = o.lineHeight;
@@ -3959,6 +3962,30 @@
         }
         return false;
       }
+
+      // The app's terminal takes the page's theme: colours, and whether it is light or dark (tmux passes that on, so a
+      // Claude Code whose theme is "auto" changes with it)
+      function syncNativeTheme() {
+        if (!hasNativeHost) return;
+        const { theme } = window.TaktAppearance.termOptions();
+        const setting = window.TaktAppearance.get().theme;
+        const resolved = document.documentElement.getAttribute('data-theme');
+        const dark = resolved !== 'light' && resolved !== 'paper';
+        const names = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+        const bright = names.map((n) => `bright${n[0].toUpperCase()}${n.slice(1)}`);
+        postNativeMessage({
+          action: 'setTheme',
+          dark,
+          followSystem: setting === 'system',
+          background: theme.background,
+          foreground: theme.foreground,
+          cursor: theme.cursor,
+          chrome: getComputedStyle(document.documentElement).getPropertyValue('--bg-sidebar').trim(),
+          ansi: dark ? [] : names.concat(bright).map((n) => theme[n]), // dark keeps the terminal's own palette
+        });
+      }
+      syncNativeTheme();
+      window.TaktAppearance.onChange(syncNativeTheme);
 
       const newProjectDialog = document.getElementById('newProjectDialog');
       const nodeManagerDialog = document.getElementById('nodeManagerDialog');

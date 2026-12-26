@@ -120,8 +120,10 @@
       return currentTab && !(currentTab.events && currentTab.events.length) ? '今天想做什么？' : DEFAULT_PLACEHOLDER;
     }
 
+    let showOlderModels = false;
     function closePopovers() {
       openPopover = '';
+      showOlderModels = false;
       modelMenu.hidden = true;
       ctxMenu.hidden = true;
       modelBtn.setAttribute('aria-expanded', 'false');
@@ -337,16 +339,9 @@
       }
       const readyAtts = currentTab.attachments.filter((a) => !a.uploading && !a.error && a.remotePath);
       if (!text && !readyAtts.length) return;
-      const st0 = currentTab.state || {};
-      let shell = false;
-      if (st0.claudeRunning === false && st0.tmuxAlive && !st0.stale) {
-        // without Claude the text would be run by the shell
-        if (!confirm('这个标签页的终端里没有运行 Claude，消息会直接输入到 shell。\n\n仍然发送吗？（建议先点「启动 Claude」）')) return;
-        shell = true;
-      }
 
       // the text and attachments are only cleared once the message was sent or queued
-      if (actions.onSend({ text, attachments: readyAtts, shell }) === false) return;
+      if (actions.onSend({ text, attachments: readyAtts }) === false) return;
 
       if (text) {
         currentTab.promptHistory.push(text);
@@ -553,48 +548,60 @@
       low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大', auto: '自动',
     };
 
+    // Entries come by version (Opus 5.6, Opus 5.5…); the bare names only cover the moment before they are read
     function modelEntries() {
       const off = (currentTab && currentTab.offlineMeta) || {};
       const baseModels = Array.isArray(off.models) && off.models.length
         ? off.models
         : [
-          { id: 'default', name: 'Default (CLI 默认)', line: '' },
-          { id: 'opus', name: 'Opus', line: 'opus' },
-          { id: 'sonnet', name: 'Sonnet', line: 'sonnet' },
-          { id: 'haiku', name: 'Haiku', line: 'haiku', efforts: ['low', 'medium', 'high'] },
+          { id: 'default', name: '默认（由 Claude Code 决定）', line: '' },
+          { id: 'opus', name: 'Opus（最新）', line: 'opus', latest: true },
+          { id: 'sonnet', name: 'Sonnet（最新）', line: 'sonnet', latest: true },
+          { id: 'haiku', name: 'Haiku（最新）', line: 'haiku', latest: true, efforts: ['low', 'medium', 'high'] },
         ];
-      const extra = Array.isArray(off.extraModels) ? off.extraModels : [];
       const seen = new Set(baseModels.map((m) => m.id));
-      return [...baseModels, ...extra.filter((m) => m.id && !seen.has(m.id))];
+      const extra = (Array.isArray(off.extraModels) ? off.extraModels : []).filter((m) => m.id && !seen.has(m.id))
+        .map((m) => (/^claude-/.test(m.id) ? { ...m, name: Act.formatModelName(m.id) } : m));
+      return [...baseModels, ...extra];
     }
 
-    function isCurrentModel(m, curModel) {
+    // "opus" means the newest Opus, "claude-opus-5-5-20260101" is Opus 5.5, "[1m]" is a variant of its own
+    function currentModelEntry(all, curModel) {
       const cur = String(curModel || '').toLowerCase();
-      if (m.id === 'default') return !cur || cur === 'default';
-      if (cur === String(m.id).toLowerCase()) return true;
-      const line = String(m.line || '').toLowerCase();
-      return Boolean(line) && cur.includes(line) && !/\[1m\]/.test(cur) === !/\[1m\]/.test(String(m.id));
+      if (!cur || cur === 'default') return all.find((m) => m.id === 'default');
+      const plain = (s) => String(s).toLowerCase().replace(/-\d{8}(?=$|\[)/, '');
+      return all.find((m) => plain(m.id) === plain(cur))
+        || all.find((m) => m.latest && m.line === cur.replace(/\[1m\]$/, ''))
+        || all.find((m) => m.id !== 'default' && plain(m.id) === plain(cur).replace(/\[1m\]$/, ''));
+    }
+
+    function modelDisplayName(model) {
+      if (!model || model === 'default') return '默认模型';
+      if (/^claude-/.test(model)) return Act.formatModelName(model);
+      const hit = currentModelEntry(modelEntries(), model);
+      return hit && hit.id !== 'default' && /^claude-/.test(hit.id) ? hit.name : Act.formatModelName(model);
     }
 
     function renderModelMenu() {
       const { model: curModel, effort: curEff } = resolvedModelAndEffort();
       const all = modelEntries();
-      const cur = all.find((m) => isCurrentModel(m, curModel));
+      const cur = currentModelEntry(all, curModel);
       const levels = (cur && Array.isArray(cur.efforts) && cur.efforts.length ? cur.efforts : ['low', 'medium', 'high', 'xhigh', 'max']).concat('auto');
       const check = '<svg class="cc-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
       modelMenu.innerHTML = `
         <div class="cc-menu-sec">模型</div>
-        ${all.map((m) => {
+        ${all.filter((m) => !m.older || m === cur || showOlderModels).map((m) => {
           const on = cur === m;
           return `
-          <button type="button" class="cc-menu-item${on ? ' is-current' : ''}" data-pick-model="${Md.escapeHtml(m.id)}">
+          <button type="button" class="cc-menu-item${on ? ' is-current' : ''}" data-pick-model="${Md.escapeHtml(m.id)}" title="${Md.escapeHtml(m.id)}">
             <div class="cc-menu-item-top">
               <span>${Md.escapeHtml(m.name || m.id)}</span>
-              ${on ? check : `<span class="cc-menu-tag">${Md.escapeHtml(m.id)}</span>`}
+              ${on ? check : (m.latest ? '<span class="cc-menu-tag">最新</span>' : '')}
             </div>
             ${m.description ? `<div class="cc-menu-desc">${Md.escapeHtml(m.description)}</div>` : ''}
           </button>`;
         }).join('')}
+        ${!showOlderModels && all.some((m) => m.older && m !== cur) ? '<button type="button" class="cc-menu-item cc-menu-more" data-more-models>更多型号…</button>' : ''}
         <div class="cc-menu-sep"></div>
         <div class="cc-menu-sec">思考强度</div>
         <div class="cc-effort-seg" role="radiogroup" aria-label="思考强度">
@@ -701,6 +708,12 @@
     });
 
     modelMenu.addEventListener('click', (e) => {
+      if (e.target.closest('[data-more-models]')) {
+        e.stopPropagation(); // the button is gone after the redraw: the outside-click check would close the menu
+        showOlderModels = true;
+        renderModelMenu();
+        return;
+      }
       const btn = e.target.closest('[data-pick-model]');
       if (btn) {
         closePopovers();
@@ -767,7 +780,7 @@
       permDot.className = `cc-perm-dot${modeId === 'plan' ? ' is-plan' : modeMeta.danger ? ' is-danger' : ''}`;
       permBtn.disabled = !st.claudeRunning;
 
-      modelLabel.textContent = model && model !== 'default' ? Act.formatModelName(model) : '默认模型';
+      modelLabel.textContent = modelDisplayName(model);
       effortLabel.textContent = effort ? EFFORT_LABELS[effort] || effort : '';
       effortLabel.hidden = !effort;
       const busy = st.status === 'working' || st.status === 'asking';

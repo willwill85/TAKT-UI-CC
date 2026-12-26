@@ -31,6 +31,7 @@ const POLL_IDLE_MS = 20000;
 const PENDING_SNAPSHOT_SKEW_MS = 5 * 60 * 1000;
 const MAX_WATCHERS_PER_HOST = 3;
 const PENDING_IDLE_TTL_MS = 8000;
+const ASK_BEFORE_SEND_MS = 10 * 60 * 1000; // how long a message waits for the answer to a question asked while Claude starts
 
 // "!ls" typed in the chat is recorded as "! ls"
 function normPrompt(t) {
@@ -581,6 +582,89 @@ function createChatHub({
     return run;
   }
 
+  // Starts Claude in the tab's terminal, unless the conversation already runs somewhere (launchGuard attaches to it)
+  async function startClaude(s) {
+    if (typeof launchGuard === 'function') {
+      let g = null;
+      try {
+        g = await launchGuard({
+          nodeId: s.nodeId,
+          tabId: s.tabId,
+          sessionId: s.sessionId,
+          resolvedSessionId: s.resolvedSessionId,
+          jsonlPath: s.jsonlPath,
+          cwd: s.cwd,
+          resume: s.resume,
+        });
+      } catch {}
+      if (g && g.handled) {
+        if (g.ok && sessions.get(sessionKey(s.nodeId, s.tabId)) === s) {
+          stopWatcher(s);
+          wakeSession(s);
+          reconcileWatchers(s.sshHost);
+        }
+        return { ok: Boolean(g.ok), message: g.message || (g.ok ? '已启动' : '启动失败') };
+      }
+    }
+    const r = await launchClaudeInTmux({
+      sshHost: s.sshHost,
+      tabId: s.tabId,
+      tmuxSess: sanitizeTmuxSessionId(s.tabId),
+      cwd: s.cwd,
+      sessionId: s.sessionId,
+      resume: s.resume,
+      resolvedSessionId: s.resolvedSessionId,
+      jsonlPath: s.jsonlPath,
+      activePtyTabs: null, // see 'send': typed text is lost while the tab's ssh reconnects
+      runCmd,
+      sshOpts,
+    });
+    if (!r.ok) return { ok: false, message: r.error || '在终端启动 Claude 失败' };
+    s.launchedAt = Date.now();
+    wakeSession(s);
+    reconcileWatchers(s.sshHost);
+    return { ok: true, message: `已在终端执行：${r.cmd}` };
+  }
+
+  // A message sent before Claude runs (a new tab, a conversation just reopened) starts it and goes out once its
+  // input box is there. A question Claude asks on the way (trust this folder? resume from a summary?) is shown
+  // as usual, and the message follows the answer.
+  async function sendStarting(s, entry, text) {
+    const note = (waiting) => {
+      if (entry.waiting === waiting) return;
+      entry.waiting = waiting;
+      broadcast(s, { type: 'state', state: buildPublicState(s) });
+    };
+    const attempt = (waitSec) => sendComposed({
+      sshHost: s.sshHost,
+      tmuxSess: sanitizeTmuxSessionId(s.tabId), // looked up each time: starting can attach the tab to another session
+      text,
+      claudeRunning: s.claudeRunning,
+      isAsk: Boolean(s.ask),
+      booting: Date.now() - (s.launchedAt || 0) < 15000,
+      waitSec,
+      runCmd,
+      sshOpts,
+    });
+    const askedBefore = Boolean(s.ask);
+    if (!s.claudeRunning) note('start');
+    let sent = await attempt(20);
+    if (!sent.ok && (sent.code === 'not_running' || sent.code === 'no_session')) {
+      note('start');
+      const started = await startClaude(s);
+      if (!started.ok) return { ok: false, error: started.message };
+      sent = await attempt(45);
+    }
+    const giveUpAt = Date.now() + ASK_BEFORE_SEND_MS;
+    while (!sent.ok && sent.code === 'asking' && !askedBefore && Date.now() < giveUpAt && s.clients.size > 0) {
+      note('ask');
+      wakeSession(s);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (!s.ask) sent = await attempt(45);
+    }
+    return sent;
+  }
+
   function wakeSession(s) {
     if (!s) return;
     if (s.watcher && s.watcher.isAlive()) {
@@ -797,49 +881,8 @@ function createChatHub({
     }
 
     if (type === 'launch_claude') {
-      if (typeof launchGuard === 'function') {
-        let g = null;
-        try {
-          g = await launchGuard({
-            nodeId: s.nodeId,
-            tabId: s.tabId,
-            sessionId: s.sessionId,
-            resolvedSessionId: s.resolvedSessionId,
-            jsonlPath: s.jsonlPath,
-            cwd: s.cwd,
-            resume: s.resume,
-          });
-        } catch {}
-        if (g && g.handled) {
-          sendWs(ws, { type: 'toast', level: g.ok ? 'ok' : 'error', message: g.message || (g.ok ? '已启动' : '启动失败') });
-          if (g.ok && sessions.get(sessionKey(s.nodeId, s.tabId)) === s) {
-            stopWatcher(s);
-            wakeSession(s);
-            reconcileWatchers(s.sshHost);
-          }
-          return;
-        }
-      }
-      const r = await launchClaudeInTmux({
-        sshHost: s.sshHost,
-        tabId: s.tabId,
-        tmuxSess,
-        cwd: s.cwd,
-        sessionId: s.sessionId,
-        resume: s.resume,
-        resolvedSessionId: s.resolvedSessionId,
-        jsonlPath: s.jsonlPath,
-        activePtyTabs: null, // see 'send': typed text is lost while the tab's ssh reconnects
-        runCmd,
-        sshOpts,
-      });
-      if (!r.ok) {
-        sendWs(ws, { type: 'toast', level: 'error', message: r.error || '在终端启动 Claude 失败' });
-      } else {
-        sendWs(ws, { type: 'toast', level: 'ok', message: `已在终端执行：${r.cmd}` });
-        wakeSession(s);
-        reconcileWatchers(s.sshHost);
-      }
+      const r = await inOrder(s, () => startClaude(s));
+      if (r.message) sendWs(ws, { type: 'toast', level: r.ok ? 'ok' : 'error', message: r.message });
       return;
     }
 
@@ -869,18 +912,10 @@ function createChatHub({
       // Always through tmux (one multiplexed ssh): writing into the tab's local pty loses the text while that
       // pty's ssh is reconnecting (input is flushed, or eaten by the "press Enter to retry" prompt), and the
       // tmux path reports failure instead. One message at a time per tab: two at once would mix in the input box
-      const sent = await inOrder(s, () => sendComposed({
-        sshHost: s.sshHost,
-        tmuxSess,
-        text: fullText,
-        claudeRunning: s.claudeRunning,
-        isAsk: Boolean(s.ask),
-        shell: msg.shell === true,
-        runCmd,
-        sshOpts,
-      })).catch((err) => ({ ok: false, error: `发送失败：${(err && err.message) || err}` })); // never left on 发送中…
+      const sent = await inOrder(s, () => sendStarting(s, pendingEntry, fullText)).catch((err) => ({ ok: false, error: `发送失败：${(err && err.message) || err}` })); // never left on 发送中…
 
       pendingEntry.inflight = false;
+      pendingEntry.waiting = '';
       pendingEntry.sentAt = Date.now();
       if (!sent.ok && sent.stuck) {
         pendingEntry.failed = 'pasting';
@@ -946,17 +981,11 @@ function createChatHub({
     }
 
     if (type === 'interrupt') {
-      await sendTmuxInput({
-        sshHost: s.sshHost,
-        tabId: s.tabId,
-        tmuxSess,
-        text: '\x1b',
-        submitEnter: false,
-        activePtyTabs,
-        runCmd,
-        sshOpts,
-      });
-      sendWs(ws, { type: 'toast', level: 'ok', message: '已发送 Esc 中断' });
+      // through tmux, not the tab's own pty: that one may be reconnecting, or its session gone
+      const r = await sendTmuxInput({ sshHost: s.sshHost, tmuxSess, rawKeys: ['Escape'], runCmd, sshOpts });
+      sendWs(ws, r.ok
+        ? { type: 'toast', level: 'ok', message: '已发送 Esc 中断' }
+        : { type: 'toast', level: 'error', message: r.sshFailed ? '连不上节点，没有中断' : '这个标签的终端已经不在了，没有可以中断的 Claude' });
       wakeSession(s);
       return;
     }

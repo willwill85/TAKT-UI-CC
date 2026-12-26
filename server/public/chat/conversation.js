@@ -376,23 +376,27 @@
     olderBtn.addEventListener('click', () => actions.onLoadOlder());
     windowBtn.addEventListener('click', () => {
       if (!currentTab) return;
-      const anchor = captureAnchor();
+      noteHeld();
       pinnedToBottom = false;
       currentTab.pinned = false;
       currentTab.visibleTurnLimit = Math.max(24, Number(currentTab.visibleTurnLimit || 24)) + 24;
-      render(currentTab);
-      restoreAnchor(anchor);
+      render(currentTab, { prepended: true });
     });
     jumpBtn.addEventListener('click', () => scrollToBottom(true));
 
     // Reading upward pulls in the earlier turns by itself, the way a desktop chat does: first the turns kept
     // out of the DOM, then the next page of turns from the transcript
     let autoOlderAt = 0;
-    scrollEl.addEventListener('scroll', () => {
-      if (!currentTab || scrollEl.scrollTop > 600 || pinnedToBottom) return;
+    let autoOlderTimer = 0;
+    function maybeLoadOlder() {
+      if (!currentTab || scrollEl.scrollTop > 1200 || pinnedToBottom || autoOlderTimer) return;
       const now = Date.now();
-      if (now - autoOlderAt < 1200) return;
       const st = currentTab.state || {};
+      if (now - autoOlderAt < 600 || st.loadingOlder) {
+        // look again later: once at the very top there are no more scroll events to ask with
+        autoOlderTimer = setTimeout(() => { autoOlderTimer = 0; maybeLoadOlder(); }, 600);
+        return;
+      }
       if (!windowBtn.hidden) {
         autoOlderAt = now;
         windowBtn.click();
@@ -400,13 +404,22 @@
         autoOlderAt = now;
         actions.onLoadOlder();
       }
-    }, { passive: true });
+    }
+    scrollEl.addEventListener('scroll', maybeLoadOlder, { passive: true });
+    scrollEl.addEventListener('wheel', (e) => { if (e.deltaY < 0) maybeLoadOlder(); }, { passive: true });
 
     // A thumbnail whose file is gone shows a placeholder instead of a broken image
     mountEl.addEventListener('error', (e) => {
       const img = e.target;
       if (!img || img.tagName !== 'IMG') return;
       const thumb = img.closest('.cc-thumb');
+      if (thumb && thumb.classList.contains('is-auto')) {
+        deadImages.add(img.getAttribute('src'));
+        const strip = thumb.parentElement;
+        thumb.remove();
+        if (strip && !strip.childElementCount) strip.hidden = true;
+        return;
+      }
       if (thumb) thumb.classList.add('cc-thumb-missing');
     }, true);
 
@@ -422,10 +435,71 @@
       const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
       pinnedToBottom = dist < 44;
       jumpBtn.hidden = pinnedToBottom;
+      // a scroll made by keepHeld keeps its fixed point: new turns still get their real heights after it
+      if (!(Math.abs(scrollEl.scrollTop - ownScrollTop) <= 1)) {
+        ownScrollTop = NaN;
+        noteHeld();
+      }
       if (!currentTab) return;
       currentTab.pinned = pinnedToBottom;
       currentTab.scrollTop = scrollEl.scrollTop;
     }, { passive: true });
+
+    // Scroll anchoring. WebKit (the macOS app) has none: when something above the reading position changes height
+    // (earlier turns arrive, a turn is drawn for the first time, a picture loads, a row folds) the text slides
+    // away. The block at the top edge is remembered on every scroll and put back where it was after a change.
+    // The first and last choice differ because a page can start in the middle of a turn: that turn is rebuilt whole
+    // when its beginning arrives, and the turn after it takes over as the fixed point.
+    let held = null; // [{ el, top }], best first
+    let ownScrollTop = NaN; // where keepHeld last put the page
+    let glideUntil = 0; // a smooth scroll to the newest message is running
+    function blockAt(parent, edge) {
+      const kids = parent.children;
+      let lo = 0;
+      let hi = kids.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (kids[mid].getBoundingClientRect().bottom > edge) hi = mid;
+        else lo = mid + 1;
+      }
+      const el = kids[lo];
+      return el && el.getBoundingClientRect().bottom > edge ? el : null;
+    }
+    function noteHeld() {
+      held = null;
+      if (pinnedToBottom) return;
+      const edge = scrollEl.getBoundingClientRect().top + 1;
+      let el = blockAt(turnsEl, edge);
+      const outer = [el, el && el.nextElementSibling].filter(Boolean);
+      // inside a long turn, the paragraph or step at the edge
+      for (let d = 0; el && d < 4; d++) {
+        const r = el.getBoundingClientRect();
+        if (r.top >= edge || r.height < 60 || !el.matches('.cc-turn, .cc-closing, .cc-segments, .cc-work, .cc-process, .cc-work-body, .cc-process-body')) break;
+        const inner = blockAt(el, edge);
+        if (!inner || !inner.getBoundingClientRect().height) break;
+        el = inner;
+      }
+      if (el) held = [...new Set([el, ...outer])].map((x) => ({ el: x, top: x.getBoundingClientRect().top - edge }));
+    }
+    function keepHeld() {
+      if (pinnedToBottom || !held || Date.now() < glideUntil) return;
+      const h = held.find((x) => x.el.isConnected);
+      if (!h) {
+        noteHeld();
+        return;
+      }
+      const moved = h.el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - 1 - h.top;
+      if (Math.abs(moved) < 1) return;
+      scrollEl.scrollTop += moved;
+      ownScrollTop = scrollEl.scrollTop;
+    }
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => {
+        if (pinnedToBottom && Date.now() >= glideUntil) scrollEl.scrollTop = scrollEl.scrollHeight;
+        else keepHeld();
+      }).observe(scrollInner);
+    }
+    scrollEl.addEventListener('wheel', () => { glideUntil = 0; }, { passive: true });
 
     // Back at the newest message after paging through history: drop the extra turns from the DOM again
     function maybeShrinkWindow() {
@@ -436,12 +510,24 @@
     }
 
     function scrollToBottom(smooth = false) {
+      // from far away the turns in between are not drawn yet and their heights change on the way: go there at once
+      const glide = smooth && motionOK() && scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < scrollEl.clientHeight * 3;
       pinnedToBottom = true;
+      held = null;
       jumpBtn.hidden = true;
       scrollEl.scrollTo({
         top: scrollEl.scrollHeight,
-        behavior: smooth ? 'smooth' : 'auto',
+        behavior: glide ? 'smooth' : 'auto',
       });
+      if (!glide) return;
+      const until = Date.now() + 700;
+      glideUntil = until;
+      setTimeout(() => {
+        if (glideUntil !== until) return; // the user took over
+        glideUntil = 0;
+        pinnedToBottom = true;
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }, 700);
     }
 
     function isDetailsOpen(key, defaultOpen) {
@@ -474,6 +560,39 @@
         return `<button type="button" class="reading__thumb cc-thumb" title="点击放大"><img src="${Md.escapeHtml(src)}" alt="图片" /></button>`;
       }).filter(Boolean).join('');
       return thumbs ? `<div class="cc-thumbs">${thumbs}</div>` : '';
+    }
+
+    // Pictures a message points at by path: read from the machine the conversation runs on. One that can't be
+    // read disappears (the path may only have been mentioned) and is not asked for again.
+    const deadImages = new Set();
+    function pathImageSrc(p) {
+      const st = (currentTab && currentTab.state) || {};
+      const tabObj = (currentTab && currentTab.tabObj) || {};
+      const q = new URLSearchParams({ path: p, cwd: tabObj.cwd || st.cwd || '', nodeId: (currentTab && currentTab.nodeId) || st.nodeId || '' });
+      return `/api/raw-file?${q.toString()}`;
+    }
+    function pathImagesHtml(paths, { keepMissing = false } = {}) {
+      const items = paths.map((p) => [p, pathImageSrc(p)]).filter(([, src]) => keepMissing || !deadImages.has(src));
+      if (!items.length) return '';
+      return `<div class="cc-thumbs cc-pics${items.length === 1 ? ' is-single' : ''}">${items.map(([p, src]) => `<button type="button" class="reading__thumb cc-thumb cc-pic${keepMissing ? '' : ' is-auto'}" data-thumb-path="${Md.escapeHtml(p)}" title="${Md.escapeHtml(p)}"><img src="${Md.escapeHtml(src)}" alt="${Md.escapeHtml(p.split('/').pop())}" loading="lazy" decoding="async" /></button>`).join('')}</div>`;
+    }
+    function answerImagesPart(text) {
+      const paths = Md.imagePaths(text);
+      if (!paths.length) return null;
+      return { key: 'pics', sig: paths.join('|'), html: () => pathImagesHtml(paths) || '<span class="cc-pics" hidden></span>' };
+    }
+
+    // What the user sent: "[附件] /path" lines become the picture or a file link, the rest keeps its line breaks
+    function splitUserText(text) {
+      const pics = [];
+      const files = [];
+      const rest = String(text || '').split('\n').filter((l) => {
+        const m = /^\[附件\]\s+(\/\S.*)$/.exec(l.trim());
+        if (!m) return true;
+        (/\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(m[1]) ? pics : files).push(m[1]);
+        return false;
+      }).join('\n').trim();
+      return { rest, pics, files };
     }
 
     function renderFileChip(filePath) {
@@ -557,7 +676,7 @@
 
     function formatToolOutputPre(outputText, isError) {
       if (!outputText) return '';
-      return `<pre class="cc-io-pre${isError ? ' is-error' : ''}">${Md.escapeHtml(outputText.slice(0, 12000))}${outputText.length > 12000 ? '\n… [输出已截断]' : ''}</pre>`;
+      return `<pre class="cc-io-pre${isError ? ' is-error' : ''}">${Md.linkText(outputText.slice(0, 12000), { paths: false })}${outputText.length > 12000 ? '\n… [输出已截断]' : ''}</pre>`;
     }
 
     function renderTodoInlineHtml(list) {
@@ -1065,12 +1184,14 @@
     }
 
     function renderUserHtml(u, expanded) {
-      const txt = u.text || '';
+      const { rest: txt, pics, files } = splitUserText(u.text);
       const long = txt.split('\n').length > 10 || txt.length > 640;
       return `
         <div class="cc-user" data-user-id="${Md.escapeHtml(u.id)}">
           ${renderImagesStrip(u.images)}
-          ${txt ? `<div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.escapeHtml(txt)}</div>` : ''}
+          ${pics.length && !(u.images || []).length ? pathImagesHtml(pics, { keepMissing: true }) : ''}
+          ${files.length ? `<div class="cc-user-files">${files.map(renderFileChip).join('')}</div>` : ''}
+          ${txt ? `<div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.linkText(txt)}</div>` : ''}
           ${long ? `<button type="button" class="cc-user-expand" data-user-expand="${Md.escapeHtml(u.id)}">${expanded ? '收起' : '展开'}</button>` : ''}
         </div>
       `;
@@ -1380,7 +1501,7 @@
           key: 'cmd',
           sig: `${c.text}:${c.output.length}:${c.isError ? 1 : 0}:${long && isLast ? 1 : 0}`,
           // several lines (/context, /cost …): open while it is the newest thing in the conversation
-          html: () => (long ? `<details class="cc-b-cmdout${c.isError ? ' is-error' : ''}"${isLast ? ' open' : ''}><summary><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span></summary><pre>${Md.escapeHtml(c.output)}</pre></details>` : `<div class="cc-b-cmd${c.isError ? ' is-error' : ''}" title="${Md.escapeHtml(c.output.slice(0, 2000))}"><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code>${out ? `<span class="cc-b-cmd-arrow" aria-hidden="true">→</span><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span>` : ''}</div>`),
+          html: () => (long ? `<details class="cc-b-cmdout${c.isError ? ' is-error' : ''}"${isLast ? ' open' : ''}><summary><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span></summary><pre>${Md.linkText(c.output, { paths: false })}</pre></details>` : `<div class="cc-b-cmd${c.isError ? ' is-error' : ''}" title="${Md.escapeHtml(c.output.slice(0, 2000))}"><code class="cc-b-cmd-name">${Md.escapeHtml(c.text)}</code>${out ? `<span class="cc-b-cmd-arrow" aria-hidden="true">→</span><span class="cc-b-cmd-out">${Md.escapeHtml(out.slice(0, 200))}</span>` : ''}</div>`),
         });
       } else if (turn.user) {
         parts.push(userPart(turn.user));
@@ -1390,6 +1511,8 @@
       const answer = b.answer ? b.answer.text : '';
       if (answer) {
         parts.push({ key: 'closing', sig: String(answer.length), html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(answer)}</div>` });
+        const pics = answerImagesPart(answer);
+        if (pics) parts.push(pics);
       }
       // the same error reported twice (the screen and the transcript) is one line
       const seenMarks = new Set();
@@ -1450,6 +1573,8 @@
           sig: String(closingText.length),
           html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(closingText)}</div>`,
         });
+        const pics = answerImagesPart(closingText);
+        if (pics) parts.push(pics);
       }
       (turn.errors || []).forEach((er, i) => parts.push({
         key: `err:${er.id || i}`,
@@ -1575,12 +1700,18 @@
             ? 'Claude 卡在 Pasting…，请切到终端确认'
             : p.failed
               ? '发送失败'
-              : p.inflight
+              : p.waiting === 'ask'
+                ? '请先回答 Claude 的问题，之后自动发出'
+                : p.waiting === 'start'
+                  ? '正在启动 Claude，就绪后自动发出…'
+                  : p.inflight
                 ? '发送中…'
                 : '';
+        const sentPics = (p.attachments || []).map((a) => String(a.remotePath || '')).filter((x) => /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(x));
         return `
           <div class="cc-user is-pending">
-            <div class="cc-user-bubble">${Md.escapeHtml(p.text || '')}</div>
+            ${sentPics.length ? pathImagesHtml(sentPics, { keepMissing: true }) : ''}
+            <div class="cc-user-bubble">${Md.linkText(p.text || '')}</div>
             ${statText ? `<span class="cc-delivery${p.failed ? ' is-failed' : ''}">${Md.escapeHtml(statText)}</span>` : ''}
           </div>
         `;
@@ -2031,6 +2162,8 @@
       const idx = currentTurnIndex(els);
       const id = els[idx] && els[idx].dataset.turnId;
       outlineEl.querySelectorAll('[data-goto-turn]').forEach((n) => n.classList.toggle('is-active', n.dataset.gotoTurn === id));
+      const tick = outlineTicks.querySelector('.is-active'); // a long conversation has more ticks than fit
+      if (tick) outlineTicks.scrollTop = tick.offsetTop - outlineTicks.clientHeight / 2;
     }
 
     function gotoTurn(id) {
@@ -2116,10 +2249,13 @@
         if (Number.isFinite(fallbackTop)) scrollEl.scrollTop = fallbackTop;
         return;
       }
+      // a turn that was just built has a placeholder height until it is drawn: draw it now, the offset is inside it
+      el.style.contentVisibility = 'visible';
+      requestAnimationFrame(() => requestAnimationFrame(() => { el.style.contentVisibility = ''; }));
       scrollEl.scrollTop += (el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) + anchor.offset;
     }
 
-    function render(tabView, { full = false } = {}) {
+    function render(tabView, { full = false, prepended = false } = {}) {
       if (!tabView) return;
       const prevTab = currentTab;
       currentTab = tabView;
@@ -2190,7 +2326,7 @@
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
 
         liveHint = String(st.liveStreamText || '') ? '正在回复' : '';
-        enterBudget = (!switched && !full && motionOK()) ? 8 : 0;
+        enterBudget = (!switched && !full && !prepended && motionOK()) ? 8 : 0;
         renderTurns(visibleTurns, isWorking, liveId);
         enterBudget = 0;
         renderOutline(visibleTurns);
@@ -2254,6 +2390,9 @@
         scrollEl.scrollTop = scrollEl.scrollHeight;
       } else if (switched || full) {
         restoreAnchor(tabView.anchor, tabView.scrollTop);
+        noteHeld();
+      } else {
+        keepHeld();
       }
 
       return conv;
@@ -2262,8 +2401,10 @@
     // Older history was put in front of the events: keep the turn the user is reading where it is
     function prependEventsPreserveScroll(tabView) {
       if (currentTab !== tabView) return;
+      // the turns on screen stay the same elements (open rows, selection, drawn heights); only new ones are added
+      noteHeld();
+      render(tabView, { prepended: true });
       if (!pinnedToBottom) tabView.anchor = captureAnchor();
-      render(tabView, { full: true });
     }
 
     // The ticker and stream animations stop while the conversation is not on screen

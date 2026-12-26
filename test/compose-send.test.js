@@ -47,16 +47,18 @@ test('compose result: no answer from the node is a failure, never "sent"', () =>
 });
 
 // the node's part, against a stand-in tmux that shows a fixed screen and records what it is asked to do
-function runOnScreen(screen, cfg, hasSession = true) {
+// (`later`: what it shows from the third look on)
+function runOnScreen(screen, { program = 'bash', ...cfg }, hasSession = true, later = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takt-compose-'));
   try {
     fs.writeFileSync(path.join(dir, 'screen'), screen.join('\n'));
+    if (later) fs.writeFileSync(path.join(dir, 'later'), later.join('\n'));
     fs.writeFileSync(path.join(dir, 'tmux'), `#!/bin/sh
 echo "$*" >> '${dir}/log'
 case "$1" in
   has-session) exit ${hasSession ? 0 : 1};;
-  capture-pane) cat '${dir}/screen';;
-  display-message) echo 0;;
+  capture-pane) if [ -f '${dir}/later' ] && [ "$(grep -c capture-pane '${dir}/log')" -gt 2 ]; then cat '${dir}/later'; else cat '${dir}/screen'; fi;;
+  display-message) case "$*" in *pane_pid*) echo "0 ${program}";; *) echo 0;; esac;;
   load-buffer) cat > /dev/null;;
 esac
 `, { mode: 0o755 });
@@ -71,7 +73,6 @@ test('node side: refuses instead of typing into the wrong place', () => {
   const shell = runOnScreen(['user@host:~$ '], { text: 'rm old files', claude: false });
   assert.equal(shell.code, 'not_running');
   assert.doesNotMatch(shell.log, /send-keys|paste-buffer/);
-  assert.equal(runOnScreen(['$ '], { text: 'ls', claude: false, shell: true }).ok, true);
   assert.equal(runOnScreen(BOX, { text: 'hi', claude: true }, false).code, 'no_session');
   const asking = runOnScreen(['Do you want to proceed?', '❯ 1. Yes', '  2. No', 'Esc to cancel'], { text: 'hi', claude: true });
   assert.equal(asking.code, 'asking');
@@ -121,6 +122,59 @@ test('chat hub: send, stop, panel keys and model changes really reach ssh', asyn
     await say({ type: 'panel_key', keys: ['Escape'] });
     assert.ok(calls.length > before);
     assert.deepEqual(sent.filter((m) => m.type === 'toast' && m.level === 'error'), []);
+  } finally {
+    hub.closeTab('t1');
+  }
+});
+
+test('node side: a starting Claude is waited for, another program is not typed into', () => {
+  const t0 = Date.now();
+  const r = runOnScreen(['user@host:~$ claude -r x'], { text: 'hi', claude: false }, true, BOX);
+  assert.equal(r.ok, true);
+  assert.ok(Date.now() - t0 > 700);
+  assert.match(r.log, /paste-buffer/);
+  const vim = runOnScreen(['~', '~'], { text: 'hi', claude: false, program: 'vim' });
+  assert.equal(vim.code, 'busy');
+  assert.match(vim.error, /vim/);
+  assert.doesNotMatch(vim.log, /send-keys|paste-buffer/);
+});
+
+test('chat hub: the first message starts Claude, waits for a question to be answered, then goes out once', async () => {
+  const steps = ['not_running', 'asking', 'ok'];
+  const log = [];
+  const { hub, say } = openHub(async (cmd, args) => {
+    const line = args[args.length - 1];
+    if (/CMD=/.test(line)) { log.push('launch'); return { exitCode: 0, stdout: 'claude\n', stderr: '' }; }
+    if (/^python3 -c 'import base64;exec/.test(line)) {
+      const py = Buffer.from((line.match(/([A-Za-z0-9+/=]{200,})/) || [])[1] || '', 'base64').toString();
+      if (/load-buffer/.test(py)) {
+        const step = steps.shift();
+        log.push(step);
+        return { exitCode: 0, stdout: JSON.stringify(step === 'ok' ? { ok: true } : { ok: false, error: step }) + '\n', stderr: '' };
+      }
+    }
+    return { exitCode: 0, stdout: '{"ok":true,"claudeRunning":false,"tmuxAlive":true,"paneText":"$ ","records":[]}\n', stderr: '' };
+  });
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    await say({ type: 'send', text: 'hello' });
+    assert.equal(hub.getSession('n1', 't1').pendingUsers[0].waiting, 'ask');
+    await new Promise((r) => setTimeout(r, 1700));
+    assert.deepEqual(log, ['not_running', 'launch', 'asking', 'ok']);
+    assert.equal(hub.getSession('n1', 't1').pendingUsers[0].failed, '');
+  } finally {
+    hub.closeTab('t1');
+  }
+});
+
+test('chat hub: stopping a tab whose terminal is gone says so', async () => {
+  const { hub, sent, say } = openHub(async (cmd, args) => (/send-keys/.test(args[args.length - 1])
+    ? { exitCode: 1, stdout: '', stderr: "can't find pane" }
+    : { exitCode: 0, stdout: '{"ok":true,"claudeRunning":false,"tmuxAlive":false,"paneText":"","records":[]}\n', stderr: '' }));
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    await say({ type: 'interrupt' });
+    assert.deepEqual(sent.filter((m) => m.type === 'toast').map((m) => m.level), ['error']);
   } finally {
     hub.closeTab('t1');
   }

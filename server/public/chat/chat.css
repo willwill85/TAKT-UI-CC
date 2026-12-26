@@ -2615,9 +2615,11 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubb
 .cc-chat .cc-menu-item { border-radius: 8px; padding: 7px 9px; }
 .cc-chat .cc-slash-item { border-radius: 8px; }
 
-/* -- prompt ticks on the right edge: hidden until the pointer comes near -- */
-.cc-brief .cc-outline { padding: 8px 4px 8px 26px; opacity: 0; transition: opacity 200ms ease-out; }
-.cc-brief .cc-outline:hover, .cc-brief .cc-outline:focus-within { opacity: 1; }
+/* -- prompt ticks on the right edge: always there, as in 详细 -- */
+.cc-brief .cc-outline { padding: 8px 4px 8px 26px; }
+.cc-outline-ticks { position: relative; }
+.cc-outline:hover .cc-outline-ticks i { background: var(--text-muted); }
+.cc-outline:hover .cc-outline-ticks i.is-active { background: var(--text-primary); }
 
 /* -- a card that waits for you: one calm card, options as full rows with their number -- */
 .cc-brief .cc-live-ask.cc-card {
@@ -2672,3 +2674,25 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubb
 }
 .cc-chat .cc-work[open] > .cc-work-sum .cc-process-chev { transform: rotate(180deg); }
 /* ==== end chat3 ==== */
+
+/* the page keeps the reading position itself (see "Scroll anchoring" in conversation.js) */
+.cc-scroll { overflow-anchor: none; }
+
+/* -- pictures a message points at by path -- */
+.cc-chat .cc-pics { gap: 10px; margin: 2px 0 0; }
+.cc-chat .cc-pics[hidden] { display: none; }
+.cc-chat .cc-pics .cc-pic,
+.cc-chat .cc-user .cc-pics .cc-pic {
+  width: auto; height: 168px; min-width: 96px; max-width: min(100%, 320px); border-radius: 12px;
+  border: 1px solid var(--border-subtle); background: var(--bg-media); cursor: zoom-in;
+  transition: border-color 140ms ease-out;
+}
+/* the height is fixed before the picture arrives, so nothing below it moves when it does */
+.cc-chat .cc-pics.is-single .cc-pic { height: 240px; max-width: min(100%, 460px); }
+.cc-chat .cc-user .cc-pics.is-single .cc-pic { height: 180px; max-width: min(100%, 320px); }
+.cc-chat .cc-pics .cc-pic img { width: auto; min-width: 100%; max-width: 100%; object-position: top; }
+.cc-chat .cc-pics .cc-pic:hover { border-color: var(--border-strong); }
+.cc-chat .cc-pics .cc-pic.cc-thumb-missing { min-width: 120px; min-height: 60px; height: 60px; }
+.cc-user-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; font-size: 13px; }
+.cc-chat .cc-user-bubble a { color: var(--cc-link); overflow-wrap: anywhere; }
+.cc-chat .cc-io-pre a, .cc-chat .cc-b-cmdout pre a { color: var(--cc-link); }

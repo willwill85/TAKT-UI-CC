@@ -92,6 +92,38 @@ def box_text(raw, p, box):
 def squash(s):
     return re.sub(r"\s+", "", s)
 
+CLAUDE_RE = re.compile(r"(^|/)claude(\s|$)|claude-code/cli|@anthropic-ai/claude")  # as in remote-jsonl.js
+SHELLS = ("bash", "zsh", "sh", "dash", "fish", "ash", "ksh", "tcsh", "csh")
+
+def is_asking(p):
+    low = "\n".join(p[-16:]).lower()
+    return "esc to cancel" in low or any(re.match(r"^\s*❯\s*\d+\.\s", l) for l in p[-20:])
+
+def pane_runs():
+    # what runs in the pane: "claude" (also while it is starting and has drawn nothing), "shell", or a program's name
+    f = tm("display-message", "-p", "-t", sess, "#{pane_pid} #{pane_current_command}").stdout.strip().split(" ", 1)
+    root, cmd = f[0], (f[1] if len(f) > 1 else "")
+    kids, args = {}, {}
+    try:
+        ps = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        ps = ""
+    for l in ps.splitlines():
+        a = l.split(None, 2)
+        if len(a) == 3:
+            args[a[0]] = a[2]
+            kids.setdefault(a[1], []).append(a[0])
+    todo, seen = ([root] if root not in ("", "0", "1") else []), set()
+    while todo:
+        c = todo.pop()
+        if c in seen:
+            continue
+        seen.add(c)
+        if CLAUDE_RE.search(args.get(c, "")):
+            return "claude"
+        todo.extend(kids.get(c, []))
+    return "shell" if cmd.lstrip("-") in SHELLS or not cmd else cmd
+
 if tm("has-session", "-t", "=" + cfg["sess"]).returncode != 0:
     done(False, "no_session")
 if tm("display-message", "-p", "-t", sess, "#{pane_in_mode}").stdout.strip() not in ("", "0"):
@@ -100,28 +132,44 @@ if tm("display-message", "-p", "-t", sess, "#{pane_in_mode}").stdout.strip() not
 
 raw, p = screen()
 closed = 0
-if not cfg.get("claude"):
-    # the workbench's view may be a few seconds old; the screen decides. Without Claude the text would run in the shell
-    if find_box(p) is None and not has_panel(p):
-        if not cfg.get("shell"):                       # the user agreed to run it in the shell
+# Claude may still be starting (new tab, claude -r): wait for its input box. Without Claude the text would run in the shell
+t0 = time.time()
+waited = False
+while find_box(p) is None and not has_panel(p) and not is_asking(p):
+    runs = pane_runs()
+    if runs != "claude":
+        typed = [l for l in p if l.strip()][-1:]
+        starting = cfg.get("booting") or (typed and re.search(r"[#$%>❯➜] claude( |$)", typed[0]))
+        if runs != "shell":
+            if cfg.get("claude"):                      # e.g. inside a container: the workbench saw Claude's screen
+                break
+            done(False, "busy", program=runs)
+        if not starting or time.time() - t0 > 12:
             done(False, "not_running")
-    else:
-        cfg["claude"] = True
-while cfg.get("claude") and has_panel(p) and closed < 4:
+    if time.time() - t0 > float(cfg.get("wait", 20)):
+        if cfg.get("claude"):
+            break
+        done(False, "starting")
+    waited = True
+    time.sleep(0.4)
+    raw, p = screen()
+if waited:
+    time.sleep(0.5)
+    raw, p = screen()
+cfg["claude"] = True
+while has_panel(p) and closed < 4:
     if cfg.get("isAsk"):
         done(False, "asking")
     tm("send-keys", "-t", sess, "Escape")
     closed += 1
     time.sleep(0.35)
     raw, p = screen()
-if cfg.get("claude") and has_panel(p):
+if has_panel(p):
     done(False, "panel")
 
 box = find_box(p)
-if cfg.get("claude") and box is None:
-    low = "\n".join(p[-16:]).lower()
-    if "esc to cancel" in low or any(re.match(r"^\s*❯\s*\d+\.\s", l) for l in p[-20:]):
-        done(False, "asking")
+if box is None and is_asking(p):
+    done(False, "asking")
 
 stashed = False
 if box and box_text(raw, p, box):
@@ -186,8 +234,10 @@ done(False, "not_submitted")
 `.trim();
 
 const COMPOSE_ERRORS = {
-  no_session: '这个标签页的终端会话已经不在了，请先点「启动 Claude」',
-  not_running: 'Claude 还没有启动，请先点「启动 Claude」再发',
+  no_session: '这个标签页的终端会话已经不在了，没能重新打开',
+  not_running: 'Claude 没能启动，请切到终端看看原因',
+  starting: 'Claude 一直没有显示输入框，请切到终端看看',
+  busy: '终端里正在运行别的程序，请先退出它再发',
   asking: 'Claude 正在等你确认，请先回答上面的问题再发消息',
   panel: '终端里开着的面板关不掉，请切到终端处理后再发',
   draft: '终端输入框里有没发完的内容，请先切到终端处理',
@@ -208,7 +258,7 @@ function parseComposeResult(r) {
     return { ok: false, code: 'ssh', error: '没有连上节点，消息可能没有发出，请看一下对话再决定是否重发' };
   }
   if (info.ok) return { ok: true, verified: info.verified === true, stashed: Boolean(info.stashed), closedPanels: info.closedPanels || 0 };
-  return { ok: false, code: info.error, stuck: info.error === 'pasting', error: COMPOSE_ERRORS[info.error] || '发送失败' };
+  return { ok: false, code: info.error, stuck: info.error === 'pasting', error: info.error === 'busy' && info.program ? `终端里正在运行 ${String(info.program).slice(0, 40)}，请先退出它再发` : COMPOSE_ERRORS[info.error] || '发送失败' };
 }
 
 module.exports = { COMPOSE_PY, COMPOSE_ERRORS, buildComposeCommand, parseComposeResult };
