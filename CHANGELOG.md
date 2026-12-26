@@ -10,6 +10,7 @@
 
 **Opening a conversation is faster**
 - The end of every conversation is kept on this computer (`<TAKT_HOME>/chat-cache`, compressed, readable by you only, 80 conversations / 30 days) and shown at once, while the current state is fetched. A thin line on top shows that it is still loading; a conversation opened for the first time shows a placeholder instead of the "start Claude" greeting.
+- Conversations whose Claude is running are read ahead in the background while TAKT is open, also those without a tab, and kept current (only what was added; one read at a time per machine). Opening one shows its latest state at once.
 - Transcript pages and the reader itself travel compressed (about a third of the bytes).
 
 **Fixes**

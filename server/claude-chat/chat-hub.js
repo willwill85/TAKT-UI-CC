@@ -33,6 +33,7 @@ const POLL_IDLE_MS = 20000;
 const PENDING_SNAPSHOT_SKEW_MS = 5 * 60 * 1000;
 const MAX_WATCHERS_PER_HOST = 3;
 const PENDING_IDLE_TTL_MS = 8000;
+const WARM_MAX_EVENTS = 2500; // a conversation kept ready that grew past this is read anew (its newest turns only)
 const CACHE_EVERY_MS = 20000; // a running conversation is written to the snapshot cache at most this often
 const ASK_BEFORE_SEND_MS = 10 * 60 * 1000; // how long a message waits for the answer to a question asked while Claude starts
 
@@ -119,7 +120,7 @@ function createChatHub({
       if (s.clients.size > 0) continue;
       stopPollTimer(s);
       stopWatcher(s);
-      if (now - s.touchedAt > SESSION_IDLE_TTL_MS) {
+      if (now - Math.max(s.touchedAt, s.warmAt || 0) > SESSION_IDLE_TTL_MS) {
         feed.stop(s);
         sessions.delete(key);
       }
@@ -432,7 +433,7 @@ function createChatHub({
         for (const ev of parsed.events) {
           broadcast(s, { type: 'event', event: ev });
         }
-        if (parsed.events.some((e) => e.type === 'turn.stats') && typeof onSessionActivity === 'function') {
+        if (parsed.events.some((e) => e.type === 'turn.stats') && s.clients.size > 0 && typeof onSessionActivity === 'function') {
           onSessionActivity({
             nodeId: s.nodeId,
             cwd: s.cwd,
@@ -479,7 +480,7 @@ function createChatHub({
     s.indexRetries = (s.indexRetries || 0) + 1;
     s.indexRetryTimer = setTimeout(() => {
       s.indexRetryTimer = null;
-      if (s.clients.size > 0 && !s.indexed) resync(s);
+      if ((s.clients.size > 0 || s.warmAt) && !s.indexed) resync(s);
     }, 1500);
     if (typeof s.indexRetryTimer.unref === 'function') s.indexRetryTimer.unref();
   }
@@ -535,9 +536,7 @@ function createChatHub({
     installProcessHooks();
     stopPollTimer(s);
     const tmuxSess = typeof sanitizeTmuxSessionId === 'function' ? sanitizeTmuxSessionId(s.tabId) : '';
-    const claimedPaths = Array.from(sessions.values())
-      .filter((o) => o !== s && o.sshHost === s.sshHost && o.jsonlPath)
-      .map((o) => o.jsonlPath);
+    const claimedPaths = claimedByOthers(s);
 
     let handle = null;
     handle = startRemoteStreamWatcher({
@@ -724,9 +723,7 @@ function createChatHub({
     }
 
     const tmuxSess = typeof sanitizeTmuxSessionId === 'function' ? sanitizeTmuxSessionId(s.tabId) : '';
-    const claimedPaths = Array.from(sessions.values())
-      .filter((o) => o !== s && o.sshHost === s.sshHost && o.jsonlPath)
-      .map((o) => o.jsonlPath);
+    const claimedPaths = claimedByOthers(s);
 
     s.pollInflight = (async () => {
       const r = await readRemoteTranscriptChunk({
@@ -751,6 +748,65 @@ function createChatHub({
     });
 
     return s.pollInflight;
+  }
+
+  // paths other tabs show: not a guess for this one. A conversation only kept ready claims nothing.
+  function claimedByOthers(s) {
+    return Array.from(sessions.values())
+      .filter((o) => o !== s && o.sshHost === s.sshHost && o.jsonlPath && !(o.warmAt && o.clients.size === 0))
+      .map((o) => o.jsonlPath);
+  }
+
+  function findConversation(nodeId, conversationId) {
+    for (const s of sessions.values()) {
+      if (s.nodeId === nodeId && conversationId && (s.resolvedSessionId || s.sessionId) === conversationId) return s;
+    }
+    return null;
+  }
+
+  function sessionOf({ nodeId, tabIds = [], conversationId }) {
+    for (const id of tabIds) {
+      const s = sessions.get(sessionKey(nodeId, id));
+      if (s) return s;
+    }
+    return findConversation(nodeId, conversationId);
+  }
+
+  /** Reads a running conversation nobody has open (or what was added to it), see chat-preload.js */
+  async function warm(x) {
+    const s = sessionOf(x) || getOrCreateSession({
+      tabId: (x.tabIds && x.tabIds[0]) || x.conversationId, sessionId: x.conversationId, cwd: x.cwd, nodeId: x.nodeId, title: x.title, resume: true,
+    });
+    s.warmAt = Date.now();
+    if (s.clients.size > 0) return true; // it is kept current while a window has it
+    await pollSession(s, { incremental: Boolean(s.loadedAt && s.jsonlPath && s.events.length <= WARM_MAX_EVENTS) });
+    if (s.loadedAt && !s.jsonlPath && s.events.length) await pollSession(s, { incremental: false }); // it was rewound
+    const ok = Boolean(s.loadedAt) && !s.stale;
+    if (s.clients.size === 0) {
+      s.stale = false;
+      s.lastError = '';
+      if (ok) await feed.refresh(s, { force: true });
+    }
+    return ok;
+  }
+
+  function keepWarm(x) {
+    const s = sessionOf(x);
+    if (s && s.warmAt) s.warmAt = Date.now();
+  }
+
+  // A window opens a conversation that was kept ready under another tab id
+  function adoptWarm({ tabId, sessionId, nodeId, sshHost }) {
+    const node = resolveNode(nodeId, sshHost).nodeId;
+    const key = sessionKey(node, tabId);
+    if (!sessions.has(key)) {
+      const s = findConversation(node, sessionId);
+      if (!s || !s.warmAt || s.clients.size > 0) return;
+      sessions.delete(s.key);
+      s.key = key;
+      s.tabId = tabId;
+      sessions.set(key, s);
+    }
   }
 
   function getOrCreateSession({ tabId, sessionId, cwd, nodeId, sshHost, title, resume }) {
@@ -1085,7 +1141,12 @@ function createChatHub({
     const title = String(u.searchParams.get('title') || '').trim();
     const resume = u.searchParams.get('resume') !== '0';
 
+    adoptWarm({ tabId, sessionId, nodeId, sshHost });
     const s = getOrCreateSession({ tabId, sessionId, cwd, nodeId, sshHost, title, resume });
+    if (s.warmAt && s.clients.size === 0) {
+      s.sessionId = sessionId;
+      s.resume = resume;
+    }
     s.clients.add(ws);
     // focus comes from the client ({type:'focus'}) — the tab it shows; background tabs poll slowly
     ws.taktFocused = false;
@@ -1157,6 +1218,8 @@ function createChatHub({
 
   return {
     handleConnection,
+    warm,
+    keepWarm,
     closeTab,
     getSession: (nodeId, tabId) => sessions.get(sessionKey(nodeId, tabId)) || null,
     listTabs: () => Array.from(sessions.values()).map((s) => ({

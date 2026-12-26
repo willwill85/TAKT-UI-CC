@@ -25,6 +25,7 @@ const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 const { createChatHub } = require('./claude-chat/chat-hub');
+const { createChatPreloader } = require('./claude-chat/chat-preload');
 const { createSnapshotCache } = require('./claude-chat/snapshot-cache');
 const { modelList } = require('./claude-chat/model-list');
 const { createUtf8Collector } = require('./utf8-text');
@@ -2086,7 +2087,10 @@ function customTitlesMap() {
   if (mtimeMs !== customTitlesCache.mtimeMs) customTitlesCache = { mtimeMs, map: mtimeMs ? loadCustomSessionTitles() : {} };
   return customTitlesCache.map;
 }
+// conversations whose Claude runs are read ahead, so opening one shows it at once
+const chatPreloader = createChatPreloader({ warm: chatHub.warm, keep: chatHub.keepWarm });
 const sessionState = createSessionState({
+  onRound: chatPreloader.onRound,
   loadNodes,
   runCmd,
   sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],

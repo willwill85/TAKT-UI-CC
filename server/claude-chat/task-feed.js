@@ -49,8 +49,8 @@ function createTaskFeed({ runCmd, sshOpts, broadcast, sendWs, inOrder, tmuxSessO
     }, ms);
   }
 
-  async function refresh(s) {
-    if (!watched(s)) return;
+  async function refresh(s, { force = false } = {}) {
+    if (!watched(s) && !(force && s.jsonlPath && s.sshHost)) return;
     if (s.tasksBusy) {
       s.tasksAgain = true;
       return;

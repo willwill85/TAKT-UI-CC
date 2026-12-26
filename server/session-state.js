@@ -749,6 +749,8 @@ function createSessionState({
   notifyExec = (cmd, args, cb) => execFile(cmd, args, { timeout: 10000 }, cb),
   sendJson,
   readJsonBody,
+  // optional: after each round, ({ nodeId, sessions, uiOpen }) with the sessions Claude runs in (chat-preload.js)
+  onRound = null,
   tickMs = 1000,
   coalesceMs = COALESCE_MS,
   log = (msg) => console.log('[session-state] ' + msg),
@@ -888,6 +890,15 @@ function createSessionState({
       ns.error = parsed.snapshot.tmuxAvailable ? '' : '节点上没有 tmux';
       ns.at = Date.now();
       applyRound(node, parsed);
+      if (typeof onRound === 'function') {
+        const sessions = Array.from(entries.values())
+          .filter((e) => e.nodeId === node.id && e.claudePid && e.conversationId)
+          .map((e) => {
+            const tx = txCache.get(node.id + '|' + e.conversationId);
+            return { tabIds: e.tabIds, conversationId: e.conversationId, cwd: e.cwd, title: e.title, state: e.sm.state, size: (tx && tx.size) || 0, mtime: (tx && tx.mtime) || 0 };
+          });
+        try { Promise.resolve(onRound({ nodeId: node.id, sessions, uiOpen: liveClients().length > 0 })).catch(() => {}); } catch {}
+      }
       if (reaper && typeof reaper.ingest === 'function') {
         try { reaper.ingest(node.id, parsed.snapshot); } catch {}
       }
