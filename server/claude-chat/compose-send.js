@@ -8,6 +8,7 @@
 // room, sends, and then checks that the input box really let go of the text.
 
 const { shSingleQuote } = require('./shell-quote');
+const { FAINT_PY } = require('./faint-text');
 
 const COMPOSE_PY = String.raw`
 import base64, fcntl, json, os, re, subprocess, sys, tempfile, time
@@ -62,30 +63,21 @@ def has_panel(p):
             return find_box(p) is None
     return False
 
+FAINT_PY
+
 def box_text(raw, p, box):
-    # what the user typed there; dim text is Claude Code's own placeholder or suggestion
+    # what the user typed there, without Claude Code's own placeholder or suggestion
     out = []
-    dim = inv = False
+    state = (False, False, False)
     for i in range(box[0], box[1]):
         line, pos = raw[i], 0
         for m in list(SGR.finditer(line)) + [None]:
             seg = ESC.sub("", line[pos:m.start() if m else len(line)])
-            if not dim and not inv:
+            if not any(state):
                 out.append(seg)
             if not m:
                 break
-            codes = re.split(r"[;:]", m.group(1)) if m.group(1) else ["0"]
-            k = 0
-            while k < len(codes):
-                c = codes[k] or "0"
-                if c == "0": dim = inv = False
-                elif c == "2": dim = True
-                elif c == "22": dim = False
-                elif c == "7": inv = True
-                elif c == "27": inv = False
-                elif c in ("38", "48", "58") and k + 1 < len(codes):
-                    k += 2 if codes[k + 1] == "5" else (4 if codes[k + 1] == "2" else 0)
-                k += 1
+            state = sgr_state(m.group(1), state)
             pos = m.end()
     return re.sub(r"^\s*[❯!]", "", "".join(out)).strip()
 
@@ -250,7 +242,7 @@ for attempt in range(2):
     if attempt == 0:
         tm("send-keys", "-t", sess, "Enter")           # the first Enter went to a completion list
 done(False, "not_submitted")
-`.trim();
+`.trim().replace('FAINT_PY', () => FAINT_PY);
 
 const COMPOSE_ERRORS = {
   no_session: '这个标签页的终端会话已经不在了，没能重新打开',

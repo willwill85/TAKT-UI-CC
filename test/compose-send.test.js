@@ -8,6 +8,7 @@ const { spawnSync } = require('node:child_process');
 const { buildComposeCommand, parseComposeResult } = require('../server/claude-chat/compose-send');
 const { classifyClaudeScreen, parseClaudePanel, sendPanelKeys } = require('../server/claude-chat/tmux-bridge');
 const { createChatHub } = require('../server/claude-chat/chat-hub');
+const { REMOTE_JSONL_PY } = require('../server/claude-chat/remote-jsonl');
 
 const RULE = '─'.repeat(80);
 const TOP = '▔'.repeat(80);
@@ -85,6 +86,35 @@ test('node side: pastes and submits when the input box is free', () => {
   assert.equal(r.ok, true);
   assert.match(r.log, /paste-buffer -p[^\n]*\n[\s\S]*Enter/);
 });
+
+test('node side: a suggestion in the input box is not a draft, in the dark (dim) and in the light themes (grey)', () => {
+  const box = (row) => ['● done', '\x1b[38;5;245m' + RULE, row, '\x1b[38;5;245m' + RULE, '  \x1b[38;5;130m⏵⏵ auto mode on\x1b[39m'];
+  const NBSP = String.fromCharCode(160);
+  const looks = { dim: '\x1b[2m', 'light theme': '\x1b[38;5;240m', 'light theme, 24 bit': '\x1b[38;2;102;102;102m', 'light theme, 16 colours': '\x1b[90m' };
+  for (const [name, sgr] of Object.entries(looks)) {
+    const row = `\x1b[39m❯${NBSP}${sgr}可以，现在给你用\x1b[39m`;
+    const r = runOnScreen(box(row), { text: 'hi', claude: true });
+    assert.equal(r.ok, true, name);
+    assert.doesNotMatch(r.log, /C-s/, name);
+    assert.match(r.log, /paste-buffer/, name);
+    assert.equal(suggestionOn(box(row)), '可以，现在给你用', name);
+  }
+  for (const typed of ['typed text', '\x1b[38;5;63m/status\x1b[39m', '\x1b[38;5;153m/status\x1b[39m', '\x1b[38;5;231mtext\x1b[39m', '\x1b[38;2;0;0;0mtext', '\x1b[34m/status']) {
+    const r = runOnScreen(box(`\x1b[39m❯${NBSP}${typed}`), { text: 'hi', claude: true });
+    assert.equal(r.code, 'draft', JSON.stringify(typed)); // the stand-in tmux does not stash it
+    assert.doesNotMatch(r.log, /paste-buffer/);
+    assert.equal(suggestionOn(box(`\x1b[39m❯${NBSP}${typed}`)), '');
+  }
+});
+
+// what the conversation view offers as the next message, from the part of the node script that reads it
+function suggestionOn(screen) {
+  const from = REMOTE_JSONL_PY.lastIndexOf('SGR_RE = ', REMOTE_JSONL_PY.indexOf('def styled_cells'));
+  const code = `import re, sys\n${REMOTE_JSONL_PY.slice(from, REMOTE_JSONL_PY.indexOf('def screen_suggestion'))}\nsys.stdout.write(prompt_suggestion(sys.stdin.read()))`;
+  const r = spawnSync('python3', ['-c', code], { input: screen.join('\n'), encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
 
 function openHub(runCmd) {
   const hub = createChatHub({
