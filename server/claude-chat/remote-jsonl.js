@@ -3,6 +3,7 @@
 const { spawn } = require('child_process');
 const zlib = require('zlib');
 const { sshArgsFor } = require('../route-selector');
+const { FAINT_PY } = require('./faint-text');
 
 // Reads remote ~/.claude/projects/<slug>/<session>.jsonl bytes and captures the visible
 // tmux pane + running interactive `claude` process metadata. The only thing it writes on the node is its own
@@ -451,39 +452,25 @@ def follow_clear(current, pool):
     return best
 
 # Claude Code's prompt suggestion ("Tab to accept") only exists on screen: the input row "❯ " right
-# under the box's top border, holding nothing but dim text (the first cell may be the inverse cursor).
+# under the box's top border, holding nothing but dim or grey text (the first cell may be the inverse cursor).
 # Its own placeholders are drawn the same way and are skipped.
 SGR_RE = re.compile(r"\x1b\[([0-9;:]*)m")
 OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 ESC_RE = re.compile(r"\x1b[^a-zA-Z]*[a-zA-Z]?")
 SUGG_SKIP_RE = re.compile(r'^(?:Try ".*"|Press (?:up|Enter) .*|Message @.*|Your next message.*|Type your message .*|Type something.*)$')
 
+FAINT_PY
+
 def styled_cells(line):
     line = OSC_RE.sub("", line)
-    cells, dim, inv, pos = [], False, False, 0
+    cells, state, pos = [], (False, False, False), 0
     for m in list(SGR_RE.finditer(line)) + [None]:
         end = m.start() if m else len(line)
         for ch in ESC_RE.sub("", line[pos:end]):
-            cells.append((ch, dim, inv))
+            cells.append((ch, state[0] or state[2], state[1]))
         if not m:
             break
-        codes = re.split(r"[;:]", m.group(1)) if m.group(1) else ["0"]
-        i = 0
-        while i < len(codes):
-            c = codes[i] or "0"
-            if c == "0":
-                dim = inv = False
-            elif c == "2":
-                dim = True
-            elif c == "22":
-                dim = False
-            elif c == "7":
-                inv = True
-            elif c == "27":
-                inv = False
-            elif c in ("38", "48", "58") and i + 1 < len(codes):
-                i += 2 if codes[i + 1] == "5" else (4 if codes[i + 1] == "2" else 0)
-            i += 1
+        state = sgr_state(m.group(1), state)
         pos = m.end()
     return cells
 
@@ -1618,7 +1605,7 @@ if chosen:
             res.update(page_extra)
 
 out(res)
-`.trim();
+`.trim().replace('FAINT_PY', () => FAINT_PY);
 
 // The reader goes along with every call: compressed it is a quarter of the size, which counts on a slow uplink
 let readerZ = '';
