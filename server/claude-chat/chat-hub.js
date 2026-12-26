@@ -16,6 +16,7 @@ const {
   buildAskKeys,
   askSignature,
   sendTmuxInput,
+  stopTurn,
   sendComposed,
   sendPanelKeys,
   launchClaudeInTmux,
@@ -1121,10 +1122,18 @@ function createChatHub({
 
     if (type === 'interrupt') {
       // through tmux, not the tab's own pty: that one may be reconnecting, or its session gone
-      const r = await sendTmuxInput({ sshHost: s.sshHost, tmuxSess, rawKeys: ['Escape'], runCmd, sshOpts });
-      sendWs(ws, r.ok
-        ? { type: 'toast', level: 'ok', message: '已发送 Esc 中断' }
-        : { type: 'toast', level: 'error', message: r.sshFailed ? '连不上节点，没有中断' : '这个标签的终端已经不在了，没有可以中断的 Claude' });
+      if (s.stoppingTurn) return; // pressed again while the last one is still being checked
+      s.stoppingTurn = true;
+      try {
+        const r = await stopTurn({ sshHost: s.sshHost, tmuxSess, runCmd, sshOpts });
+        sendWs(ws, !r.ok
+          ? { type: 'toast', level: 'error', message: r.sshFailed ? '连不上节点，没有中断' : '这个标签的终端已经不在了，没有可以中断的 Claude' }
+          : r.stopped === false
+            ? { type: 'toast', level: 'error', message: '按了几次 Esc，Claude 还在运行，请到终端里看看' }
+            : { type: 'toast', level: 'ok', message: r.stopped ? '已停止' : '已发送 Esc，没能确认是否停下' });
+      } finally {
+        s.stoppingTurn = false;
+      }
       wakeSession(s);
       return;
     }

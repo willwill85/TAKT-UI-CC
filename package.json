@@ -15,7 +15,7 @@
     "stop": "bash scripts/stop.sh",
     "doctor": "bash scripts/doctor.sh",
     "lint": "eslint .",
-    "check": "node --check config.js && node --check server/server.js && node --check server/remote-gateway.js && node --check server/remote-line.js && for f in server/public/m/*.js server/remote-assets.js mcp-server/*.js; do node --check \"$f\" || exit 1; done && bash -n server/native-ssh-session.sh && bash -n scripts/*.sh && node scripts/check-inline.js server/public/index.html",
+    "check": "node --check config.js && node --check server/server.js && node --check server/remote-gateway.js && node --check server/remote-line.js && for f in server/public/m/*.js server/remote-assets.js server/phone-push.js server/web-push.js server/chat-search.js mcp-server/*.js; do node --check \"$f\" || exit 1; done && bash -n server/native-ssh-session.sh && bash -n scripts/*.sh && node scripts/check-inline.js server/public/index.html",
     "postinstall": "node scripts/postinstall.js"
   },
   "dependencies": {

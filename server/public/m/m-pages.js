@@ -89,11 +89,29 @@
         </section>`,
       };
     }).filter((x) => x.html).sort((a, b) => b.at - a.at).map((x) => x.html).join('');
-    $('all').innerHTML = html || `<p class="m-empty">${q ? '没有找到' : loading ? '正在读取…' : '还没有对话。'}</p>`;
+    const found = q ? saidHtml() : '';
+    $('all').innerHTML = html + found || `<p class="m-empty">${q ? '没有找到' : loading ? '正在读取…' : '还没有对话。'}</p>`;
+  }
+
+  // what was said, below the matches in names (chat/search.js)
+  const said = window.TaktChatSearch.create({ fetchJson: (url) => api(url), onChange: () => renderAll() });
+  function saidHit(nodeId, id) {
+    for (const f of tree.folders) {
+      if (f.nodeId !== nodeId) continue;
+      const s = f.sessions.find((x) => x.id === id);
+      if (s) return { f, s };
+    }
+    return null;
+  }
+  function saidHtml() {
+    const rows = said.hits.map((h) => ({ h, at: saidHit(h.nodeId, h.id) })).filter((x) => x.at && passes(x.at.f));
+    if (!rows.length && !said.busy && !said.note) return '';
+    return `<div class="m-group"><span>聊过的内容</span><span>${esc([said.busy ? '正在搜索' : '', said.note].filter(Boolean).join(' · '))}</span></div>${rows.map(({ h, at }) =>
+      `<button type="button" class="m-said" data-said="${esc(`${h.nodeId}|${h.id}|${h.word}`)}"><b>${esc(at.s.title || '未命名对话')}</b><time>${h.n > 1 ? `${h.n} 处 · ` : ''}${esc(P.ago(Date.parse(h.ts)))}</time><span>${h.who === 'user' ? '你：' : ''}${window.TaktChatSearch.hitHtml(h)}</span></button>`).join('')}`;
   }
 
   const folderOf = (el) => tree.folders.find((f) => f.key === el.closest('[data-proj]').dataset.proj);
-  $('q').addEventListener('input', () => { query = $('q').value; renderAll(); });
+  $('q').addEventListener('input', () => { query = $('q').value; said.set(query); renderAll(); });
   $('chips').addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-filter]');
     if (!b) return;
@@ -102,6 +120,15 @@
     renderAll();
   });
   $('all').addEventListener('click', (ev) => {
+    const hit = ev.target.closest('[data-said]');
+    if (hit) {
+      const [nodeId, id] = hit.dataset.said.split('|', 2);
+      const at = saidHit(nodeId, id);
+      if (!at) return;
+      P.openConversation(tabForSession({ ...at.s, nodeId }));
+      P.findNext = hit.dataset.said.slice(nodeId.length + id.length + 2);
+      return;
+    }
     const row = ev.target.closest('[data-key]');
     if (row) {
       const f = folderOf(row);
@@ -307,6 +334,7 @@
       ${tree.nodes.map(nodeHtml).join('')}
       <div class="m-group"><span>这台手机</span></div>
       <div class="m-card"><div class="m-seg" role="group" aria-label="外观">${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([k, name]) => `<button type="button" data-theme-to="${k}" aria-pressed="${k === t}">${name}</button>`).join('')}</div>
+        ${P.push.cardHtml()}
         <small id="line">${line && `线路：${line}`}</small>
         <div class="m-card-acts"><button type="button" class="m-link" data-act="line">测线路</button><button type="button" class="m-link is-danger" data-act="logout">退出这台设备</button></div></div>`;
   }
@@ -358,6 +386,7 @@
     if (page !== 'run' && Date.now() - treeAt > 15000) loadTree();
   };
   P.onStates = () => { if (!$('pAll').hidden) renderAll(); };
+  P.onPush = () => renderNodes();
   P.onRevive = () => { loadUsage(); if (!$('home').hidden) loadTree(); };
   // after the first screen is up, so these do not slow it down
   P.later = () => { loadTree(); loadUsage(); };

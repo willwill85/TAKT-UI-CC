@@ -27,7 +27,7 @@
       </header>
       <div class="m-scroll" id="pRun"><p class="m-empty">正在读取会话…</p></div>
       <div class="m-scroll" id="pAll" hidden>
-        <div class="m-find"><input type="search" id="q" placeholder="搜索对话或项目" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="搜索对话或项目" /></div>
+        <div class="m-find"><input type="search" id="q" placeholder="搜索对话、项目、聊过的内容" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="搜索对话、项目、聊过的内容" /></div>
         <div class="m-chips" id="chips"></div>
         <div id="all"></div>
       </div>
@@ -55,6 +55,7 @@
           <button type="button" data-act="files">项目文件</button>
           <button type="button" data-act="term">终端</button>
           <hr />
+          <button type="button" data-act="mute">不再通知</button>
           <button type="button" data-act="rename">重命名</button>
           <button type="button" data-act="reload">重新读取对话</button>
           <button type="button" data-act="close" class="is-danger">关闭会话</button>
@@ -94,11 +95,13 @@
   <script src="/chat/transcript.js"></script>
   <script src="/chat/markdown.js"></script>
   <script src="/chat/tasks.js"></script>
+  <script src="/chat/search.js"></script>
   <script src="/chat/conversation.js"></script>
   <script src="/chat/composer.js"></script>
   <script src="/chat/panel.js"></script>
   <script src="/chat/chat-controller.js"></script>
   <script src="/m/m.js"></script>
+  <script src="/m/m-push.js"></script>
   <script src="/m/m-pages.js"></script>
   <script src="/m/m-files.js"></script>
   <script src="/m/m-term.js"></script>

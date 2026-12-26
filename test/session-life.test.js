@@ -251,6 +251,14 @@ test('parseSnapshot: memory, takt sessions, Claude, busy, transcript ids, usage 
   assert.ok(s.runningConversations.includes(X) && s.runningConversations.includes(Y) && s.runningConversations.includes(Z));
 });
 
+test('parseSnapshot: a command Claude left running keeps the session, its helpers do not', () => {
+  const at = '  102   101  30000  100000 node /opt/mcp/server.js';
+  const withProcs = (...rows) => R.parseSnapshot(snapshotText().replace(at, [at, ...rows].join('\n'))).sessions.find((s) => s.name === 'takt_A');
+  const bg = withProcs('  103   101   3000    5000 /bin/bash -c source /root/.claude/shell-snapshots/snapshot-bash-1-x.sh 2>/dev/null || true && npm run dev', '  104   103  90000    5000 node dev.js');
+  assert.deepEqual([bg.busy, bg.busyReason, bg.status], [true, 'background', 'idle']);
+  assert.equal(withProcs('  105   101   3000    5000 git fsmonitor--daemon run --detach').busy, false);
+});
+
 test('parseSnapshot: a cut-off answer is not ok (nothing gets closed)', () => {
   const text = snapshotText().replace('@@END', '');
   const s = R.parseSnapshot(text);

@@ -2,6 +2,14 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Notifications on the phone, search in what was said**
+- A paired phone can notify you when Claude waits for an answer or is done (Web Push, encrypted for that phone, no account or app needed). A tap opens the conversation; notifications already dealt with are taken back. Off until you turn it on: 机器 → 这台手机 → 开启通知. Notifications also say what Claude answered last.
+- 不再通知 in the menu of a conversation silences it on the computer and on every phone.
+- The search in the sidebar, in ⌘K and on the phone also finds what was said, in all conversations of all machines. A hit opens the conversation at that place, however far back. Each machine keeps the words of its own conversations in `~/.cache/takt-search` (about a thousandth of the transcripts, readable by you only); the first search reads them once, later ones take a fraction of a second.
+- Stopping checks that Claude stopped: an open menu can take the first Esc for itself, so it is pressed again while the same turn still runs, and TAKT says when it did not help. A queued message that starts next is not cut off.
+- Automatic closing leaves sessions alone in which a command Claude started still runs in the background (a build, a dev server).
+- Watching the sessions costs a machine about a third less per look, and a look every 5 s instead of 2 s while no TAKT window is visible.
+
 **Conversation: as much to read as in the terminal**
 - 简洁 no longer folds a whole turn into one row. It reads in the order it happened: what Claude says between steps, then one row per group of steps with what it was for (the description Claude gave it), what it consisted of, failures and its own time.
 - Changed files show with lines added and removed and the first changed lines; open one for the whole diff. The reason a step failed stands under its group.

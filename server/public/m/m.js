@@ -162,10 +162,10 @@
       ['执行中', all.filter((e) => e.dot === 'working'), ''],
       ['空闲', all.filter((e) => !['asking', 'done', 'working'].includes(e.dot)), ''],
     ].filter((g) => g[1].length);
-    const row = (e) => rowHtml({ key: e.key, state: lamp(e), title: e.title, time: ago(e.since), small: [STATE[lamp(e)], e.nodeBadge, nameOf(e.cwd)], ask: e.dot === 'asking' && e.ask && e.ask.question });
-    $('pRun').innerHTML = groups.length
+    const row = (e) => rowHtml({ key: e.key, state: lamp(e), title: e.title, time: ago(e.since), small: [STATE[lamp(e)], e.nodeBadge, nameOf(e.cwd), e.muted && '不通知'], ask: e.dot === 'asking' && e.ask && e.ask.question });
+    $('pRun').innerHTML = P.push.hintHtml() + (groups.length
       ? groups.map(([name, list, cls]) => `<div class="m-group ${cls}"><span>${name}</span><span>${list.length}</span></div>${list.map(row).join('')}`).join('')
-      : '<p class="m-empty">现在没有运行中的 Claude 会话。<br>点右上角的加号新建，或在「对话」里打开以前的。</p>';
+      : '<p class="m-empty">现在没有运行中的 Claude 会话。<br>点右上角的加号新建，或在「对话」里打开以前的。</p>');
     const need = groups[0] && groups[0][0] === '需要你' ? groups[0][1].length : 0;
     document.title = need ? `(${need}) TAKT` : 'TAKT';
     $('navN').hidden = !need;
@@ -177,6 +177,7 @@
     renderRun();
     renderHead();
     if (P.onStates) P.onStates();
+    P.push.onStates();
     clearTimeout(changed);
     changed = setTimeout(() => store.set('states', Array.from(entries.values())), 1000);
   }
@@ -235,6 +236,8 @@
     $('sub').className = state ? `is-${state}` : '';
     $('sub').textContent = [state ? STATE[state] : '正在连接…', e && e.nodeBadge].filter(Boolean).join(' · ');
     $('menu').querySelector('[data-act="close"]').hidden = !e;
+    $('menu').querySelector('[data-act="mute"]').textContent = e && e.muted ? '恢复通知' : '不再通知';
+    $('menu').querySelector('[data-act="mute"]').hidden = !e;
   }
 
   // Tabs opened on this phone, so that a reload or a link in the history finds them again
@@ -254,6 +257,10 @@
     if (!same) openTab = tab;
     renderHead();
     window.TaktChat.activateTab(openTab);
+    if (P.findNext) { // opened from a search
+      window.TaktChat.findText(P.findNext);
+      P.findNext = '';
+    }
     noKeyboard();
     if (same) return;
     const i = kept.indexOf(openTab.tabId);
@@ -302,10 +309,17 @@
   function route() {
     if (history.state && Number.isInteger(history.state.n)) steps = history.state.n;
     else history.replaceState({ n: shown ? ++steps : 0 }, '');
-    const m = /^#([pcdft])=(.+)$/.exec(location.hash);
+    const m = /^#([pcdfto])=(.+)$/.exec(location.hash);
     let kind = m ? m[1] : 'p';
     let value = 'run';
     try { if (m) value = decodeURIComponent(m[2]); } catch {}
+    if (kind === 'o') { // a tapped notification: the conversation goes on top of the first page
+      const key = value;
+      history.replaceState({ n: steps }, '', '#p=run');
+      kind = 'p';
+      value = 'run';
+      setTimeout(() => P.push.open(key), 0);
+    }
     if (kind === 'c' && !tabs.has(value)) kind = 'p';
     const id = { p: 'home', c: 'chat', d: 'dir', f: 'file', t: 'term' }[kind];
     if (shown && shown !== kind && screens[shown] && screens[shown].hide) screens[shown].hide();
@@ -398,12 +412,24 @@
     }
   }
 
+  async function mute(tab) {
+    const e = runningOf(tab.nodeId, tab.sessionId, tab.tabId);
+    const muted = !(e && e.muted);
+    try {
+      await api('/api/session-state/mute', { method: 'POST', body: { id: (e && e.conversationId) || tab.sessionId, muted } });
+      if (e) e.muted = muted;
+      onStates();
+      toast(muted ? '这个对话不再通知，电脑和手机都不提醒' : '已恢复通知');
+    } catch (err) { toast(err.message); }
+  }
+
   async function conversationMenu(tab) {
     const e = runningOf(tab.nodeId, tab.sessionId, tab.tabId);
     const r = await sheet({
       title: tab.title || '对话',
       items: [
         { id: 'rename', label: '重命名' },
+        ...(e ? [{ id: 'mute', label: e.muted ? '恢复通知' : '不再通知' }] : []),
         { id: 'files', label: '项目文件' },
         { id: 'term', label: '终端' },
         ...(e ? [{ id: 'close', label: '关闭会话', danger: true }] : []),
@@ -411,6 +437,7 @@
     });
     if (!r) return;
     if (r.id === 'rename') renameConversation(tab);
+    if (r.id === 'mute') mute(tab);
     if (r.id === 'files') go('d', `${tab.nodeId}:${tab.cwd}`);
     if (r.id === 'term') openTerminal(tab);
     if (r.id === 'close') closeSession(tab.nodeId, e.session, tab.title);
@@ -466,6 +493,7 @@
     if (act === 'files') go('d', `${tab.nodeId}:${tab.cwd}`);
     if (act === 'term') openTerminal(tab);
     if (act === 'rename') renameConversation(tab);
+    if (act === 'mute') mute(tab);
     if (act === 'reload') {
       window.TaktChat.closeTab(tab.tabId);
       window.TaktChat.activateTab(tab);
@@ -481,7 +509,7 @@
     $, esc, api, ago, sheet, toast, theme, store, screens, entries, tabs, STATE, lamp, nameOf, rowHtml,
     go, back, leave, runningOf, tabFor, openConversation, conversationMenu, closeSession, openTerminal, openSocket,
     openTab: () => openTab,
-    onStates: null, onPage: null, onRevive: null, reloadTree: null,
+    onStates: null, onPage: null, onRevive: null, onPush: null, reloadTree: null, findNext: '',
 
     start() {
       window.TaktChat.init({
@@ -506,6 +534,7 @@
         net('正在更新…');
         renderRun();
       }
+      P.push.start(() => { renderRun(); if (P.onPush) P.onPush(); });
       warm();
       route();
       setInterval(renderRun, 60000); // the "5 分钟" column

@@ -179,6 +179,30 @@ test('the page is one compressed bundle under a name of its own, kept by the pho
   assert.deepEqual([sw.status, sw.headers['cache-control']], [200, 'no-cache, no-transform']);
 });
 
+test('notifications: every phone sets its own, and a removed phone gets none', async (t) => {
+  const { createPhonePush } = require('../server/phone-push');
+  const dh = require('node:crypto').createECDH('prime256v1');
+  dh.generateKeys();
+  const subscription = { endpoint: 'https://web.push.apple.com/x', keys: { p256dh: dh.getPublicKey('base64url'), auth: Buffer.alloc(16, 1).toString('base64url') } };
+  const auth = createRemoteAuth({ file: tmp() });
+  const sent = [];
+  const push = createPhonePush({ file: tmp(), host: HOST, devices: auth.list, log() {}, send: async (o) => { sent.push(o.payload); return { ok: true, status: 201 }; } });
+  const gw = createGateway({ host: HOST, auth, upstreamPort: 1, push, log() {} });
+  const port = await listen(gw.server);
+  t.after(() => { gw.server.close(); gw.server.closeAllConnections(); });
+  const cookie = `__Host-takt=${auth.pair(auth.newCode().code, { name: 'a' })}`;
+  const post = (body, headers = { cookie, origin: ORIGIN }) => call(port, 'POST', '/push', { headers, body: JSON.stringify(body) });
+  assert.equal((await call(port, 'GET', '/push')).status, 401);
+  assert.equal((await post({ subscription }, { cookie, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post({ subscription: { endpoint: 'https://127.0.0.1/x' } })).status, 400);
+  const r = JSON.parse((await post({ subscription, done: false, test: true })).body);
+  assert.deepEqual([r.on, r.asking, r.done, r.sent, sent.length], [true, true, false, true, 1]);
+  assert.equal(JSON.parse((await call(port, 'GET', '/push', { headers: { cookie } })).body).on, true);
+  const id = auth.list()[0].id;
+  gw.dropDevice(id);
+  assert.equal(push.get(id).on, false);
+});
+
 test('files of the work folders never run as part of the phone page', () => {
   const at = (p) => new URL(`http://x/api/raw-file?path=${p}`);
   assert.match(fileHeaders('text/html; charset=utf-8', at('/a/x.html'))['content-security-policy'], /^sandbox allow-scripts/);

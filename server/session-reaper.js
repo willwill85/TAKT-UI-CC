@@ -45,6 +45,7 @@ function idleThresholdSec(v) {
 // Snapshot: one POSIX sh script, raw sections back to the Mac, parsed here (testable without a node)
 // ---------------------------------------------------------------------------------------------------------
 const TAB = '\t';
+const BASH_TOOL_RE = /\/shell-snapshots\/snapshot-/; // how Claude Code's Bash tool starts every command
 // newest transcripts in each Claude process's project dir: "<pid>\t<session id>\t<mtime>"
 const JSONL_PY = [
   'import os, re, sys, glob',
@@ -66,8 +67,9 @@ const JSONL_PY = [
  *   screenCols     cut every screen line to this many bytes (0 = no cut)
  *   paneCommands   add "@@PANECMD" lines: session, pane_active, window_active, pane_current_command
  *   jsonlCmd       replaces the transcript lookup that fills "@@JSONL"; runs with $CL = the Claude pids
+ *   pidsCmd        the same for "@@PIDS"; '' when jsonlCmd prints that section too
  */
-function buildSnapshotScript({ screenHistory = 0, screenLines = 40, screenCols = 0, paneCommands = false, jsonlCmd = '' } = {}) {
+function buildSnapshotScript({ screenHistory = 0, screenLines = 40, screenCols = 0, paneCommands = false, jsonlCmd = '', pidsCmd = null } = {}) {
   const hist = Math.max(0, Math.trunc(Number(screenHistory) || 0));
   const n = Math.max(1, Math.trunc(Number(screenLines) || 40));
   const cols = Math.max(0, Math.trunc(Number(screenCols) || 0));
@@ -90,13 +92,14 @@ function buildSnapshotScript({ screenHistory = 0, screenLines = 40, screenCols =
       `tmux list-panes -a -F '#{session_name}${TAB}#{pane_active}${TAB}#{window_active}${TAB}#{pane_current_command}' 2>/dev/null`,
     ] : []),
     'echo "@@PS"',
-    'ps -eo pid=,ppid=,rss=,etimes=,args= 2>/dev/null | cut -c1-600',
+    'PS=$(ps -eo pid=,ppid=,rss=,etimes=,args= 2>/dev/null | cut -c1-600)',
+    "printf '%s\\n' \"$PS\"",
     'echo "@@PROBE"',
     `tmux -L takt-usage list-panes -a -F '#{pane_pid}${TAB}#{session_created}' 2>/dev/null`,
     // Claude processes: their cwd, and the newest transcripts of that project (conversation id of a plain
     // "claude" launch, see resolveConversationIds)
-    `CL=$(ps -eo pid=,args= 2>/dev/null | awk '${P.AWK_ISCLAUDE}
-{ if (isclaude($2, $3, $0)) print $1 }')`,
+    `CL=$(printf '%s\\n' "$PS" | awk '${P.AWK_ISCLAUDE}
+{ if (isclaude($5, $6, $0)) print $1 }')`,
     'echo "@@CWD"',
     'for p in $CL; do',
     `  printf '%s\\t%s\\n' "$p" "$(readlink "/proc/$p/cwd" 2>/dev/null)"`,
@@ -108,10 +111,12 @@ function buildSnapshotScript({ screenHistory = 0, screenLines = 40, screenCols =
       'fi',
     ]),
     // Claude Code's own record of each running CLI (exact conversation id, busy/idle, name)
-    'echo "@@PIDS"',
-    'if [ -n "$CL" ] && [ -d "$HOME/.claude/sessions" ] && command -v python3 >/dev/null 2>&1; then',
-    `  python3 -c '${P.PIDS_PY}' $CL 2>/dev/null`,
-    'fi',
+    ...(pidsCmd === null ? [
+      'echo "@@PIDS"',
+      'if [ -n "$CL" ] && [ -d "$HOME/.claude/sessions" ] && command -v python3 >/dev/null 2>&1; then',
+      `  python3 -c '${P.PIDS_PY}' $CL 2>/dev/null`,
+      'fi',
+    ] : [pidsCmd]),
     `for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^takt_'); do`,
     '  echo "@@SCREEN $s"',
     capture,
@@ -285,7 +290,10 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
         status = 'idle';
       }
     }
-    const busy = status === 'working' || otherJobs.length > 0;
+    // a command Claude left running in the background (a build, a dev server) would end with the session. Its own
+    // helpers (MCP servers, git's file watcher) have no shell of the Bash tool above them and don't count
+    const background = Array.from(claudeTree).some((pid) => BASH_TOOL_RE.test((procs.get(pid) || {}).args || ''));
+    const busy = status === 'working' || otherJobs.length > 0 || background;
     sessions.push({
       name,
       attached: toInt(f[1]),
@@ -299,7 +307,7 @@ function parseSnapshot(text, { classify = classifyClaudeScreen } = {}) {
       claude,
       status,
       busy,
-      busyReason: status === 'working' ? 'claude-working' : otherJobs.length ? 'jobs' : '',
+      busyReason: status === 'working' ? 'claude-working' : otherJobs.length ? 'jobs' : background ? 'background' : '',
       otherJobs: otherJobs.slice(0, 5),
       screenTail: screenLines.filter((x) => x.trim()).slice(-3).join('\n').slice(0, 400),
       paneCommand: paneCmdBySession.get(name) || '',
@@ -762,7 +770,7 @@ function createSessionReaper({
     try { open = openTmuxSessions(node.id) || new Set(); } catch {}
     if (open.has(name) && !evenOpen) return { ok: false, status: 409, openTab: true, error: '这个会话在 TAKT 标签页里打开着，请直接关闭标签页' };
     if (!force && (sess.attached > 0 || sess.busy)) {
-      return { ok: false, status: 409, needsForce: true, error: sess.busy ? 'Claude 正在工作' : '有终端连在这个会话上' };
+      return { ok: false, status: 409, needsForce: true, error: sess.busyReason === 'background' ? 'Claude 有后台命令在运行' : sess.busy ? 'Claude 正在工作' : '有终端连在这个会话上' };
     }
     const r = await closeOnNode(node, [{ session: sess, reason: 'manual' }], { force: true });
     if (!r.closed.includes(name)) return { ok: false, status: 502, error: r.error || '关闭失败' };

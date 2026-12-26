@@ -48,6 +48,35 @@ async function kept(req) {
   return res;
 }
 
+// Every push shows something: iOS takes the permission away from a page that receives them silently
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data.json(); } catch {}
+  e.waitUntil((async () => {
+    await self.registration.showNotification(d.title || 'TAKT', {
+      body: d.body || '',
+      tag: d.tag || 'takt',
+      renotify: true,
+      icon: '/m/icon-180.png',
+      data: { key: d.key || '' },
+    });
+    if (d.badge && self.navigator.setAppBadge) await self.navigator.setAppBadge(d.badge).catch(() => {});
+  })());
+});
+self.addEventListener('notificationclick', (e) => {
+  const key = (e.notification.data || {}).key || '';
+  e.notification.close();
+  e.waitUntil((async () => {
+    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).find((c) => new URL(c.url).pathname === '/');
+    if (!open) {
+      await self.clients.openWindow(key ? `/#o=${encodeURIComponent(key)}` : '/');
+      return;
+    }
+    await open.focus().catch(() => {});
+    if (key) open.postMessage({ open: key });
+  })());
+});
+
 self.addEventListener('install', (e) => { e.waitUntil(refresh(null).catch(() => {}).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {

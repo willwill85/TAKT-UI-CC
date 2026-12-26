@@ -792,6 +792,12 @@
     .sb-foot-btn { transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease); }
     .sb-foot-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
     .sb-empty { padding: 18px 10px; font-size: var(--t-meta); color: var(--text-muted); line-height: 1.6; }
+    .sb-found { display: block; width: 100%; padding: 6px 10px 8px; border: 0; border-radius: var(--radius-md); background: none; font: inherit; text-align: left; cursor: pointer; }
+    .sb-found:hover, .sb-found:focus-visible { background: var(--bg-hover); }
+    .sb-found .sf-head { display: flex; gap: 8px; align-items: baseline; font-size: var(--t-ui, 13px); color: var(--text-primary); }
+    .sb-found .sf-head span:first-child { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sb-found .sf-head time { flex: none; font-size: var(--t-meta); color: var(--text-muted); }
+    .sb-found .sf-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; font-size: var(--t-meta); line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
     mark.sb-hit { background: var(--accent-soft); color: inherit; border-radius: 2px; }
 
     /* Machine section header (only in "全部" view) — click to fold the whole machine */
@@ -2808,7 +2814,7 @@
         </div>
         <div class="sb-search" id="sbSearch" hidden>
           <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input type="search" id="sbSearchInput" placeholder="搜索对话、项目…" autocomplete="off" spellcheck="false" />
+          <input type="search" id="sbSearchInput" placeholder="搜索对话、项目、聊过的内容…" autocomplete="off" spellcheck="false" />
         </div>
         <button type="button" class="sb-new" id="btnSidebarNew" title="在当前项目新建对话">
           <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -3556,6 +3562,7 @@
   <script src="/chat/transcript.js"></script>
   <script src="/chat/markdown.js"></script>
   <script src="/chat/tasks.js"></script>
+  <script src="/chat/search.js"></script>
   <script src="/chat/conversation.js"></script>
   <script src="/chat/composer.js"></script>
   <script src="/chat/panel.js"></script>
@@ -4628,6 +4635,45 @@
         return rows.length;
       }
 
+      // what was said, below the matches in names (chat/search.js)
+      const saidSearch = window.TaktChatSearch.create({
+        fetchJson: async (url) => {
+          const r = await fetch(url);
+          if (!r.ok) throw new Error('搜索失败');
+          return r.json();
+        },
+        onChange: () => renderProjectTree(),
+      });
+      /** Appends the hits; true when there is something to see (also "still searching") */
+      function renderSaidHits(container) {
+        if (!sidebarQuery || saidSearch.q !== sidebarQuery.replace(/\s+/g, ' ')) return false;
+        const known = new Map();
+        for (const f of foldersData) for (const s of (f.sessions || [])) known.set(`${s.nodeId || f.nodeId}|${s.id}`, { s, f });
+        const rows = saidSearch.hits.map((h) => ({ h, at: known.get(`${h.nodeId}|${h.id}`) }))
+          .filter((x) => x.at && (selectedNodeFilter === 'all' || x.h.nodeId === selectedNodeFilter));
+        if (!rows.length && !saidSearch.busy && !saidSearch.note) return false;
+        const head = document.createElement('div');
+        head.className = 'sb-group';
+        head.textContent = ['聊过的内容', saidSearch.busy ? '正在搜索' : '', saidSearch.note].filter(Boolean).join(' · ');
+        container.appendChild(head);
+        for (const { h, at } of rows) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'sb-found';
+          b.innerHTML = `<span class="sf-head"><span>${escapeHtml(cleanSessionTitle(at.s.title, at.s.id))}</span><time>${h.n > 1 ? `${h.n} 处 · ` : ''}${formatRelativeTime(Date.parse(h.ts) || at.s.updatedAt)}</time></span>
+            <span class="sf-text">${h.who === 'user' ? '你：' : ''}${window.TaktChatSearch.hitHtml(h, ' class="sb-hit"')}</span>`;
+          b.title = `${folderDisplayName(at.f)}${nodesData.length > 1 ? ` · ${at.f.nodeBadge || ''}` : ''}`;
+          b.addEventListener('click', () => {
+            openSessionFromSidebar(at.s, at.f);
+            const t = tabs.get(activeTabId);
+            if (t && t.viewMode !== 'chat') toggleDocktermChatMode(activeTabId, 'chat');
+            window.TaktChat.findText(h.word);
+          });
+          container.appendChild(b);
+        }
+        return true;
+      }
+
       function newConversationTarget() {
         const t = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
         if (t && t.cwd) {
@@ -4656,7 +4702,7 @@
         const times = [];
         for (const f of foldersData) for (const s of (f.sessions || [])) times.push(formatRelativeTime(s.updatedAt));
         return JSON.stringify([
-          sidebarView, sidebarQuery, recentShowAll, showEmptyFolders, selectedNodeFilter, selectedTagFilter,
+          sidebarView, sidebarQuery, saidSearch.q, saidSearch.hits, saidSearch.busy, saidSearch.note, recentShowAll, showEmptyFolders, selectedNodeFilter, selectedTagFilter,
           foldersData, nodesData, tagsData, projectTags,
           Array.from(visibleProjectKeys), Array.from(collapsedProjects), Array.from(collapsedNodeSections),
           Array.from(expandedSessionLists), Array.from(tabs.keys()), activeTabId,
@@ -4728,7 +4774,7 @@
 
         if (sidebarView === 'recent') {
           totalSessions = renderRecentList(container, displayedFolders);
-          if (!totalSessions) {
+          if (!renderSaidHits(container) && !totalSessions) {
             const empty = document.createElement('div');
             empty.className = 'sb-empty';
             empty.textContent = q ? `没有找到「${q}」相关的对话`
@@ -4928,7 +4974,7 @@
         if (clearBtn) clearBtn.hidden = selectedNodeFilter === 'all' && selectedTagFilter === 'all';
         updateStartDefaultLabel();
 
-        if (shownFolders === 0) {
+        if (!renderSaidHits(container) && shownFolders === 0) {
           const empty = document.createElement('div');
           empty.className = 'sb-empty';
           empty.textContent = q ? `没有找到「${q}」相关的项目或对话`
@@ -5013,6 +5059,7 @@
       function closeSidebarSearch() {
         sbSearch.hidden = true;
         sbSearchInput.value = '';
+        saidSearch.set('');
         if (sidebarQuery) {
           sidebarQuery = '';
           renderProjectTree();
@@ -5024,6 +5071,7 @@
       });
       sbSearchInput.addEventListener('input', () => {
         sidebarQuery = sbSearchInput.value.trim().toLowerCase();
+        saidSearch.set(sidebarQuery);
         renderProjectTree();
       });
       sbSearchInput.addEventListener('keydown', (e) => {
@@ -5032,7 +5080,7 @@
           closeSidebarSearch();
         } else if (e.key === 'Enter') {
           e.preventDefault();
-          const first = document.querySelector('#projectList .session-item');
+          const first = document.querySelector('#projectList .session-item, #projectList .sb-found');
           if (first) first.click();
         }
       });
@@ -6923,6 +6971,18 @@
               }
             },
           ));
+          const quiet = activeTabId && tabs.has(activeTabId) ? ssEntryForTab(activeTabId, tabs.get(activeTabId)) : null;
+          if (quiet) {
+            menu.appendChild(menuItem(
+              `<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 15 18 9"/><path d="M10.3 20a2 2 0 0 0 3.4 0"/>${quiet.muted ? '' : '<path d="M3 3l18 18"/>'}</svg><span>${quiet.muted ? '恢复这个对话的通知' : '这个对话不再通知'}</span>`,
+              () => {
+                closeTagMenu();
+                fetch('/api/session-state/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: quiet.conversationId || quiet.key, muted: !quiet.muted }) })
+                  .then((r) => { if (!r.ok) throw new Error(); showToast(quiet.muted ? '已恢复通知' : '这个对话不再通知，电脑和手机都不提醒'); })
+                  .catch(() => showToast('没有保存成功'));
+              },
+            ));
+          }
         });
       });
 
@@ -8402,7 +8462,7 @@
         let state = '空闲';
         let cls = '';
         if (x.busy) {
-          state = x.busyReason === 'asking' ? '等你回复' : '运行中';
+          state = x.busyReason === 'asking' ? '等你回复' : x.busyReason === 'background' ? '后台命令在运行' : '运行中';
           cls = 'busy';
         } else if (x.openInTakt) state = '标签页打开着';
         else if (x.attached > 0) state = '终端已连接';
@@ -8732,7 +8792,11 @@
             scored.push({ it, s, hit: m.hit });
           }
           scored.sort((a, b) => b.s - a.s);
-          return [{ name: '', list: scored.slice(0, 80).map((x) => Object.assign({}, x.it, { hit: x.hit })) }];
+          const said = q.length < 2 ? [] : [{
+            id: 'act:said', group: '搜索', icon: I.chat, title: '在聊过的内容里搜索「' + q + '」', sub: '所有机器上的所有对话',
+            run: () => { openSidebarSearch(); sbSearchInput.value = q; sbSearchInput.dispatchEvent(new Event('input')); },
+          }];
+          return [{ name: '', list: scored.slice(0, 80).map((x) => Object.assign({}, x.it, { hit: x.hit })).concat(said) }];
         }
 
         function render() {
@@ -8964,7 +9028,7 @@
           card.innerHTML =
             '<div class="thc-title">' + escapeHtml(ssTabTitle(t.tabId, t)) + '</div>' +
             '<div class="thc-row thc-state" data-state="' + st + '"><span class="st-dot" data-state="' + st + '"></span><span><b>' + TAB_STATE_TEXT[st] + '</b>' +
-              (since ? ' · ' + (since === '刚刚' ? '刚刚开始' : '已 ' + since) : '') + ' · ' + (t.viewMode === 'chat' ? '对话视图' : '终端视图') + '</span></div>' +
+              (since ? ' · ' + (since === '刚刚' ? '刚刚开始' : '已 ' + since) : '') + ' · ' + (t.viewMode === 'chat' ? '对话视图' : '终端视图') + (e && e.muted ? ' · 不通知' : '') + '</span></div>' +
             '<div class="thc-row"><span class="thc-sw" style="--node-color:' + escapeHtml(nodeColor(t.nodeId)) + '"></span><span><b>' + escapeHtml(n.badge || t.nodeBadge || t.nodeId || '') + '</b>' +
               (n.name && n.name !== n.badge ? ' ' + escapeHtml(n.name) : '') + (route ? ' · ' + escapeHtml(route) : '') + '</span></div>' +
             '<div class="thc-row thc-path"><span>' + escapeHtml(tabProjectName(t)) + '</span><span>' + escapeHtml(t.cwd || '') + '</span></div>' +

@@ -690,6 +690,45 @@ print(json.dumps({"stuck": stuck, "waited": round(waited, 2)}))
   return { ok: r.exitCode === 0 && !info.stuck, via: 'tmux', stuck: Boolean(info.stuck), waited: info.waited || 0 };
 }
 
+/** Seconds the running turn has taken, from the spinner line ("(1m 23s · …"); -1 when none is shown */
+function turnSeconds(screen) {
+  const lines = stripAnsiCodes(screen).split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^\s*[·✢✳✶✻✽∗*]\s.*…\s*\((?:(\d+)h\s+)?(?:(\d+)m\s+)?(\d+)s\b/.exec(lines[i]);
+    if (m) return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3]);
+  }
+  return -1;
+}
+
+const STOP_LOOKS_MS = [1000, 2000, 2500];
+
+/**
+ * Esc, and a look whether it worked: an open menu, a completion list or Vim's insert mode takes the first one for
+ * itself. Pressed again only while the same turn still runs; when its clock started over, that is the next turn (a
+ * queued message) and must be left alone. -> { ok, stopped: true | false | null (could not look), sshFailed }
+ */
+async function stopTurn({ sshHost, tmuxSess, runCmd, sshOpts = [], looks = STOP_LOOKS_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const t = shSingleQuote(`=${tmuxSess}:`);
+  const run = (cmd) => runCmd('ssh', [...sshArgsFor(sshHost, { mux: true }), ...sshOpts, sshHost, cmd], 6000);
+  const look = `tmux capture-pane -p -t ${t}`;
+  const esc = `tmux send-keys -t ${t} Escape`;
+  const first = await run(`${look} && ${esc}`);
+  if (first.exitCode !== 0) return { ok: false, stopped: false, sshFailed: first.exitCode !== 1 };
+  if (classifyClaudeScreen(first.stdout || '').status !== 'working') return { ok: true, stopped: true };
+  let clock = turnSeconds(first.stdout || '');
+  for (let i = 0; i < looks.length; i++) {
+    await sleep(looks[i]);
+    const r = await run(look);
+    if (r.exitCode !== 0) return { ok: true, stopped: null };
+    if (classifyClaudeScreen(r.stdout || '').status !== 'working') return { ok: true, stopped: true };
+    const now = turnSeconds(r.stdout || '');
+    if (now >= 0 && clock >= 0 && now < clock) return { ok: true, stopped: true };
+    clock = now;
+    if (i < looks.length - 1) await run(esc);
+  }
+  return { ok: true, stopped: false };
+}
+
 /** A message from the conversation view: see compose-send.js */
 async function sendComposed({ sshHost, tmuxSess, text, id = '', claudeRunning = true, isAsk = false, booting = false, waitSec = 20, runCmd, sshOpts = [] }) {
   if (!sshHost) return { ok: false, error: '未配置 SSH 主机' };
@@ -806,6 +845,8 @@ module.exports = {
   sendComposed,
   sendPanelKeys,
   sendTmuxInput,
+  stopTurn,
+  turnSeconds,
   launchClaudeInTmux,
   buildClaudeLaunchCmd,
   shSingleQuote,

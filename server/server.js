@@ -36,6 +36,7 @@ const { createSessionLife, createTmuxAliases } = require('./session-life');
 const sessionScan = require('./session-scan');
 const healPolicy = require('./heal-policy');
 const { createSessionState } = require('./session-state');
+const { createChatSearch } = require('./chat-search');
 
 // node-pty and ws come from this repo's node_modules (npm install)
 function requireDependency(name) {
@@ -2117,6 +2118,14 @@ const sessionState = createSessionState({
 });
 sessionState.start();
 
+// Search in what was said, over all machines (chat-search.js)
+const chatSearch = createChatSearch({
+  loadNodes,
+  runCmd,
+  sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
+  isNodeOnline: (id) => isNodeReachable(id),
+});
+
 // Claude usage per account: Claude Code's own /usage, run in a hidden tmux on each node (see usage-probe.js)
 const usagePoller = createUsagePoller({
   loadNodes,
@@ -2692,6 +2701,11 @@ const server = http.createServer(async (req, res) => {
     // API: live session states (snapshot + SSE), viewed / focus reports, notification settings (session-state.js)
     if (u.pathname.startsWith('/api/session-state') || u.pathname === '/api/ui/focus') {
       if (await sessionState.handleHttp(req, res, u)) return;
+    }
+
+    if (req.method === 'GET' && u.pathname === '/api/chat-search') {
+      sendJson(res, 200, { ok: true, ...await chatSearch.search(u.searchParams.get('q')) });
+      return;
     }
 
     // API: Get Multi-Node Projects & Conversations Tree + Active Tabs (Served from Local SQLite in <1ms)
