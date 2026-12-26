@@ -65,6 +65,7 @@ const EDA_PORT = cfg.EDA_PORT;
 const SYNCTHING_URL = cfg.SYNCTHING_URL;
 const SSH_SOCKET_DIR = cfg.SSH_SOCKET_DIR;
 const MCP_TOKEN = cfg.getMcpToken();
+const { pushNodeAccess } = require('./node-access');
 fs.mkdirSync(SSH_SOCKET_DIR, { recursive: true });
 
 /** First executable called name on PATH (plus the usual Homebrew dirs, which launchd leaves out), else the bare name */
@@ -257,13 +258,17 @@ function runCommand(cmd, args, options = {}) {
           PATH: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${process.env.PATH || ''}`,
           ...(options.env || {}),
         },
-        stdio: isBgSsh ? 'ignore' : ['ignore', 'pipe', 'pipe'],
+        stdio: isBgSsh ? 'ignore' : [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         // own process group, so a timeout can stop everything the command started
         detached: !isBgSsh,
       });
     } catch (err) {
       resolve({ exitCode: -1, stdout: '', stderr: String((err && err.message) || err), timedOut: false });
       return;
+    }
+    if (options.input !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(options.input);
     }
     const stdout = createTailCollector(maxChars);
     const stderr = createTailCollector(maxChars);
@@ -742,6 +747,9 @@ function stripHtmlToText(html = '') {
 // ============================================================================
 // Tool Execution Implementation
 // ============================================================================
+/** What the viewer page (/viewer) may do without a token: open a model of the work folder in an app, list devices */
+const VIEWER_ACTIONS = new Set(['freecad_open_gui', 'blender_open_gui', 'jlceda_open_gui', 'usb_list_devices_and_ports', 'xcode_list_devices']);
+
 async function executeTool(name, args = {}) {
   switch (name) {
     case 'blender_run_python': {
@@ -1601,18 +1609,13 @@ const VIEWER_HTML = `<!DOCTYPE html>
     }
 
     async function openApp(toolName) {
-      const res = await fetch('/mcp', {
+      const res = await fetch('/viewer/open', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: Date.now(),
-          method: 'tools/call',
-          params: { name: toolName, arguments: selectedFile ? { file_path: selectedFile } : {} }
-        })
+        body: JSON.stringify({ action: toolName, file: selectedFile || '' })
       });
       const out = await res.json();
-      const msg = out?.result?.content?.[0]?.text || '已发送指令';
+      const msg = out.text || '已发送指令';
       document.getElementById('currentFileLabel').textContent = msg.slice(0, 600);
     }
 
@@ -1677,10 +1680,10 @@ if (process.argv.includes('--stdio')) {
 
     const urlObj = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
 
-    // Loopback / SSH reverse-tunnel requests (127.0.0.1 / localhost / ::1) are trusted.
-    // Only enforce token if TAKT_REQUIRE_MCP_TOKEN=1 is explicitly set.
+    // Requests come from this computer or through a reverse tunnel, but on the server at its other end every user can
+    // connect to the forwarded port: so tools need the token (node-access.js). TAKT_REQUIRE_MCP_TOKEN=0 turns this off.
     const isMcpEndpoint = urlObj.pathname === '/mcp' || urlObj.pathname === '/messages' || urlObj.pathname === '/sse';
-    if (isMcpEndpoint && process.env.TAKT_REQUIRE_MCP_TOKEN === '1') {
+    if (isMcpEndpoint && process.env.TAKT_REQUIRE_MCP_TOKEN !== '0') {
       const auth = String(req.headers.authorization || '');
       const supplied = auth.startsWith('Bearer ') ? auth.slice(7).trim() : String(req.headers['x-takt-token'] || urlObj.searchParams.get('token') || '');
       const a = Buffer.from(supplied);
@@ -1788,6 +1791,29 @@ if (process.argv.includes('--stdio')) {
       return;
     }
 
+    // The buttons of the viewer page. No token: the page is served without one, and so could not keep it secret.
+    if (urlObj.pathname === '/viewer/open' && req.method === 'POST') {
+      const bodyText = createUtf8Collector();
+      req.on('data', (chunk) => bodyText.push(chunk));
+      req.on('error', () => {});
+      req.on('end', async () => {
+        let status = 200;
+        let text = '';
+        try {
+          const { action, file = '' } = JSON.parse(bodyText.end());
+          const target = file ? path.resolve(MAC_WORK_DIR, String(file)) : '';
+          if (!VIEWER_ACTIONS.has(action) || (target && !target.startsWith(MAC_WORK_DIR + path.sep))) throw new Error('不支持的操作');
+          text = String(await executeTool(action, target ? { file_path: path.relative(MAC_WORK_DIR, target) } : {}));
+        } catch (err) {
+          status = 400;
+          text = String((err && err.message) || err);
+        }
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: status === 200, text }));
+      });
+      return;
+    }
+
     if (urlObj.pathname === '/api/files') {
       const raw = await executeTool('work_sync_status', {});
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1798,13 +1824,13 @@ if (process.argv.includes('--stdio')) {
     if (urlObj.pathname.startsWith('/work/')) {
       const rel = decodeURIComponent(urlObj.pathname.slice('/work/'.length));
       let safePath = path.resolve(MAC_WORK_DIR, rel);
-      if (safePath.startsWith(MAC_WORK_DIR) && !fs.existsSync(safePath)) {
+      if (safePath.startsWith(MAC_WORK_DIR + path.sep) && !fs.existsSync(safePath)) {
         try {
           const topEntries = fs.readdirSync(MAC_WORK_DIR, { withFileTypes: true });
           for (const ent of topEntries) {
             if (ent.isDirectory() && !ent.name.startsWith('.')) {
               const cand = path.resolve(MAC_WORK_DIR, ent.name, rel);
-              if (cand.startsWith(MAC_WORK_DIR) && fs.existsSync(cand)) {
+              if (cand.startsWith(MAC_WORK_DIR + path.sep) && fs.existsSync(cand)) {
                 safePath = cand;
                 break;
               }
@@ -1812,7 +1838,7 @@ if (process.argv.includes('--stdio')) {
           }
         } catch {}
       }
-      if (!safePath.startsWith(MAC_WORK_DIR) || !fs.existsSync(safePath)) {
+      if (!safePath.startsWith(MAC_WORK_DIR + path.sep) || !fs.existsSync(safePath)) {
         res.writeHead(404);
         res.end('Not found');
         return;
@@ -2298,6 +2324,7 @@ def save_if_changed(p, data, before):
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, p)
     except Exception:
         try:
@@ -2320,7 +2347,10 @@ if isinstance(before, dict):
             "env": {"TAKT_NODE_ID": ${JSON.stringify(String(node.id))}}
         }
     else:
+        old = cfg["mcpServers"].get("mac-industrial")
         cfg["mcpServers"]["mac-industrial"] = {"type": "http", "url": mcp_url}
+        if isinstance(old, dict) and old.get("headers"):
+            cfg["mcpServers"]["mac-industrial"]["headers"] = old["headers"]
     if os.path.exists("/usr/local/bin/instabox-computer-use"):
         cfg["mcpServers"]["open-computer-use"] = {
             "type": "stdio",
@@ -2337,6 +2367,21 @@ if isinstance(ac, dict) and ("mac-industrial" in ac or "mac-industrial-mcp" in a
     after.pop("mac-industrial-mcp", None)
     save_if_changed(auth_cache, after, ac)
 `.trim();
+}
+
+// node id -> { host, ok, at }: which nodes have the current token (it is only read at start, so once per run is enough)
+const nodeAccess = new Map();
+async function ensureNodeAccess(node) {
+  const have = nodeAccess.get(node.id);
+  if (have && have.host === node.sshHost && (have.ok || Date.now() - have.at < 5 * 60 * 1000)) return;
+  nodeAccess.set(node.id, { host: node.sshHost, ok: false, at: Date.now() });
+  const r = await pushNodeAccess({
+    token: MCP_TOKEN,
+    port: PORT,
+    run: (cmd, input) => runCommand('ssh', [...sshArgsFor(node, { mux: true }), '-o', 'BatchMode=yes', node.sshHost, cmd], { timeoutMs: 20000, input }),
+  }).catch((err) => ({ ok: false, error: String((err && err.message) || err) }));
+  nodeAccess.set(node.id, { host: node.sshHost, ok: Boolean(r.ok), at: Date.now() });
+  console.log(`[mcp] ${node.id}: token ${r.ok ? r.token : `not delivered (${r.error})`}${r.ok && r.client !== 'none' ? `, client ${r.client}` : ''}`);
 }
 
 /**
@@ -2369,6 +2414,7 @@ async function healNodeTunnel(node, { refreshConfig = false } = {}) {
     if (r.ok && refreshConfig) {
       const b64 = Buffer.from(remoteClaudeConfigPy(node), 'utf8').toString('base64');
       await runCommand('ssh', [...sshArgsFor(node, { mux: true }), '-o', 'BatchMode=yes', node.sshHost, `python3 -c "import base64;exec(base64.b64decode('${b64}'))"`], { timeoutMs: 10000 });
+      nodeAccess.delete(node.id);
     }
     return r;
   })().catch((err) => ({ ok: false, error: String((err && err.message) || err) })).finally(() => {
@@ -2466,6 +2512,8 @@ async function watchNode(node, requested) {
   const status = healPolicy.tunnelStatus(h, now);
   const probeDue = requested || !masterAlive || status !== 'ok' || now - h.lastProbeAt >= PROBE_HEALTHY_MS;
   if (probeDue) await probeAndNote(node, h, masterAlive);
+
+  if (h.reachable) ensureNodeAccess(node).catch(() => {});
 
   // the node now points at another host (edited in the node dialog): its tunnel goes to the old one
   if (!nodeTunnelHost.has(node.id) && masterAlive) nodeTunnelHost.set(node.id, node.sshHost);
