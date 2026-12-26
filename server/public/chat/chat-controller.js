@@ -750,7 +750,7 @@
       scheduleRender(false);
     }
 
-    // 简洁 (default: the answer, the work folded into one row) or 详细 (every step and note): one setting for all tabs
+    // 简洁 (default: the turn as the terminal prints it, each group of steps in one row) or 详细 (every step): one setting for all tabs
     const VIEW_KEY = 'takt.chat.view';
     function getViewMode() {
       try {

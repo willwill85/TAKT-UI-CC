@@ -2,6 +2,13 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Conversation: as much to read as in the terminal**
+- 简洁 no longer folds a whole turn into one row. It reads in the order it happened: what Claude says between steps, then one row per group of steps with what it was for (the description Claude gave it), what it consisted of, failures and its own time.
+- Changed files show with lines added and removed and the first changed lines; open one for the whole diff. The reason a step failed stands under its group.
+- Background commands, subagents and monitors that end are named with their result (后台命令失败（退出码 1） · npm run build); the one that woke Claude names the divider of its turn.
+- While Claude works, the running step shows its time and the status line at the end the task it is on, the turn's time and the tokens so far. A finished turn says how long it took, how many files it changed and when it ended.
+- Scripts (Code Mode) count as running until their result arrives. An automatic compaction in the middle of a turn no longer makes the turn look finished. In 详细 each group shows its own time instead of the turn's, and step names are no longer cut off on a phone.
+
 **TAKT on your phone (optional, off by default)**
 - `bash scripts/remote-access.sh takt.example.com` puts a phone page on a host name of your own through a Cloudflare Tunnel: which conversations wait for you, run or are done, and the conversation itself with answering, sending, attachments and stopping. Phones are paired with a one-time QR code and can be removed at any time. Terminals, files, settings and MCP are not reachable through it. See [docs/REMOTE.md](docs/REMOTE.md).
 - The "Trust this folder?" question of newer Claude Code versions counts as waiting for you.

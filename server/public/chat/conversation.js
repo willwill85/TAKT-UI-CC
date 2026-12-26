@@ -48,6 +48,7 @@
               <span class="cc-claude-burst" aria-hidden="true">${WORK_MARK_SVG}</span>
               <span class="cc-run-status-text">Claude 正在思考…</span>
               <span class="cc-run-status-timer"></span>
+              <span class="cc-run-status-note"></span>
             </div>
             <div class="cc-live-ask cc-card is-pending" hidden></div>
           </div>
@@ -89,6 +90,7 @@
     const runStatusEl = mountEl.querySelector('.cc-run-status');
     const runStatusText = mountEl.querySelector('.cc-run-status-text');
     const runStatusTimer = mountEl.querySelector('.cc-run-status-timer');
+    const runStatusNote = mountEl.querySelector('.cc-run-status-note');
     const todoDockEl = mountEl.querySelector('.cc-todo-dock');
     const liveAskEl = mountEl.querySelector('.cc-live-ask');
     const jumpBtn = mountEl.querySelector('.cc-jump');
@@ -475,7 +477,7 @@
       // inside a long turn, the paragraph or step at the edge
       for (let d = 0; el && d < 4; d++) {
         const r = el.getBoundingClientRect();
-        if (r.top >= edge || r.height < 60 || !el.matches('.cc-turn, .cc-closing, .cc-segments, .cc-work, .cc-process, .cc-work-body, .cc-process-body')) break;
+        if (r.top >= edge || r.height < 60 || !el.matches('.cc-turn, .cc-closing, .cc-segments, .cc-work, .cc-chg, .cc-process, .cc-work-body, .cc-process-body')) break;
         const inner = blockAt(el, edge);
         if (!inner || !inner.getBoundingClientRect().height) break;
         el = inner;
@@ -710,7 +712,7 @@
     };
 
     function renderToolIcon(tool, category, quiet = false) {
-      if (tool.status === 'running') {
+      if (isToolLive(tool)) {
         return '<span class="cc-ti cc-ti-spin"></span>';
       }
       if (tool.isError && quiet) {
@@ -861,7 +863,7 @@
 
     function renderToolRowHtml(tool, quiet = false) {
       const active = isToolLive(tool);
-      const stopped = tool.status === 'running' && !active;
+      const stopped = tool.status === 'running' && !active && !tool.sentOff;
       const d = Act.describe(tool, active);
       const detailKey = `tool:${tool.id}`;
       const hasBody = hasToolBody(tool);
@@ -910,7 +912,7 @@
             ${d.detail ? `<span class="cc-tool-detail">${Md.escapeHtml(d.detail)}</span>` : ''}
             ${stopped ? '<span class="cc-tool-detail cc-tool-stopped">未完成</span>' : ''}
             ${diffBadge}
-            <span class="cc-tool-elapsed">${Md.escapeHtml(elapsedStr)}</span>
+            <span class="cc-tool-elapsed"${active && tool.startedAt ? ` data-since="${tool.startedAt}"` : ''}>${Md.escapeHtml(active ? stepTimer(tool.startedAt) : elapsedStr)}</span>
             ${hasBody ? '<span class="cc-tool-chev" aria-hidden="true">▸</span>' : ''}
           </summary>
           ${hasBody ? `<div class="cc-tool-body">${bodyInner}</div>` : ''}
@@ -1020,7 +1022,8 @@
       }
       const running = Boolean(seg.hasPendingTool && turn.active);
       const toolSum = allTools.length ? Act.summarize(allTools, running) : '';
-      const durPart = turn.durationMs ? `用时 ${turnDuration(turn.durationMs)}` : (turn.active ? '进行中' : '');
+      const took = allTools.length ? groupTime(allTools) : '';
+      const durPart = running ? '进行中' : (took ? `用时 ${took}` : '');
       const procLabel = toolSum
         ? (durPart ? `${toolSum} · ${durPart}` : toolSum)
         : `${durPart || '执行过程'}${seg.notes ? ` · ${seg.notes} 条思考与说明` : ''}`;
@@ -1075,6 +1078,11 @@
 
     // A turn that waited on a background task or sat at a prompt overnight reports its wall time (e.g. 73h):
     // past a few hours that number says nothing about the work, so it is shown as "> 6h"
+    // how long the running step has been at it, once that is worth knowing
+    function stepTimer(startedAt) {
+      return startedAt && Date.now() - startedAt >= 2000 ? runTimer(startedAt) : '';
+    }
+
     function runTimer(startedAt) {
       const ms = Math.max(0, Date.now() - startedAt);
       return ms > 6 * 3600 * 1000 ? '' : Act.duration(ms);
@@ -1162,22 +1170,31 @@
     const COPY_SVG = '<svg class="cc-copy-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.8"/><path d="M3 11V3.8A1.8 1.8 0 0 1 4.8 2H11"/></svg>'
       + '<svg class="cc-check-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
 
-    // 简洁: a small row under a finished answer (copy, when it was written); the numbers are in its tooltip
+    // 简洁: the row under a finished turn: how long it took, what it changed, when it ended (as the terminal's
+    // "Baked for 21m 31s · done 11:10 PM"). A short exchange shows it on hover only.
     function renderBriefFootHtml(turn, answerText) {
       const s = turn.stats || {};
       const when = clockTime(turn.finishedAt || turn.startedAt);
       const tip = [
         when.full,
-        s.durationMs ? `用时 ${turnDuration(s.durationMs)}` : '',
         s.outputTokens ? `输出 ${Act.formatTokens(s.outputTokens)} tokens` : '',
         s.model ? Act.formatModelName(s.model) : '',
       ].filter(Boolean).join(' · ');
+      const changes = Act.fileChanges(turn.brief.steps.filter((x) => x.kind === 'tool').map((x) => x.tool));
+      const added = changes.reduce((n, c) => n + c.added, 0);
+      const removed = changes.reduce((n, c) => n + c.removed, 0);
+      const long = turn.durationMs >= 20000 || changes.length > 0;
+      const bits = [
+        long && turn.durationMs ? `<span>用时 ${Md.escapeHtml(turnDuration(turn.durationMs))}</span>` : '',
+        changes.length ? `<span title="${Md.escapeHtml(changes.map((c) => c.path).join('\n'))}">改动 ${changes.length} 个文件 <span class="cc-diff-badge">${added ? `<span class="add">+${added}</span>` : ''}${removed ? `<span class="del">−${removed}</span>` : ''}</span></span>` : '',
+        when.short ? `<span title="${Md.escapeHtml(tip)}">${Md.escapeHtml(when.short)}</span>` : '',
+      ].filter(Boolean);
       return `
-        <div class="cc-stats-wrap cc-b-foot">
+        <div class="cc-stats-wrap cc-b-foot${long ? ' is-long' : ''}">
           <div class="cc-turn-foot">
             <div class="cc-turn-foot-l">
+              <span class="cc-b-when">${bits.join('')}</span>
               ${answerText ? `<button type="button" class="cc-copy-btn" data-copy-turn="${Md.escapeHtml(turn.id)}" title="复制回复" aria-label="复制回复">${COPY_SVG}<span>复制</span></button>` : ''}
-              ${when.short ? `<span class="cc-b-when" title="${Md.escapeHtml(tip)}">${Md.escapeHtml(when.short)}</span>` : ''}
             </div>
           </div>
         </div>
@@ -1352,11 +1369,11 @@
         return 'brief';
       }
     }
-    // a running turn shows its newest steps only (the one in progress is the status line itself)
-    const LIVE_STEPS = 3;
+    // the group Claude is working on shows its newest steps only
+    const LIVE_STEPS = 4;
+    // a very long turn starts with its newest part; the rest is one click away
+    const FLOW_BLOCKS = 60;
     const BRIEF_ORIGINS = { cron: '定时任务', task: '后台任务结束' };
-    // set by render(): what the status line of the running turn says when no tool runs
-    let liveHint = '';
 
     function motionOK() {
       if (document.documentElement.classList.contains('reduce-motion')) return false;
@@ -1381,70 +1398,58 @@
       };
     }
 
+    // which step runs stands in its row just above; the status line only says that one does
+    function runningLabel(turn) {
+      const t = turn && !turn.stats && turn.brief && turn.brief.running;
+      if (!t) return '';
+      return t.approval && t.approval.status === 'pending' ? `等待确认 · ${Act.describe(t, true).verb}` : '正在工作';
+    }
+
     // the turn is over, but Claude waits for subagents it left running
     function waitingLabel(st) {
       return st.waitingAgents ? `等待 ${st.waitingAgents} 个后台子代理完成` : '';
     }
 
-    // what the running turn is doing right now, in a few words
-    function liveLabel(b) {
-      if (b.running) {
-        const d = Act.describe(b.running, true);
-        if (b.running.approval && b.running.approval.status === 'pending') return `等待确认 · ${d.verb}`;
-        return `${d.verb}${d.target ? ` ${d.target}` : ''}`;
-      }
-      const last = b.steps[b.steps.length - 1];
-      if (last && last.kind === 'thinking' && last.active) return '正在思考';
-      return liveHint || '正在思考';
-    }
-
-    // The work of a turn behind one quiet row: "读取 3 个文件 · 运行 5 条命令  2m 10s". While the turn runs the
-    // same row is its status line (mark, what it is doing, the time ticking) with the latest steps under it.
-    function workPart(turn) {
-      const b = turn.brief;
-      const key = `${turn.id}:work`;
-      const live = Boolean(turn.active);
+    // One group of steps (the calls between two things Claude said): what it was for, what it consisted of,
+    // how many failed and how long it took. Open, it lists every step. The group Claude is working on is open
+    // and shows its newest steps, the running one with its time.
+    function workPart(turn, group, { live = false } = {}) {
+      const key = `${turn.id}:work:${group.id}`;
+      const tools = group.steps.filter((s) => s.kind === 'tool').map((s) => s.tool);
       const open = isDetailsOpen(key, live || Boolean(currentTab && currentTab.globalExpand));
       const showAll = !live || Boolean(currentTab && currentTab.workShowAll && currentTab.workShowAll.has(key));
-      let steps = live && b.running ? b.steps.filter((s) => !(s.kind === 'tool' && s.tool === b.running)) : b.steps;
-      let hidden = 0;
-      if (!showAll && steps.length > LIVE_STEPS) {
-        hidden = steps.slice(0, steps.length - LIVE_STEPS).filter((s) => s.kind === 'tool').length;
-        steps = steps.slice(-LIVE_STEPS);
-      }
+      // the script the calls come from is what the row itself names
+      const all = live ? group.steps.filter((s) => !(s.kind === 'tool' && s.tool.toolName === 'REPL')) : group.steps;
+      const steps = !showAll && all.length > LIVE_STEPS ? all.slice(-LIVE_STEPS) : all;
       const inner = steps.map(briefStepPart);
-      if (live && steps.length < b.steps.length - (b.running ? 1 : 0)) {
-        const more = hidden ? `前面还有 ${hidden} 步` : '前面的过程';
+      if (steps.length < all.length) {
+        const more = `前面还有 ${all.length - steps.length} 步`;
         inner.unshift({ key: 'more', sig: more, html: () => `<button type="button" class="cc-b-more" data-work-all="${Md.escapeHtml(key)}">${more}</button>` });
       }
-      const tools = b.steps.filter((s) => s.kind === 'tool').map((s) => s.tool);
-      const label = live ? liveLabel(b) : (Act.workSummary(tools) || '思考过程');
-      const time = live
-        ? (turn.startedAt ? runTimer(turn.startedAt) : '')
-        : (turn.durationMs ? turnDuration(turn.durationMs) : '');
-      const hasBody = inner.length > 0;
+      const label = Act.groupLabel(tools);
+      const failed = tools.filter((t) => t.isError).length;
+      // while one of its steps runs the row's time runs too
+      const since = live && tools.some(isToolLive) ? Math.min(...tools.map((t) => t.startedAt || Infinity)) : 0;
+      const time = Number.isFinite(since) && since ? stepTimer(since) : groupTime(tools);
       return {
         key,
         shell: 'work',
-        sig: `${open ? 1 : 0}|${live ? 1 : 0}|${label}|${live ? '' : time}|${hasBody ? 1 : 0}|${partsSig(inner)}`,
-        html: () => `<details class="cc-work" data-key="${Md.escapeHtml(key)}"><summary class="cc-work-sum"><span class="cc-work-mark" aria-hidden="true">${WORK_MARK_SVG}</span><span class="cc-work-label"></span><span class="cc-work-time"></span>${PROC_CHEV_SVG}</summary><div class="cc-process-body cc-work-body"></div></details>`,
+        sig: `${open ? 1 : 0}|${live ? 1 : 0}|${label.main}|${label.sub}|${failed}|${since || time}|${partsSig(inner)}`,
+        html: () => `<details class="cc-work" data-key="${Md.escapeHtml(key)}"><summary class="cc-work-sum"><span class="cc-work-label"></span><span class="cc-work-sub"></span><span class="cc-work-failed"></span><span class="cc-work-time"></span>${PROC_CHEV_SVG}</summary><div class="cc-process-body cc-work-body"></div></details>`,
         fill: (el) => {
           el.classList.toggle('is-live', live);
-          el.classList.toggle('is-empty', !hasBody);
-          const lbl = el.querySelector('.cc-work-label');
-          if (lbl && lbl.textContent !== label) {
-            const had = Boolean(lbl.textContent);
-            lbl.textContent = label;
-            lbl.classList.toggle('shimmer-text', live);
-            // a new step: the words cross-fade instead of jumping
-            if (had && live && motionOK() && typeof lbl.animate === 'function') {
-              try { lbl.animate([{ opacity: 0.25, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }], { duration: 180, easing: 'ease-out' }); } catch {}
-            }
-          } else if (lbl) {
-            lbl.classList.toggle('shimmer-text', live);
-          }
-          const tm = el.querySelector('.cc-work-time');
-          if (tm && tm.textContent !== time) tm.textContent = time;
+          const put = (sel, text) => {
+            const node = el.querySelector(`:scope > summary > ${sel}`);
+            if (node && node.textContent !== text) node.textContent = text;
+          };
+          put('.cc-work-label', label.main || '思考过程');
+          put('.cc-work-sub', label.sub);
+          put('.cc-work-failed', failed ? `${failed} 项失败` : '');
+          put('.cc-work-time', time);
+          const timeEl = el.querySelector(':scope > summary > .cc-work-time');
+          if (Number.isFinite(since) && since) timeEl.dataset.since = String(since);
+          else delete timeEl.dataset.since;
+          el.querySelector(':scope > summary').title = [label.main, label.sub].filter(Boolean).join('\n');
           const body = el.querySelector(':scope > .cc-work-body');
           if (open) {
             lazyBodies.delete(key);
@@ -1457,6 +1462,134 @@
           if (el.open !== open) el.open = open;
         },
       };
+    }
+
+    // From the first call to the last result; calls that ran side by side count once
+    function groupTime(tools) {
+      const from = Math.min(...tools.map((t) => t.startedAt || Infinity));
+      const to = Math.max(...tools.map((t) => t.finishedAt || 0));
+      const ms = to - from;
+      return Number.isFinite(ms) && ms >= 1000 ? turnDuration(ms) : '';
+    }
+
+    // The files a group changed, as the terminal shows them: name, lines added and removed, the first changed
+    // lines. Open, every edit in full.
+    const PREVIEW_FILES = 2;
+    const PREVIEW_LINES = 6;
+    const CHANGE_ROWS = 8;
+    function changeParts(group, changes) {
+      const shown = changes.slice(0, CHANGE_ROWS);
+      const parts = shown.map((c) => {
+        const key = `chg:${group.id}:${c.path}`;
+        const preview = changes.length <= PREVIEW_FILES;
+        const open = isDetailsOpen(key, false);
+        const n = c.tools.length;
+        const created = n === 1 && c.tools[0].toolName === 'Write';
+        return {
+          key,
+          sig: `${open ? 1 : 0}|${preview ? 1 : 0}|${c.added}|${c.removed}|${c.tools.map(toolSig).join(',')}`,
+          html: () => {
+            const body = () => c.tools.map((t) => changeDiffHtml(t, 180)).join('');
+            if (open) lazyBodies.delete(key);
+            else lazyBodies.set(key, (bodyEl) => { bodyEl.innerHTML = body(); });
+            return `<details class="cc-chg" data-key="${Md.escapeHtml(key)}"${open ? ' open' : ' data-lazy="1"'}><summary class="cc-chg-sum"><span class="cc-chg-head"><span class="cc-ti cc-ti-cat is-edit">${TOOL_CAT_SVGS.edit}</span><span class="cc-chg-verb">${created ? '写入' : '编辑'}</span><a href="#" class="md-file-link cc-chg-name" data-file-path="${Md.escapeHtml(c.path)}" title="${Md.escapeHtml(c.path)}">${Md.escapeHtml(c.name)}</a><span class="cc-diff-badge">${c.added ? `<span class="add">+${c.added}</span>` : ''}${c.removed ? `<span class="del">−${c.removed}</span>` : ''}</span>${n > 1 ? `<span class="cc-chg-n">${n} 处</span>` : ''}</span>${preview ? `<span class="cc-chg-peek">${changeDiffHtml(c.tools[0], PREVIEW_LINES)}</span>` : ''}</summary><div class="cc-tool-body cc-chg-body">${open ? body() : ''}</div></details>`;
+          },
+        };
+      });
+      if (changes.length > shown.length) {
+        const rest = `还有 ${changes.length - shown.length} 个文件：${changes.slice(CHANGE_ROWS).map((c) => c.name).join('、')}`;
+        parts.push({ key: `chg:${group.id}:rest`, sig: rest, html: () => `<div class="cc-chg-rest">${Md.escapeHtml(rest)}</div>` });
+      }
+      return parts;
+    }
+
+    function changeDiffHtml(t, maxLines) {
+      const inp = t.input || {};
+      if (t.toolName === 'Write') {
+        const text = String(inp.content || '').replace(/\n$/, '');
+        const html = Md.renderDiffHtml('', text, maxLines, 1);
+        // the count of what is left covers the part of a long file that was not sent
+        const total = Act.describe(t).added;
+        return total > maxLines ? html.replace(/… 还有 \d+ 行/, `… 还有 ${total - maxLines} 行`) : html;
+      }
+      if (t.toolName === 'NotebookEdit') return Md.renderDiffHtml('', inp.new_source || '', maxLines);
+      if (t.toolName === 'MultiEdit') return (inp.edits || []).slice(0, maxLines < 20 ? 1 : 20).map((e) => Md.renderDiffHtml(e.old_string || '', e.new_string || '', maxLines)).join('');
+      return Md.renderDiffHtml(inp.old_string || '', inp.new_string || '', maxLines, editStartLine(inp.old_string, inp.new_string, t.output));
+    }
+
+    // What a group of steps looks like: one step is its own row, edits show what they changed, anything else
+    // is a group row; the reason of the last failure stands under it
+    function groupParts(turn, group, live) {
+      const tools = group.steps.filter((s) => s.kind === 'tool').map((s) => s.tool);
+      if (!tools.length) return group.steps.map(briefStepPart);
+      const changes = Act.fileChanges(tools);
+      const others = group.steps.filter((s) => !(s.kind === 'tool' && Act.isChange(s.tool)));
+      const parts = [];
+      if (others.length === 1) parts.push(briefStepPart(others[0]));
+      else if (others.length) parts.push(workPart(turn, group, { live }));
+      parts.push(...changeParts(group, changes));
+      const agents = agentsPart(tools);
+      if (agents) parts.push({ ...agents, key: `${agents.key}:${group.id}` });
+      const last = tools.filter((t) => t.isError).pop();
+      const why = last && !isToolLive(last) ? Act.failReason(last) : '';
+      if (why) {
+        parts.push({
+          key: `why:${group.id}`,
+          sig: `${last.id}:${why}`,
+          html: () => `<div class="cc-why" title="${Md.escapeHtml(why)}"><span class="cc-why-txt">${Md.escapeHtml(why)}</span></div>`,
+        });
+      }
+      return parts;
+    }
+
+    function taskPart(block) {
+      return {
+        key: `task:${block.id}`,
+        sig: `${block.failed ? 1 : 0}:${block.text.length}`,
+        html: () => `<div class="cc-b-mark is-task${block.failed ? ' is-failed' : ''}" title="${Md.escapeHtml(block.text.slice(0, 2000))}"><span class="cc-b-mark-dot" aria-hidden="true"></span><span class="cc-b-mark-txt">${Md.escapeHtml(block.text.split('\n')[0].slice(0, 300))}</span></div>`,
+      };
+    }
+
+    // The turn in the order it happened, as in the terminal
+    function flowParts(turn, skip) {
+      const b = turn.brief;
+      const key = `${turn.id}:flow`;
+      let blocks = b.flow.filter((x) => !skip.has(x));
+      const parts = [];
+      const answerAt = blocks.findIndex((x) => x.kind === 'answer');
+      // thoughts after the answer, with no step following, add nothing once the turn is over
+      if (!turn.active && answerAt >= 0) blocks = blocks.filter((x, i) => !(i > answerAt && x.kind === 'work' && x.steps.every((s) => s.kind === 'thinking')));
+      const all = Boolean(currentTab && currentTab.workShowAll && currentTab.workShowAll.has(key));
+      if (!all && blocks.length > FLOW_BLOCKS + 10) {
+        const hidden = blocks.slice(0, -FLOW_BLOCKS);
+        blocks = blocks.slice(-FLOW_BLOCKS);
+        const steps = hidden.reduce((n, x) => n + (x.kind === 'work' ? x.steps.length : 0), 0);
+        const more = `显示这一轮前面的过程（${steps} 步）`;
+        parts.push({ key: 'flow-more', sig: more, html: () => `<button type="button" class="cc-b-more cc-flow-more" data-work-all="${Md.escapeHtml(key)}">${more}</button>` });
+      }
+      const seenMarks = new Set();
+      blocks.forEach((x, i) => {
+        if (x.kind === 'work') parts.push(...groupParts(turn, x, turn.active && i === blocks.length - 1));
+        else if (x.kind === 'card') parts.push(segPart(x.card, turn, i));
+        else if (x.kind === 'task') parts.push(taskPart(x));
+        else if (x.kind === 'note') {
+          if (x.output) parts.push(briefStepPart(x));
+          else parts.push({ key: `txt:${x.id}`, sig: `n:${x.text.length}`, html: () => `<div class="cc-mid-text cc-md is-step">${Md.renderMarkdown(x.text || '')}</div>` });
+        } else if (x.kind === 'mark') {
+          // the same error reported twice (the screen and the transcript) is one line
+          const m = x.mark;
+          const k = m.kind === 'compact' ? `c:${m.id || i}` : `${m.noticeKind || ''}:${String(m.text || '').trim()}`;
+          if (seenMarks.has(k)) return;
+          seenMarks.add(k);
+          parts.push(briefMarkPart(m, i));
+        } else if (x.kind === 'answer' && b.answer) {
+          const answer = b.answer.text;
+          parts.push({ key: `txt:${x.id}`, sig: `a:${answer.length}`, html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(answer)}</div>` });
+          const pics = answerImagesPart(answer);
+          if (pics) parts.push(pics);
+        }
+      });
+      return parts;
     }
 
     function briefMarkPart(m, i) {
@@ -1492,12 +1625,17 @@
       const o = !turn.user && turn.origin;
       // a notice that led to nothing (tasks cut off when the last session ended) leaves no mark
       const silent = o && o.origin === 'task' && !turn.active && !b.steps.length && !b.answer && !b.cards.length && !b.marks.length && !b.command;
+      const skip = new Set();
+      if (silent) b.flow.forEach((x) => skip.add(x));
       if (o && BRIEF_ORIGINS[o.origin] && !silent) {
-        const tag = BRIEF_ORIGINS[o.origin];
+        // the task that woke Claude names the divider
+        const first = o.origin === 'task' ? b.flow.find((x) => x.kind === 'task') : null;
+        if (first) skip.add(first);
+        const tag = first ? first.text.split('\n')[0].slice(0, 160) : BRIEF_ORIGINS[o.origin];
         parts.push({
           key: 'origin',
-          sig: `${tag}:${o.label}`,
-          html: () => `<div class="cc-b-divider" title="${Md.escapeHtml(o.label || '')}"><span>${Md.escapeHtml(tag)}</span></div>`,
+          sig: `${tag}:${o.label}:${first && first.failed ? 1 : 0}`,
+          html: () => `<div class="cc-b-divider${first && first.failed ? ' is-failed' : ''}" title="${Md.escapeHtml(first ? first.text : o.label || '')}"><span>${Md.escapeHtml(tag)}</span></div>`,
         });
       }
       if (b.command) {
@@ -1514,28 +1652,12 @@
       } else if (turn.user) {
         parts.push(userPart(turn.user));
       }
-      if (b.steps.length || turn.active) parts.push(workPart(turn));
-      const agents = agentsPart(b.steps.filter((s) => s.kind === 'tool').map((s) => s.tool));
-      if (agents) parts.push(agents);
-      b.cards.forEach((seg, i) => parts.push(segPart(seg, turn, i)));
+      parts.push(...flowParts(turn, skip));
       const answer = b.answer ? b.answer.text : '';
-      if (answer) {
-        parts.push({ key: 'closing', sig: String(answer.length), html: () => `<div class="cc-closing cc-md">${Md.renderMarkdown(answer)}</div>` });
-        const pics = answerImagesPart(answer);
-        if (pics) parts.push(pics);
-      }
-      // the same error reported twice (the screen and the transcript) is one line
-      const seenMarks = new Set();
-      b.marks.forEach((m, i) => {
-        const k = m.kind === 'compact' ? `c:${m.id || i}` : `${m.noticeKind || ''}:${String(m.text || '').trim()}`;
-        if (seenMarks.has(k)) return;
-        seenMarks.add(k);
-        parts.push(briefMarkPart(m, i));
-      });
-      if (answer && !b.command && !turn.active) {
+      if ((answer || turn.stats) && !b.command && !turn.active && !silent) {
         parts.push({
           key: 'foot',
-          sig: `${turn.finishedAt || 0}|${turn.stats ? JSON.stringify(turn.stats) : ''}`,
+          sig: `${turn.finishedAt || 0}|${turn.durationMs || 0}|${b.steps.length}|${turn.stats ? JSON.stringify(turn.stats) : ''}`,
           html: () => renderBriefFootHtml(turn, answer),
         });
       }
@@ -2066,8 +2188,10 @@
             const lastTurn = turns[turns.length - 1];
             const t = lastTurn && lastTurn.startedAt ? runTimer(lastTurn.startedAt) : '';
             runStatusTimer.textContent = t;
-            const liveTime = turnsEl.querySelector('.cc-work.is-live .cc-work-time');
-            if (liveTime && liveTime.textContent !== t) liveTime.textContent = t;
+            for (const el of turnsEl.querySelectorAll('[data-since]')) {
+              const s = stepTimer(Number(el.dataset.since));
+              if (el.textContent !== s) el.textContent = s;
+            }
           }, 1000);
         }
       } else if (statusTickTimer) {
@@ -2364,7 +2488,6 @@
         beginEl.hidden = Boolean(hiddenTurns > 0 || st.hasOlder || conv.turns.length === 0);
         emptyEl.hidden = conv.turns.length > 0 || (st.pendingUsers && st.pendingUsers.length > 0);
 
-        liveHint = String(st.liveStreamText || '') ? '正在回复' : waitingLabel(st) || st.hint || '';
         enterBudget = (!switched && !full && !prepended && motionOK()) ? 8 : 0;
         renderTurns(visibleTurns, isWorking, liveId);
         enterBudget = 0;
@@ -2398,28 +2521,16 @@
         streamPeakChars = 0;
       }
 
-      // 简洁: the running turn's own row is the status line; this one only stands in while that turn has no
-      // row yet (the prompt was just sent)
-      const brief = viewMode() === 'brief';
-      mountEl.classList.toggle('cc-brief', brief);
-      const statusInTurn = brief && isWorking && lastTurn && !lastTurn.stats && Boolean(turnsEl.querySelector('.cc-work.is-live'));
-      runStatusEl.hidden = !isWorking || statusInTurn;
+      // The line at the end while Claude works, as in the terminal: the task it is on (or what it is doing),
+      // how long the turn has taken and the tokens so far
+      mountEl.classList.toggle('cc-brief', viewMode() === 'brief');
+      runStatusEl.hidden = !isWorking;
       syncStatusTicker(tabView, isWorking);
       if (isWorking) {
-        let label = '';
-        if (liveStreamText) {
-          label = 'Claude 正在回复…';
-        } else if (st.waitingAgents) {
-          label = waitingLabel(st);
-        } else if (lastTurn && lastTurn.segments.length) {
-          const lastSeg = lastTurn.segments[lastTurn.segments.length - 1];
-          if (lastSeg.kind === 'process' && lastSeg.parts.length) {
-            const lp = lastSeg.parts[lastSeg.parts.length - 1];
-            if (lp.kind === 'work') label = lp.tools.some((t) => t.status === 'running') ? Act.summarize(lp.tools, true) || '' : '';
-            else if (lp.kind === 'thinking') label = 'Claude 正在思考…';
-          }
-        }
-        runStatusText.textContent = label || st.activity || 'Claude 正在思考…';
+        const spin = Act.readSpinner(st.activity);
+        const doing = liveStreamText ? '正在回复' : waitingLabel(st) || runningLabel(lastTurn) || '正在思考';
+        runStatusText.textContent = spin.task || doing;
+        runStatusNote.textContent = [spin.task ? doing : '', spin.tokens ? `↓ ${spin.tokens} tokens` : ''].filter(Boolean).join(' · ');
         runStatusTimer.textContent = lastTurn && lastTurn.startedAt
           ? runTimer(lastTurn.startedAt)
           : '';
@@ -2473,7 +2584,7 @@
 
     // Opening and closing a work row or a step by hand: the body slides open / shut (its height) and fades,
     // instead of appearing at once
-    const ANIM_DETAILS = '.cc-work, .cc-tool.is-quiet, .cc-thinking';
+    const ANIM_DETAILS = '.cc-work, .cc-tool.is-quiet, .cc-chg, .cc-thinking';
     function detailsBody(det) {
       return det.querySelector(':scope > .cc-process-body, :scope > .cc-tool-body, :scope > .cc-thinking-body');
     }

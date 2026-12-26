@@ -43,7 +43,8 @@ def clip_str(s, limit=MAX_TEXT_STR):
         return s
     head = int(limit * 0.65)
     tail = limit - head
-    return s[:head] + "\n… [已截断 %d 字符] …\n" % (len(s) - limit) + s[-tail:]
+    # the lines left out are counted: a written file's row says how long the file is
+    return s[:head] + "\n… [已截断 %d 字符 · %d 行] …\n" % (len(s) - limit, s.count("\n", head, len(s) - tail)) + s[-tail:]
 
 # Tool output is clipped harder than prose (a page of turns stays small); the record's offset lets the
 # browser fetch the whole output when a step is opened
@@ -1409,7 +1410,7 @@ if mode == "watch":
     # Spinner glyph frames, the spinner verb and its "(12s · ↓ 1.2k tokens)" counter change on every tick
     # while Claude works; they are cosmetic, so they alone are sent at most once per second
     SPINNER_LINE_NORM_RE = re.compile(r"^(\s*)[·✢✳✶✻✽∗*](\s+)(?:[^\s…]+ ){0,3}[^\s…]+…[^\n(]*", re.M)
-    COUNTER_NORM_RE = re.compile(r"\(\d+[smh][^)\n]*\)")
+    COUNTER_NORM_RE = re.compile(r"(?<= · )\d+[smh][^)\n]*\)|\(\d+[smh][^)\n]*\)")
     def norm_pane(t):
         return COUNTER_NORM_RE.sub("()", SPINNER_LINE_NORM_RE.sub(r"\1*\2~", t))
     COSMETIC_EMIT_S = 1.0
