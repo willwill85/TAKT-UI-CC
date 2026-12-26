@@ -55,8 +55,8 @@ process.on('uncaughtException', (err) => {
 });
 process.on('unhandledRejection', (reason) => logMcpError('unhandledRejection', reason));
 
-const MAC_WORK_DIR = cfg.DEFAULT_WORK_DIR;
 const NODES_CONFIG_PATH = cfg.NODES_FILE;
+const MAC_WORK_DIR = usableWorkDir();
 // TAKT's default remote work dir; each node's remoteWorkDir in nodes.json overrides it
 const DEFAULT_REMOTE_WORK_DIR = '/root/work';
 const PORT = cfg.MCP_PORT;
@@ -67,6 +67,18 @@ const SSH_SOCKET_DIR = cfg.SSH_SOCKET_DIR;
 const MCP_TOKEN = cfg.getMcpToken();
 const { pushNodeAccess } = require('./node-access');
 fs.mkdirSync(SSH_SOCKET_DIR, { recursive: true });
+
+/** The default work folder; when it is gone (e.g. moved to a drive that is not connected), that of the first server */
+function usableWorkDir() {
+  const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+  if (isDir(cfg.DEFAULT_WORK_DIR)) return cfg.DEFAULT_WORK_DIR;
+  try {
+    const all = JSON.parse(fs.readFileSync(cfg.NODES_FILE, 'utf8'));
+    const node = (Array.isArray(all) ? all : all.nodes || []).find((n) => n && n.enabled !== false && n.localWorkDir && isDir(n.localWorkDir));
+    if (node) return node.localWorkDir;
+  } catch {}
+  return cfg.DEFAULT_WORK_DIR;
+}
 
 /** First executable called name on PATH (plus the usual Homebrew dirs, which launchd leaves out), else the bare name */
 function findBin(name) {
@@ -1314,7 +1326,8 @@ finally:
     }
 
     case 'work_sync_status': {
-      const dir = args.subdir ? resolveWorkPath(args.subdir) : MAC_WORK_DIR;
+      // asked by a server: its own folder; by the viewer page: the one /work/ shows
+      const dir = args.subdir || mcpNodeContext.getStore() ? resolveWorkPath(args.subdir) : MAC_WORK_DIR;
       const items = await fsp.readdir(dir, { withFileTypes: true });
       const rows = [];
       for (const item of items) {
