@@ -199,13 +199,19 @@
     function renderChip() {
       const live = tasksOf().filter((t) => t.status === 'running');
       const show = Boolean(cur) && live.length > 0 && !railShown() && !(openOf() && width >= PANE_WIDE);
-      const sig = show ? live.map(taskSig).join('\n') : '';
+      const listed = show && live.length > 1 && Boolean(cur.stripOpen);
+      const sig = show ? [cur.tabId, listed, ...live.map(taskSig), ...(cur.stopping || [])].join('\n') : '';
       if (sig === chipSig && chipEl.hidden === !show) return;
       chipSig = sig;
       chipEl.hidden = !show;
       if (!show) return;
       const one = live.length === 1 ? live[0] : null;
-      chipEl.innerHTML = `<button type="button" class="cc-chip" data-rail-open>${statusHtml('running')}<b>${one ? esc(one.title) : `${live.length} 个后台任务运行中`}</b>${one ? `<span class="cc-task-meta">${metaHtml(one, cur.taskSkew || 0)}</span>` : ''}</button>`;
+      const skew = cur.taskSkew || 0;
+      const step = one ? stepText(one).trim() : '';
+      const stopping = one && cur.stopping && cur.stopping.has(one.id);
+      chipEl.innerHTML = `<div class="cc-strip${listed ? ' is-open' : ''}">${listed ? `<div class="cc-strip-list scroller">${ordered(live).map(rowHtml).join('')}</div>` : ''}
+        <div class="cc-strip-row"><button type="button" class="cc-strip-main" ${one ? `data-open-task="${esc(one.id)}"` : `data-strip aria-expanded="${listed}"`}>${statusHtml('running')}<b>${one ? esc(one.title) : `${live.length} 个后台任务`}</b>${step ? `<span class="cc-strip-step">${esc(step)}</span>` : ''}${one ? `<span class="cc-task-meta">${timeHtml(one, skew)}</span>` : ICONS.chev}</button>
+        ${one ? `<button type="button" class="cc-strip-stop" data-stop-task="${esc(one.id)}"${stopping ? ' disabled' : ''}>${stopping ? '正在停止…' : '停止'}</button>` : ''}</div></div>`;
     }
 
     function paneWidth() {
@@ -357,10 +363,9 @@
         renderRail();
         return;
       }
-      if (e.target.closest('[data-rail-open]')) {
-        const live = tasksOf().filter((t) => t.status === 'running');
-        if (live.length === 1) open(live[0].id);
-        else toggleRail();
+      if (e.target.closest('[data-strip]')) {
+        cur.stripOpen = !cur.stripOpen;
+        renderChip();
         return;
       }
       if (railOver && !sideEl.contains(e.target)) {

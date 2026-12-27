@@ -200,6 +200,35 @@ test('turn index: a rewind leaves the abandoned turns out; other processes appen
   }
 });
 
+test('turn index: after a rewind, a message without session_id is this window\'s own while its Claude works on it', { skip: !HAS_PY }, () => {
+  const home = fakeHome();
+  try {
+    const w = makeWriter();
+    w.turn('A');
+    const afterA = w.last;
+    w.turn('B (abandoned)');
+    // half an hour later; newer versions write what the user sends without the run
+    const at = Date.parse('2026-12-01T00:30:00Z');
+    const sent = { parentUuid: afterA, isSidechain: false, sessionId: 'conv', type: 'user', message: { role: 'user', content: 'B again' }, uuid: 'sent', timestamp: new Date(at).toISOString() };
+    const p = writeFile(home, 'nosid.jsonl', [...w.lines, JSON.stringify(sent)]);
+    const size = fs.statSync(p).size;
+    const run = { runId: 'run-1', startedAt: Date.parse('2026-12-01T00:00:00Z') };
+    const page = (proc, end = size) => prompts(pageOf(home, p, end, { ...run, ...proc }).records);
+    assert.deepEqual(page({ status: 'busy' }), ['A', 'B again']);
+    assert.deepEqual(page({ status: 'idle', statusUpdatedAt: at + 3000 }), ['A', 'B again'], 'interrupted before an answer');
+    assert.deepEqual(page({ status: 'idle', statusUpdatedAt: at - 1700000 }), ['A', 'B (abandoned)'], 'typed in another window');
+    const list = [...w.lines, JSON.stringify(sent)].map((l) => JSON.parse(l));
+    const js = (proc) => prompts(selectSnapshot(list, { ...run, ...proc }).records);
+    assert.deepEqual(js({ status: 'busy' }), ['A', 'B again']);
+    assert.deepEqual(js({ status: 'busy', ahead: true }), ['A', 'B (abandoned)']);
+    // another run answered it: it was that window's
+    fs.appendFileSync(p, `${JSON.stringify({ parentUuid: 'sent', session_id: 'run-2', type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] }, uuid: 'theirs', timestamp: new Date(at + 2000).toISOString() })}\n`);
+    assert.deepEqual(page({ status: 'busy' }, fs.statSync(p).size), ['A', 'B (abandoned)']);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('turn index: the page selects the same branch as branch.js on the fixtures', { skip: !HAS_PY }, () => {
   const home = fakeHome();
   try {

@@ -147,10 +147,10 @@
   const lamp = (e) => (STATE[e.dot] ? e.dot : 'unknown');
   const nameOf = (dir) => String(dir || '').split('/').filter(Boolean).pop() || '';
 
-  function rowHtml({ key, state, title, time, small, ask = '' }) {
+  function rowHtml({ key, state, title, time, small, ask = '', diff = '' }) {
     return `<div class="m-row${state === 'asking' ? ' is-wait' : ''}" data-key="${esc(key)}">
       <button type="button" class="m-row-main"><span class="m-lamp is-${state}"></span><b>${esc(title || '未命名对话')}</b><time>${esc(time)}</time>
-        <small>${small.filter(Boolean).map(esc).join(' · ')}</small>${ask ? `<em>${esc(ask)}</em>` : ''}</button>
+        <small>${small.filter(Boolean).map(esc).join(' · ')}${diff}</small>${ask ? `<em>${esc(ask)}</em>` : ''}</button>
       <button type="button" class="m-row-more" aria-label="更多操作"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg></button>
     </div>`;
   }
@@ -162,7 +162,7 @@
       ['执行中', all.filter((e) => e.dot === 'working'), ''],
       ['空闲', all.filter((e) => !['asking', 'done', 'working'].includes(e.dot)), ''],
     ].filter((g) => g[1].length);
-    const row = (e) => rowHtml({ key: e.key, state: lamp(e), title: e.title, time: ago(e.since), small: [STATE[lamp(e)], e.nodeBadge, nameOf(e.cwd), e.muted && '不通知'], ask: e.dot === 'asking' && e.ask && e.ask.question });
+    const row = (e) => rowHtml({ key: e.key, state: lamp(e), title: e.title, time: ago(e.since), small: [STATE[lamp(e)], e.nodeBadge, nameOf(e.cwd), e.muted && '不通知'], ask: ['asking', 'working', 'done'].includes(e.dot) ? window.TaktBoard.lineOf(e) : '', diff: window.TaktBoard.changesHtml(e, 'm-diff') });
     $('pRun').innerHTML = P.push.hintHtml() + (groups.length
       ? groups.map(([name, list, cls]) => `<div class="m-group ${cls}"><span>${name}</span><span>${list.length}</span></div>${list.map(row).join('')}`).join('')
       : '<p class="m-empty">现在没有运行中的 Claude 会话。<br>点右上角的加号新建，或在「对话」里打开以前的。</p>');

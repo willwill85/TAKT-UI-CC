@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="stylesheet" href="/chat/chat.css" />
   <link rel="stylesheet" href="/chat/panel.css" />
+  <link rel="stylesheet" href="/chat/board.css" />
   <link rel="stylesheet" href="/chat/theme.css" />
   <style>
     /* tokens and themes: /chat/theme.css */
@@ -998,6 +999,16 @@
       align-items: center;
       gap: 8px;
     }
+
+    /* what it is doing, under the title */
+    .session-item.has-sub { height: 48px; flex-wrap: wrap; align-content: center; row-gap: 1px; }
+    .session-sub { flex: 0 0 100%; min-width: 0; display: flex; align-items: baseline; gap: 8px; padding-left: 17px; box-sizing: border-box; font-size: var(--t-meta); line-height: 1.4; color: var(--text-muted); }
+    .session-sub > span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session-item[data-state="asking"] .session-sub { color: var(--st-wait-ink); }
+    .session-sub .bd-diff { margin-left: auto; }
+    .sb-group--state { display: flex; align-items: center; gap: 7px; }
+    .sb-group--state span:last-child { font-weight: 400; }
+    .session-act-btn.is-on { color: var(--accent); }
 
     /* "open in a tab" until the status feed gives every row an .st-dot */
     .session-live-dot {
@@ -2248,6 +2259,11 @@
     .st-select { height: 28px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: var(--t-ui); padding: 0 8px; outline: none; transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
     .st-select:hover { border-color: var(--border-crisp); }
     .st-select:focus { border-color: var(--border-accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .keys-body { columns: 2; column-gap: 28px; }
+    .keys-body section { break-inside: avoid; padding-bottom: 14px; }
+    .keys-body h4 { margin: 0 0 4px; font-size: var(--t-meta); font-weight: 600; color: var(--text-muted); }
+    .keys-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; font-size: var(--t-ui); color: var(--text-secondary); }
+    .keys-row > span:last-child { flex: none; display: inline-flex; gap: 4px; }
     .st-themes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
     .st-theme { display: flex; flex-direction: column; gap: 6px; align-items: stretch; padding: 6px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; font: inherit; font-size: var(--t-meta); transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform 90ms var(--ease); }
     .st-theme:hover { background: var(--bg-hover); border-color: var(--border-crisp); }
@@ -2641,8 +2657,13 @@
   var THEMES = [
     { id: 'graphite', name: '石墨', bg: '#121519', side: '#0d1014', bar: '#7c9cff', dark: true },
     { id: 'midnight', name: '午夜', bg: '#0d1324', side: '#080c19', bar: '#8ab4ff', dark: true },
+    { id: 'nord',     name: 'Nord', bg: '#2e3440', side: '#272c37', bar: '#88c0d0', dark: true },
+    { id: 'tokyo',    name: 'Tokyo Night', bg: '#1a1b26', side: '#16161e', bar: '#7aa2f7', dark: true },
+    { id: 'mocha',    name: 'Catppuccin', bg: '#1e1e2e', side: '#181825', bar: '#b4befe', dark: true },
+    { id: 'gruvbox',  name: 'Gruvbox', bg: '#282828', side: '#1f2121', bar: '#83a598', dark: true },
     { id: 'light',    name: '浅色', bg: '#fafbfc', side: '#edf0f4', bar: '#3b5bdb', dark: false },
     { id: 'paper',    name: '纸张', bg: '#faf6ee', side: '#f2ecdf', bar: '#2f5bb7', dark: false },
+    { id: 'latte',    name: 'Catppuccin 浅', bg: '#eff1f5', side: '#e4e7ee', bar: '#7a35d6', dark: false },
     { id: 'system',   name: '跟随系统', bg: 'linear-gradient(90deg,#121519 50%,#fafbfc 50%)', side: 'transparent', bar: '#7c9cff', dark: true }
   ];
   // no amber / green / red swatches: those colours are status lamps (waiting / done / error)
@@ -2666,6 +2687,21 @@
     brightBlack: '#71717a', brightRed: '#fca5a5', brightGreen: '#d4d4d8', brightYellow: '#fde68a', brightBlue: '#bfdbfe', brightMagenta: '#ddd6fe', brightCyan: '#bae6fd', brightWhite: '#ffffff' };
   var LIGHT_ANSI = { black: '#27272a', red: '#b91c1c', green: '#15803d', yellow: '#a16207', blue: '#1d4ed8', magenta: '#7e22ce', cyan: '#0e7490', white: '#d4d4d8',
     brightBlack: '#71717a', brightRed: '#dc2626', brightGreen: '#16a34a', brightYellow: '#ca8a04', brightBlue: '#2563eb', brightMagenta: '#9333ea', brightCyan: '#0891b2', brightWhite: '#f4f4f5' };
+  // The 16 terminal colours of the ready-made themes: 8 normal, 8 bright (bright black is the grey of comments: kept readable)
+  var ANSI_NAMES = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
+  var PALETTES = {
+    nord: '3b4252 d57780 a3be8c ebcb8b 81a1c1 c49dbd 88c0d0 e5e9f0 8b97ad e08d95 b5cda0 f0d8a5 9ab6d2 d2b1cc 8fbcbb eceff4',
+    tokyo: '15161e f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff a9b1d6 737aa2 ff899d 9fe044 faba4a 8db0ff c7a9ff a4daff c0caf5',
+    mocha: '45475a f38ba8 a6e3a1 f9e2af 89b4fa f5c2e7 94e2d5 bac2de 7f849c f7a5bb b9eab5 fbeac3 a3c5fb f8d2ed abe9de cdd6f4',
+    gruvbox: '3c3836 fb4934 b8bb26 fabd2f 83a598 d3869b 8ec07c d5c4a1 a89984 ff6a55 c8cb46 fccb58 9bbbb0 e09fb1 a4d093 ebdbb2',
+    latte: '5c5f77 d20f39 2f8020 a86400 1e66f5 b83c96 12757a acb0be 6c6f85 de293e 3a8f2a b87309 456eff c454a5 1a858a bcc0cc'
+  };
+  function palette() {
+    var p = PALETTES[resolved()];
+    if (!p) return null;
+    var o = {}; p.split(' ').forEach(function (h, i) { o[ANSI_NAMES[i]] = '#' + h; });
+    return o;
+  }
 
   var S = load(), listeners = [];
   function load() {
@@ -2676,8 +2712,9 @@
   }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
   function mq() { return window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : { matches: false }; }
-  function resolved() { return S.theme === 'system' ? (mq().matches ? 'light' : 'graphite') : S.theme; }
-  function isDark() { var t = resolved(); return t === 'graphite' || t === 'midnight'; }
+  function themeOf(id) { return THEMES.filter(function (t) { return t.id === id; })[0]; }
+  function resolved() { return S.theme === 'system' ? (mq().matches ? 'light' : 'graphite') : themeOf(S.theme) ? S.theme : 'graphite'; }
+  function isDark() { return themeOf(resolved()).dark; }
   function hex2rgb(h) { h = h.replace('#', ''); if (h.length === 3) h = h.replace(/(.)/g, '$1$1'); var n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
   function rgb2hex(a) { return '#' + a.map(function (v) { v = Math.max(0, Math.min(255, Math.round(v))); return (v < 16 ? '0' : '') + v.toString(16); }).join(''); }
   function mix(a, b, t) { return a.map(function (v, i) { return v + (b[i] - v) * t; }); }
@@ -2719,7 +2756,7 @@
   function cssVar(n, fb) { var v = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return v || fb; }
   function termOptions() {
     var dark = isDark(), ov = cssVar('--ov', '255,255,255');
-    var th = Object.assign({}, dark ? DARK_ANSI : LIGHT_ANSI, {
+    var th = Object.assign({}, palette() || (dark ? DARK_ANSI : LIGHT_ANSI), {
       background: cssVar('--term-bg', '#0d0d0d'), foreground: cssVar('--text-primary', '#ececef'),
       cursor: cssVar('--accent', '#f4f4f5'), cursorAccent: cssVar('--term-bg', '#0d0d0d'),
       selectionBackground: 'rgba(' + ov + ', ' + (dark ? 0.18 : 0.16) + ')'
@@ -2732,7 +2769,9 @@
   function fire() { var o = termOptions(); listeners.forEach(function (fn) { try { fn(S, o); } catch (e) { console.error(e); } }); }
 
   window.TaktAppearance = {
-    get: function () { return S; }, termOptions: termOptions,
+    get: function () { return S; }, termOptions: termOptions, isDark: isDark, themes: function () { return THEMES; },
+    /** The theme's own 16 terminal colours in order, or [] when it has none and is dark (the terminal keeps its palette) */
+    ansi: function () { var th = termOptions().theme; return isDark() && !palette() ? [] : ANSI_NAMES.map(function (n) { return th[n]; }); },
     onChange: function (fn) { listeners.push(fn); },
     set: function (patch) { Object.assign(S, patch); save(); apply(); syncUI(); },
     reset: function () { S = Object.assign({}, DEFAULTS); save(); apply(); syncUI(); }
@@ -2821,6 +2860,11 @@
           <span>新建对话</span>
           <span class="sb-new-where" id="sbNewWhere"></span>
         </button>
+        <button type="button" class="sb-new sb-board" id="btnBoard" aria-pressed="false" title="所有机器上正在跑的对话 (⌘⇧O)">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="4.5" height="16" rx="1.2"/><rect x="9.8" y="4" width="4.5" height="11" rx="1.2"/><rect x="16.5" y="4" width="4.5" height="7" rx="1.2"/></svg>
+          <span>总览</span>
+          <span class="sb-lamps" id="sbLamps"></span>
+        </button>
         <div class="sb-bar">
           <button type="button" class="sb-scope" id="btnScope" aria-haspopup="true" title="按机器 / 标签筛选">
             <span class="sb-scope-label" id="sbScopeLabel">全部</span>
@@ -2829,6 +2873,7 @@
           <div class="seg sb-view" id="sbViewSeg" role="tablist" aria-label="侧栏视图">
             <button type="button" class="seg-opt" data-sb-view="recent" role="tab">最近</button>
             <button type="button" class="seg-opt" data-sb-view="projects" role="tab">项目</button>
+            <button type="button" class="seg-opt" data-sb-view="state" role="tab">状态</button>
           </div>
         </div>
         <!-- legacy filter rows (kept for their ids; the scope menu replaces them) -->
@@ -2896,6 +2941,9 @@
             </button>
           </div>
         </div>
+
+        <!-- 总览 (chat/board.js) covers the context bar and the stage; the tabs stay in reach -->
+        <section class="board" id="board" aria-label="总览" hidden></section>
 
         <!-- Context bar: where this tab lives + what you can do in the current view -->
         <div class="context-bar" id="contextBar" hidden>
@@ -3204,6 +3252,13 @@
     </form>
   </dialog>
 
+  <dialog id="keysDialog" class="ag-dialog" closedby="any" aria-labelledby="keysDialogTitle" style="width: 620px;">
+    <form method="dialog" class="dialog-box">
+      <h3 id="keysDialogTitle"><span>快捷键</span></h3>
+      <div class="keys-body" id="keysBody"></div>
+      <div class="dialog-footer"><button class="btn btn-primary">好</button></div>
+    </form>
+  </dialog>
   <dialog id="nodeManagerDialog" class="ag-dialog" closedby="any" aria-labelledby="nodeManagerDialogTitle" style="width: 520px;">
     <form method="dialog" class="dialog-box" id="nodeManagerForm">
       <div style="display:flex; align-items:center; justify-content:space-between;">
@@ -3563,10 +3618,12 @@
   <script src="/chat/markdown.js"></script>
   <script src="/chat/tasks.js"></script>
   <script src="/chat/search.js"></script>
+  <script src="/chat/extras.js"></script>
   <script src="/chat/conversation.js"></script>
   <script src="/chat/composer.js"></script>
   <script src="/chat/panel.js"></script>
   <script src="/chat/chat-controller.js"></script>
+  <script src="/chat/board.js"></script>
   <script>
     (() => {
       // ============================================================================
@@ -3581,6 +3638,7 @@
         folderOpen: '<svg class="icon icon-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
         plus: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
         edit: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+        pin: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 15v6"/></svg>',
         trash: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>',
         close: '<svg class="icon icon-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
         terminalPrompt: '<svg class="icon icon-sm" style="color:var(--text-muted);" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
@@ -3789,19 +3847,15 @@
         if (!hasNativeHost) return;
         const { theme } = window.TaktAppearance.termOptions();
         const setting = window.TaktAppearance.get().theme;
-        const resolved = document.documentElement.getAttribute('data-theme');
-        const dark = resolved !== 'light' && resolved !== 'paper';
-        const names = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
-        const bright = names.map((n) => `bright${n[0].toUpperCase()}${n.slice(1)}`);
         postNativeMessage({
           action: 'setTheme',
-          dark,
+          dark: window.TaktAppearance.isDark(),
           followSystem: setting === 'system',
           background: theme.background,
           foreground: theme.foreground,
           cursor: theme.cursor,
           chrome: getComputedStyle(document.documentElement).getPropertyValue('--bg-sidebar').trim(),
-          ansi: dark ? [] : names.concat(bright).map((n) => theme[n]), // dark keeps the terminal's own palette
+          ansi: window.TaktAppearance.ansi(),
         });
       }
       syncNativeTheme();
@@ -3834,6 +3888,8 @@
         }
       }
 
+      let boardOpen = false; // 总览 covers the stage (BOARD block)
+
       function syncNativeTerminalGeometry() {
         if (!hasNativeHost) return;
         const stage = document.getElementById('terminalStage');
@@ -3844,6 +3900,7 @@
           terminalEngine === 'native' &&
           activeTab !== null &&
           !inDocktermChat &&
+          !boardOpen &&
           rect.width > 20 &&
           rect.height > 20
         );
@@ -4480,7 +4537,8 @@
       }
 
       // ---- Sidebar views: "最近" (all sessions by time, default) and "项目" (machine → project tree) ----
-      let sidebarView = localStorage.getItem('takt_sidebar_view') === 'projects' ? 'projects' : 'recent';
+      const SIDEBAR_VIEWS = ['recent', 'projects', 'state'];
+      let sidebarView = SIDEBAR_VIEWS.includes(localStorage.getItem('takt_sidebar_view')) ? localStorage.getItem('takt_sidebar_view') : 'recent';
       let sidebarQuery = '';
       let recentShowAll = false;
       const RECENT_LIMIT = 60;
@@ -4551,22 +4609,30 @@
         const displayTitle = cleanSessionTitle(sess.title, sess.id);
         const projName = folderDisplayName(folder);
         const multiNode = nodesData.length > 1;
+        const pinned = window.TaktPrefs.isPinned(item.dataset.nodeId, sess.id);
         item.title = `${displayTitle}\n${projName}${multiNode ? ` · ${folder.nodeBadge || ''}` : ''} · ${formatRelativeTime(sess.updatedAt)} · 双击重命名`;
         const meta = flat
           ? `<span class="session-where">${escapeHtml(projName)}${multiNode ? `<span class="sw-badge">${escapeHtml(folder.nodeBadge || '')}</span>` : ''}</span>`
           : `<span class="session-meta">${formatRelativeTime(sess.updatedAt)}</span>`;
         item.innerHTML = `
           <div class="session-info">
-            ${ssSidebarDotHtml(sess.nodeId || folder.nodeId, sess.id, lifeOpenTabId)}
             <span class="session-title">${highlightHtml(displayTitle, sidebarQuery)}</span>
             ${isOpen ? '' : lifeDormantBadge(sess.nodeId || folder.nodeId, sess.id)}
           </div>
           ${meta}
           <div class="session-actions">
+            <button class="session-act-btn session-pin-btn${pinned ? ' is-on' : ''}" title="${pinned ? '取消置顶' : '置顶'}" aria-pressed="${pinned}">${SVG_ICONS.pin}</button>
             <button class="session-act-btn session-rename-btn" title="重命名">${SVG_ICONS.edit}</button>
             <button class="session-act-btn danger session-del-btn" title="删除">${SVG_ICONS.trash}</button>
           </div>
         `;
+        ssSyncRow(item, lifeOpenTabId);
+        item.querySelector('.session-pin-btn').addEventListener('click', (e) => {
+          e.stopPropagation();
+          window.TaktPrefs.pin(item.dataset.nodeId, sess.id, !pinned)
+            .then(() => { if (!pinned && sidebarView !== 'recent') showToast('已置顶，在「最近」里排在最前'); })
+            .catch(() => showToast('没有保存成功'));
+        });
         item.addEventListener('click', () => openSessionFromSidebar(sess, folder));
         item.addEventListener('dblclick', (e) => {
           e.stopPropagation();
@@ -4608,6 +4674,15 @@
         }
         // open tabs whose session is not indexed yet (just created) still show up
         rows.sort((x, y) => (y.sess.updatedAt || 0) - (x.sess.updatedAt || 0));
+        const total = rows.length;
+        // pinned ones come first, in the order they were pinned
+        const order = Array.from(window.TaktPrefs.get().pins);
+        const pinAt = (r) => order.indexOf(`${r.sess.nodeId || r.folder.nodeId}|${r.sess.id}`);
+        const pinnedRows = rows.filter((r) => pinAt(r) >= 0).sort((a, b) => pinAt(a) - pinAt(b));
+        if (pinnedRows.length) {
+          rows.splice(0, rows.length, ...rows.filter((r) => pinAt(r) < 0));
+          sidebarGroup(container, '置顶', pinnedRows);
+        }
         const limit = recentShowAll || sidebarQuery ? rows.length : RECENT_LIMIT;
         let lastBucket = '';
         rows.slice(0, limit).forEach(({ sess, folder }) => {
@@ -4632,8 +4707,38 @@
           });
           container.appendChild(more);
         }
-        return rows.length;
+        return total;
       }
+
+      function sidebarGroup(container, name, rows, state = '') {
+        const h = document.createElement('div');
+        h.className = 'sb-group' + (state ? ' sb-group--state' : '');
+        h.innerHTML = state ? `<span class="st-dot" data-state="${state}"></span>${name}<span>${rows.length}</span>` : name;
+        container.appendChild(h);
+        rows.forEach(({ sess, folder }) => container.appendChild(makeSessionItem(sess, folder, { flat: true })));
+      }
+
+      // 状态: the running conversations by what they are doing, then the others by time
+      function renderStateList(container, folders) {
+        const lanes = { asking: [], working: [], done: [], idle: [] };
+        const rest = [];
+        for (const f of folders) {
+          for (const sess of (f.sessions || [])) {
+            if (!sessionMatches(sess, f, sidebarQuery)) continue;
+            const e = ssEntryForConv(sess.nodeId || f.nodeId, sess.id);
+            (e ? lanes[window.TaktBoard.laneOf(e)] : rest).push({ sess, folder: f });
+          }
+        }
+        const byTime = (x, y) => (y.sess.updatedAt || 0) - (x.sess.updatedAt || 0);
+        let n = rest.length;
+        for (const [id, name] of [['asking', '等你确认'], ['working', '正在跑'], ['done', '做完没看'], ['idle', '空闲']]) {
+          n += lanes[id].length;
+          if (lanes[id].length) sidebarGroup(container, name, lanes[id].sort(byTime), id);
+        }
+        if (rest.length) sidebarGroup(container, '没有在运行', rest.sort(byTime).slice(0, sidebarQuery ? rest.length : RECENT_LIMIT));
+        return n;
+      }
+      window.TaktPrefs.onChange(() => renderProjectTree());
 
       // what was said, below the matches in names (chat/search.js)
       const saidSearch = window.TaktChatSearch.create({
@@ -4706,7 +4811,8 @@
           foldersData, nodesData, tagsData, projectTags,
           Array.from(visibleProjectKeys), Array.from(collapsedProjects), Array.from(collapsedNodeSections),
           Array.from(expandedSessionLists), Array.from(tabs.keys()), activeTabId,
-          new Date().toDateString(), times,
+          new Date().toDateString(), times, Array.from(window.TaktPrefs.get().pins),
+          sidebarView === 'state' ? ssLaneSig() : '',
         ]);
       }
 
@@ -4772,8 +4878,8 @@
           }
         }
 
-        if (sidebarView === 'recent') {
-          totalSessions = renderRecentList(container, displayedFolders);
+        if (sidebarView !== 'projects') {
+          totalSessions = (sidebarView === 'state' ? renderStateList : renderRecentList)(container, displayedFolders);
           if (!renderSaidHits(container) && !totalSessions) {
             const empty = document.createElement('div');
             empty.className = 'sb-empty';
@@ -5039,9 +5145,10 @@
 
       // ---- Sidebar chrome: view switch, search, new conversation, scope + ⋯ menus ----
       function setSidebarView(v) {
-        sidebarView = v === 'projects' ? 'projects' : 'recent';
+        sidebarView = SIDEBAR_VIEWS.includes(v) ? v : 'recent';
         localStorage.setItem('takt_sidebar_view', sidebarView);
         renderProjectTree();
+        ssRenderNeedYou();
       }
       document.getElementById('sbViewSeg').addEventListener('click', (e) => {
         const b = e.target.closest('[data-sb-view]');
@@ -5800,6 +5907,7 @@
 
       function activateTerminalTab(tabId) {
         if (!tabs.has(tabId)) return;
+        setBoard(false);
         activeTabId = tabId;
 
         for (const [id, t] of tabs.entries()) {
@@ -7818,6 +7926,7 @@
 
       window.toggleDocktermChatMode = toggleDocktermChatMode;
       window.addEventListener('keydown', (e) => {
+        if (boardOpen) return;
         if ((e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') ||
             (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e')) {
           if (activeTabId && tabs.has(activeTabId)) {
@@ -8640,14 +8749,19 @@
             add({ id: 'act:term:' + n.id, group: '命令', icon: I.term, title: '打开终端：' + (n.badge || n.name || n.id) + ' 工作区', sub: (n.remoteWorkDir || '/root/work'), kw: 'open terminal workspace dakai zhongduan',
               run: () => startNewConversationInProject(n.remoteWorkDir || '/root/work', n.localWorkAlias || 'work', n.id) });
           }
+          add({ id: 'act:board', group: '命令', icon: I.panel, title: '总览', sub: '所有机器上正在跑的对话 · 直接确认和回复', kbd: '⌘⇧O', kw: 'board overview kanban zonglan kanban 看板',
+            weight: 6, run: () => setBoard(true) });
           add({ id: 'act:life', group: '命令', icon: I.life, title: '会话管理', sub: '空闲会话回收 · 节点内存 · 自动关闭', kw: 'session manager memory huihua guanli', run: () => lifeOpenDialog() });
           add({ id: 'act:settings', group: '命令', icon: I.gear, title: '外观与偏好设置', sub: '主题 · 强调色 · 字体 · 布局', kw: 'settings appearance preferences shezhi waiguan',
             run: () => document.getElementById('btnSettings').click() });
           const S = window.TaktAppearance.get();
-          const theme = document.documentElement.getAttribute('data-theme');
-          const dark = theme === 'graphite' || theme === 'midnight';
+          const dark = window.TaktAppearance.isDark();
           add({ id: 'act:theme', group: '命令', icon: dark ? I.sun : I.moon, title: dark ? '切换主题：浅色' : '切换主题：深色', sub: '当前：' + (dark ? '深色' : '浅色'), kw: 'theme dark light zhuti',
             run: () => window.TaktAppearance.set({ theme: dark ? 'light' : 'graphite' }) });
+          for (const t of window.TaktAppearance.themes()) {
+            if (t.id !== S.theme) add({ id: 'act:theme:' + t.id, group: '命令', icon: t.dark ? I.moon : I.sun, title: '主题：' + t.name, sub: '对话和终端一起换', kw: 'theme zhuti ' + t.id, weight: -4, run: () => window.TaktAppearance.set({ theme: t.id }) });
+          }
+          add({ id: 'act:keys', group: '命令', icon: I.panel, title: '快捷键一览', kbd: '⌘/', kw: 'shortcuts keyboard kuaijiejian keys', run: () => toggleKeySheet() });
           add({ id: 'act:motion', group: '命令', icon: I.motion, title: S.motion ? '减少动效：关闭' : '减少动效：开启', sub: S.motion ? '恢复呼吸灯、脉冲和弹出动画' : '关闭呼吸灯、脉冲和弹出动画', kw: 'reduce motion animation dongxiao',
             run: () => window.TaktAppearance.set({ motion: !S.motion }) });
           add({ id: 'act:nodes', group: '命令', icon: I.server, title: '管理机器', sub: '节点 · SSH · 线路 · 同步目录', kw: 'machines nodes manage jiqi', run: () => openNodeManagerModal() });
@@ -8894,6 +9008,28 @@
         return { open, close, toggle };
       })();
       window.taktCommandPalette = cmdk;
+
+      // ⌘/ — every shortcut on one sheet
+      function toggleKeySheet() {
+        const dlg = document.getElementById('keysDialog');
+        if (dlg.open) { dlg.close(); return; }
+        const body = document.getElementById('keysBody');
+        if (!body.childElementCount) {
+          const groups = [
+            ['到处可用', [['⌘K', '命令面板：找标签页、对话、机器'], ['⌘⇧O', '总览'], ['⌘J', '跳到下一个等你处理的'], ['⌘E', '对话和终端互换'], ['⌘F', '在对话里查找'], ['⌘/', '这张表']]],
+            ['总览', [['↑↓←→', '选择卡片'], ['↵', '打开'], ['1-9', '回答'], ['R', '回复'], ['Esc', '关闭']]],
+            ['对话', [['↵', '发送'], ['⇧↵', '换行'], ['/', '命令'], ['↑', '上一条发过的消息（输入框为空时）'], ['⇥', '采用建议的下一句'], ['1-9', '回答 Claude 的提问'], ['⌥↑ ⌥↓', '上一轮、下一轮'], ['Esc', '停止 Claude']]],
+          ];
+          body.innerHTML = groups.map(([name, rows]) => '<section><h4>' + name + '</h4>' + rows.map(([k, what]) =>
+            '<div class="keys-row"><span>' + escapeHtml(what) + '</span><span>' + k.split(' ').map((x) => '<kbd>' + escapeHtml(x) + '</kbd>').join('') + '</span></div>').join('') + '</section>').join('');
+        }
+        dlg.showModal();
+      }
+      document.addEventListener('keydown', (e) => {
+        if (!(e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) || e.altKey || e.key !== '/') return;
+        e.preventDefault();
+        toggleKeySheet();
+      });
       // ==== /COMMAND PALETTE ===========================================================================
 
       // ==== TAB STRIP — edge fades, ⌄ all-tabs menu, hover card, feed-driven dots =======================
@@ -9079,7 +9215,7 @@
 
       // stable colour per machine (8-colour palette; node.color overrides)
       function nodeColor(nodeId) {
-        const palette = ['#60a5fa', '#f472b6', '#34d399', '#fbbf24', '#a78bfa', '#f87171', '#22d3ee', '#a3e635'];
+        const palette = ['#60a5fa', '#f472b6', '#34d399', '#c08457', '#a78bfa', '#f87171', '#22d3ee', '#a3e635'];
         const n = (nodesData || []).find((x) => x && x.id === nodeId);
         if (n && n.color) return n.color;
         let h = 0;
@@ -9123,10 +9259,47 @@
         return openTabId ? 'idle' : '';
       }
 
-      function ssSidebarDotHtml(nodeId, convId, openTabId) {
+      const ssLaneSig = () => Array.from(ssState().byKey.values(), (e) => e.key + ':' + window.TaktBoard.laneOf(e)).sort().join();
+
+      // One row: its dot, and for a conversation that runs, asks or just finished a second line with what it is doing
+      function ssSyncRow(item, openTabId) {
+        const nodeId = item.dataset.nodeId || '';
+        const convId = item.dataset.sessionId;
         const st = ssSidebarState(nodeId, convId, openTabId);
-        return st ? '<span class="st-dot" data-state="' + st + '"></span>' : '';
+        const info = item.querySelector('.session-info');
+        let dot = info.querySelector('.st-dot');
+        if (st) item.dataset.state = st;
+        else delete item.dataset.state;
+        if (!st && dot) dot.remove();
+        if (st && !dot) {
+          dot = document.createElement('span');
+          dot.className = 'st-dot';
+          info.insertBefore(dot, info.firstChild);
+        }
+        if (st) dot.dataset.state = st;
+        ssRowLine(item, ssEntryForConv(nodeId, convId));
       }
+      function ssRowLine(item, e) {
+        const text = e && ssIsLively(e) ? window.TaktBoard.lineOf(e) : '';
+        const diff = e && ssIsLively(e) ? window.TaktBoard.changesHtml(e) : '';
+        const html = text || diff ? '<span>' + escapeHtml(text) + '</span>' + diff : '';
+        let sub = item.querySelector('.session-sub');
+        if (!html) {
+          if (sub) sub.remove();
+        } else {
+          if (!sub) {
+            sub = document.createElement('div');
+            sub.className = 'session-sub';
+            item.appendChild(sub);
+          }
+          if (sub.dataset.sig !== html) {
+            sub.dataset.sig = html;
+            sub.innerHTML = html;
+          }
+        }
+        item.classList.toggle('has-sub', Boolean(html));
+      }
+      const ssIsLively = (e) => e.dot === 'asking' || e.dot === 'working' || e.dot === 'done';
 
       function ssNeedsYou(e) {
         return e && (e.dot === 'asking' || e.dot === 'done');
@@ -9164,24 +9337,7 @@
         const list = document.getElementById('projectList');
         if (!list) return;
         list.querySelectorAll('.session-item[data-session-id]').forEach((item) => {
-          const convId = item.dataset.sessionId;
-          const nodeId = item.dataset.nodeId || '';
-          const openTabId = lifeFindTabForConversation(nodeId, convId);
-          const st = ssSidebarState(nodeId, convId, openTabId);
-          const info = item.querySelector('.session-info');
-          let dot = info && info.querySelector('.st-dot');
-          if (!st) {
-            if (dot) dot.remove();
-            delete item.dataset.state;
-            return;
-          }
-          item.dataset.state = st;
-          if (!dot && info) {
-            dot = document.createElement('span');
-            dot.className = 'st-dot';
-            info.insertBefore(dot, info.firstChild);
-          }
-          if (dot) dot.dataset.state = st;
+          ssSyncRow(item, lifeFindTabForConversation(item.dataset.nodeId || '', item.dataset.sessionId));
         });
       }
 
@@ -9195,7 +9351,7 @@
         const box = document.getElementById('needYouGroup');
         if (!box) return;
         const list = ssNeedList();
-        box.hidden = list.length === 0;
+        box.hidden = list.length === 0 || sidebarView === 'state'; // that view has them at its top
         box.innerHTML = '';
         if (!list.length) return;
         const head = document.createElement('div');
@@ -9209,11 +9365,12 @@
           row.className = 'session-item flat' + (openTab && openTab === activeTabId ? ' active' : '');
           row.dataset.state = e.dot;
           row.dataset.key = e.key;
-          const what = e.dot === 'asking' ? ((e.ask && e.ask.question) || '等你确认') : '已完成';
+          const what = e.dot === 'asking' ? window.TaktBoard.lineOf(e) : '已完成';
           row.title = e.title + '\n' + (e.nodeBadge || '') + ' · ' + e.session + '\n' + what;
           row.innerHTML = '<div class="session-info"><span class="st-dot" data-state="' + e.dot + '"></span><span class="session-title">' +
             escapeHtml(e.title || e.session) + '</span></div><span class="session-where">' +
-            (multiNode ? '<span class="sw-badge">' + escapeHtml(e.nodeBadge || '') + '</span> ' : '') + escapeHtml(what) + '</span>';
+            escapeHtml(window.TaktBoard.projectOf(e)) + (multiNode ? '<span class="sw-badge">' + escapeHtml(e.nodeBadge || '') + '</span>' : '') + '</span>';
+          ssRowLine(row, e);
           row.addEventListener('click', () => ssOpenEntry(e));
           box.appendChild(row);
         }
@@ -9237,9 +9394,12 @@
         const changed = ssFollowTitles() || titlesChanged;
         renderTabBar();
         if (changed) renderContextBar();
+        if (sidebarView === 'state') renderProjectTree();
         ssRefreshSidebarDots();
         ssRenderNeedYou();
         ssRenderCounters();
+        renderLamps();
+        board.render();
       }
 
       function ssOpenTabOf(e) {
@@ -9269,6 +9429,49 @@
         return false;
       }
 
+      // ==== BOARD: 总览 (chat/board.js) ====
+      const board = window.TaktBoard.create({
+        mount: document.getElementById('board'),
+        getEntries: () => Array.from(ssState().byKey.values()),
+        getNodes: () => nodesData,
+        nodeColor,
+        open: (e) => ssOpenEntry(e),
+        close: () => setBoard(false),
+        act: async ({ key, action, ...rest }) => {
+          const e = ssState().byKey.get(key) || {};
+          const viewed = action === 'viewed';
+          const r = await fetch(viewed ? '/api/session-state/viewed' : '/api/session-state/act', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(viewed ? { session: e.session, nodeId: e.nodeId } : { key, action, ...rest }),
+          });
+          return r.json();
+        },
+        toast: showToast,
+      });
+      function setBoard(on) {
+        if (on === boardOpen) return;
+        boardOpen = on;
+        document.getElementById('btnBoard').setAttribute('aria-pressed', String(on));
+        if (on) board.show();
+        else board.hide();
+        syncNativeTerminalGeometry();
+        ssReportFocus();
+        if (!on && activeTabId && tabs.has(activeTabId)) syncDocktermViewUI();
+      }
+      document.getElementById('btnBoard').addEventListener('click', () => setBoard(!boardOpen));
+      function renderLamps() {
+        const lanes = window.TaktBoard.arrange(ssState().byKey.values());
+        const html = [['asking', '等你'], ['working', '在跑']].filter(([k]) => lanes[k].length)
+          .map(([k, name]) => `<span class="is-${k}"><i class="st-dot" data-state="${k}"></i>${lanes[k].length} ${name}</span>`).join('');
+        const el = document.getElementById('sbLamps');
+        if (el.innerHTML !== html) el.innerHTML = html;
+      }
+      document.addEventListener('keydown', (e) => {
+        if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== 'KeyO') return;
+        e.preventDefault();
+        e.stopPropagation();
+        setBoard(!boardOpen);
+      }, true);
+
       // ⌘J: the next tab that is asking or finished-unread (asking first)
       function ssJumpNext() {
         const list = ssNeedList();
@@ -9281,7 +9484,7 @@
       // what this window is looking at → /api/ui/focus (done-unread clears, notifications stay quiet)
       function ssReportFocus(force = false) {
         const s = ssState();
-        const t = activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
+        const t = !boardOpen && activeTabId && tabs.has(activeTabId) ? tabs.get(activeTabId) : null;
         const visible = document.visibilityState === 'visible' && document.hasFocus();
         const body = { clientId: s.clientId, tabId: t ? activeTabId : '', nodeId: t ? (t.nodeId || '') : '', visible };
         const sig = JSON.stringify(body);

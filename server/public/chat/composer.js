@@ -17,6 +17,8 @@
     { name: 'permissions', description: '查看或修改工具权限' },
     { name: 'mcp', description: '管理 MCP 服务' },
     { name: 'doctor', description: '诊断 Claude Code 环境' },
+    { name: 'btw', description: '顺便问一句：不打断 Claude，也不进对话记录', argumentHint: '<问题>' },
+    { name: 'rewind', description: '退回到之前的某条消息' },
     { name: 'help', description: '显示内置命令帮助' },
   ];
 
@@ -44,6 +46,12 @@
                   <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
                 </button>
                 <input type="file" class="cc-file-input" multiple hidden />
+                <div class="cc-pick cc-saved-pick">
+                  <button type="button" class="cc-attach-btn cc-saved-btn" title="常用指令" aria-label="常用指令" aria-haspopup="true" aria-expanded="false">
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.75h7v10.5L8 10.6l-3.5 2.65z"/></svg>
+                  </button>
+                  <div class="cc-popover cc-saved-menu scroller" hidden></div>
+                </div>
                 <button type="button" class="cc-pick-btn cc-perm-btn" title="切换终端 Claude 权限模式 (⇧Tab)">
                   <span class="cc-perm-dot"></span>
                   <span class="cc-perm-label">默认模式</span>
@@ -72,6 +80,7 @@
                   <div class="cc-popover cc-ctx-menu" hidden></div>
                 </div>
 
+                <button type="button" class="cc-btw-btn" title="单独问 Claude 一句：不打断它手上的事，也不进对话记录（/btw）" hidden>顺便问</button>
                 <div class="cc-send-slot">
                   <button type="button" class="cc-stop-btn" title="中断 Claude (Esc Esc)" aria-label="中断 Claude" hidden>
                     <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>
@@ -114,6 +123,11 @@
 
     const DEFAULT_PLACEHOLDER = textarea.placeholder;
     const attachBtn = mountEl.querySelector('.cc-attach-btn');
+    const savedBtn = mountEl.querySelector('.cc-saved-btn');
+    const savedMenu = mountEl.querySelector('.cc-saved-menu');
+    const btwBtn = mountEl.querySelector('.cc-btw-btn');
+    const Prefs = window.TaktPrefs;
+    const Extras = window.TaktChatExtras;
     const fileInput = mountEl.querySelector('.cc-file-input');
     // a conversation with nothing in it yet asks what to do today
     function basePlaceholder() {
@@ -127,6 +141,104 @@
       modelMenu.hidden = true;
       ctxMenu.hidden = true;
       modelBtn.setAttribute('aria-expanded', 'false');
+      savedMenu.hidden = true;
+      savedEdit = null;
+      savedBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    // ---- 常用指令: a click puts one into the box, ↑ sends it at once; edited in place ----
+    let savedEdit = null; // the texts while they are being edited
+    const oneLine = (s) => String(s).replace(/\s+/g, ' ').trim();
+    function renderSaved() {
+      const list = Prefs.get().prompts;
+      const draft = textarea.value.trim();
+      const canAdd = draft && !list.some((p) => p.text === draft);
+      savedMenu.innerHTML = savedEdit
+        ? `<div class="cc-menu-sec">编辑常用指令</div>${savedEdit.map((p, i) => `<div class="cc-saved-row is-edit"><textarea rows="1" data-saved-text="${i}" aria-label="常用指令">${Md.escapeHtml(p.text)}</textarea><button type="button" data-saved-up="${i}" title="上移" aria-label="上移"${i ? '' : ' disabled'}>↑</button><button type="button" data-saved-del="${i}" title="删除" aria-label="删除">×</button></div>`).join('')}
+          <div class="cc-menu-sep"></div><div class="cc-saved-foot"><button type="button" data-saved-add>添加一条</button><button type="button" class="is-primary" data-saved-done>完成</button></div>`
+        : `<div class="cc-menu-sec">常用指令</div>${list.length ? list.map((p) => `<div class="cc-saved-row"><button type="button" class="cc-saved-use" data-saved-use="${Md.escapeHtml(p.id)}" title="${Md.escapeHtml(p.text)}">${Md.escapeHtml(oneLine(p.text).slice(0, 200))}</button><button type="button" class="cc-saved-send" data-saved-send="${Md.escapeHtml(p.id)}" title="直接发送" aria-label="直接发送">↑</button></div>`).join('') : `<div class="cc-menu-empty">${Prefs.get().loaded ? '还没有常用指令' : '正在读取…'}</div>`}
+          <div class="cc-menu-sep"></div><div class="cc-saved-foot">${canAdd ? '<button type="button" data-saved-keep>存下输入框里的这句</button>' : ''}<button type="button" data-saved-edit>编辑</button></div>`;
+      savedMenu.querySelectorAll('textarea').forEach(growSaved);
+    }
+    function growSaved(t) {
+      t.style.height = 'auto';
+      t.style.height = `${Math.min(160, t.scrollHeight)}px`;
+    }
+    const saveFailed = (err) => { if (actions.onToast) actions.onToast(`常用指令没有保存：${err.message}`); };
+    savedBtn.addEventListener('click', () => {
+      const show = savedMenu.hidden;
+      closePopovers();
+      if (!show) return;
+      openPopover = 'saved';
+      savedMenu.hidden = false;
+      savedBtn.setAttribute('aria-expanded', 'true');
+      renderSaved();
+      Prefs.load().catch(() => {});
+    });
+    Prefs.onChange(() => { if (!savedMenu.hidden && !savedEdit) renderSaved(); });
+    savedMenu.addEventListener('input', (e) => {
+      const i = e.target.dataset.savedText;
+      if (i === undefined) return;
+      savedEdit[Number(i)].text = e.target.value;
+      growSaved(e.target);
+    });
+    savedMenu.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      e.stopPropagation(); // the menu is drawn anew: the click must not count as one outside it
+      const d = b.dataset;
+      const byId = (id) => Prefs.get().prompts.find((p) => p.id === id);
+      if (d.savedUse || d.savedSend) {
+        const p = byId(d.savedUse || d.savedSend);
+        closePopovers();
+        if (!p) return;
+        if (d.savedSend) { send(p.text); return; }
+        insertText(textarea.value && !/\s$/.test(textarea.value) ? `\n${p.text}` : p.text);
+      } else if (d.savedKeep !== undefined) {
+        Prefs.setPrompts([{ text: textarea.value.trim() }, ...Prefs.get().prompts]).then(renderSaved, saveFailed);
+      } else if (d.savedEdit !== undefined) {
+        savedEdit = Prefs.get().prompts.map((p) => ({ ...p }));
+        renderSaved();
+      } else if (d.savedAdd !== undefined) {
+        savedEdit.push({ text: '' });
+        renderSaved();
+        [...savedMenu.querySelectorAll('textarea')].pop().focus();
+      } else if (d.savedDel !== undefined) {
+        savedEdit.splice(Number(d.savedDel), 1);
+        renderSaved();
+      } else if (d.savedUp !== undefined) {
+        const i = Number(d.savedUp);
+        savedEdit.splice(i - 1, 0, savedEdit.splice(i, 1)[0]);
+        renderSaved();
+      } else if (d.savedDone !== undefined) {
+        Prefs.setPrompts(savedEdit).then(() => { savedEdit = null; renderSaved(); }, saveFailed);
+      }
+    });
+
+    // ---- quotes, 顺便问 ----
+    const quotesOf = () => (currentTab && currentTab.quotes) || [];
+    function quote(text) {
+      if (!currentTab) return;
+      currentTab.quotes = quotesOf().concat([text]).slice(-6);
+      renderAttachments();
+      textarea.focus();
+    }
+    btwBtn.addEventListener('click', () => {
+      const text = oneLine(textarea.value);
+      if (!text || !currentTab) return;
+      const about = quotesOf().map((q) => `「${oneLine(q).slice(0, 600)}」`).join('、');
+      if (actions.onSend({ text: `/btw ${about ? `关于${about}：` : ''}${text}`, attachments: [] }) === false) return;
+      textarea.value = '';
+      currentTab.draft = '';
+      currentTab.quotes = [];
+      renderAttachments();
+      autoGrow();
+    });
+
+    /** One message as it is, whatever stands in the box */
+    function send(text) {
+      if (!currentTab) return;
+      if (actions.onSend({ text, attachments: [] }) !== false) focusInput();
     }
 
     // Claude Code's prompt suggestion for this tab (read from its screen): shown as the placeholder while the
@@ -187,19 +299,22 @@
       stopBtn.hidden = !stopping;
       sendBtn.hidden = stopping;
       sendBtn.disabled = uploading || (!hasText && !hasAtt);
+      btwBtn.hidden = !(st.status === 'working' && hasText && !hasAtt && !/^[/!]/.test(textarea.value.trim()));
       composerBox.classList.toggle('has-text', hasText || hasAtt);
       updateSuggestion();
     }
 
     function renderAttachments() {
-      if (!currentTab || !currentTab.attachments.length) {
+      if (!currentTab || !(currentTab.attachments.length || quotesOf().length)) {
         attachStrip.hidden = true;
         attachStrip.innerHTML = '';
         updateSendState();
         return;
       }
       attachStrip.hidden = false;
-      attachStrip.innerHTML = currentTab.attachments.map((att, idx) => `
+      attachStrip.innerHTML = quotesOf().map((q, idx) => `
+        <div class="cc-quote-chip"><span title="${Md.escapeHtml(q)}">${Md.escapeHtml(oneLine(q))}</span><button type="button" class="cc-att-rm" data-quote-rm="${idx}" title="不引用" aria-label="不引用">×</button></div>
+      `).join('') + currentTab.attachments.map((att, idx) => `
         <div class="cc-att-chip${att.error ? ' is-error' : ''}">
           ${att.thumbUrl ? `<img class="cc-att-thumb" src="${Md.escapeHtml(att.thumbUrl)}" alt="" />` : ''}
           <span class="cc-att-name" title="${Md.escapeHtml(att.remotePath || att.name)}">${Md.escapeHtml(att.name)}</span>
@@ -211,6 +326,12 @@
     }
 
     attachStrip.addEventListener('click', (e) => {
+      const q = e.target.closest('[data-quote-rm]');
+      if (q && currentTab) {
+        currentTab.quotes.splice(Number(q.dataset.quoteRm), 1);
+        renderAttachments();
+        return;
+      }
       const btn = e.target.closest('[data-att-rm]');
       if (!btn || !currentTab) return;
       const [gone] = currentTab.attachments.splice(Number(btn.dataset.attRm), 1);
@@ -341,7 +462,9 @@
       if (!text && !readyAtts.length) return;
 
       // the text and attachments are only cleared once the message was sent or queued
-      if (actions.onSend({ text, attachments: readyAtts }) === false) return;
+      const quotes = /^[/!]/.test(text) ? [] : quotesOf(); // a command takes no quote
+      if (actions.onSend({ text: text ? Extras.joinQuotes(quotes, text) : text, attachments: readyAtts }) === false) return;
+      if (text && quotes.length) currentTab.quotes = [];
 
       if (text) {
         currentTab.promptHistory.push(text);
@@ -764,6 +887,7 @@
         ctx ? Number(ctx.rawMaxTokens || 0) : 0,
         tabView.offlineMeta ? tabView.offlineMeta.fetchedAt : 0,
         tabView.attachments.length,
+        (tabView.quotes || []).length,
         st.suggestion || '',
         (st.pendingUsers || []).length,
         JSON.stringify(currentUsage(tabView)),
@@ -834,6 +958,7 @@
     return {
       render,
       insertText,
+      quote,
       uploadFiles: handleFiles,
       focusInput,
       isFocused: () => document.activeElement === textarea,

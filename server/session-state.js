@@ -331,6 +331,32 @@ function liveName(pf) {
   return { custom: name, ai: '' };
 }
 
+/** The newest turn so far + what was added to it: { q, at, added, removed, files } */
+function mergeTurn(prev, w) {
+  const was = w.n || !prev ? { q: '', at: '', added: 0, removed: 0, files: [] } : prev;
+  return {
+    q: w.n ? String(w.q || '') : was.q,
+    at: w.n ? String(w.at || '') : was.at,
+    added: was.added + (Number(w.a) || 0),
+    removed: was.removed + (Number(w.d) || 0),
+    files: Array.from(new Set(was.files.concat(Array.isArray(w.f) ? w.f : []))),
+  };
+}
+
+/** What a list says about a conversation besides its state: the step it is on, its turn, what Claude said last */
+function describeTurn(tx, state) {
+  if (!tx) return { step: null, turn: null, said: '' };
+  const t = tx.turn;
+  // newest first: a tool call from before the message being worked on is not the current step
+  const last = Array.isArray(tx.last) ? tx.last.find((r) => r && (r.t === 'assistant' || (r.t === 'user' && r.x))) : null;
+  const step = state === 'working' && last && last.u ? { name: last.u[0], input: last.u[1] || {} } : null;
+  return {
+    step,
+    turn: t && (t.q || t.files.length) ? { prompt: cleanTitle(t.q, 160), at: Date.parse(t.at) || 0, added: t.added, removed: t.removed, files: t.files.length } : null,
+    said: lastWords(tx),
+  };
+}
+
 /** cached transcript info + one "@@TX" line of this round -> new cached info */
 function mergeTx(cache, tx) {
   if (!tx || tx.error) return cache || null;
@@ -341,6 +367,7 @@ function mergeTx(cache, tx) {
   c.mtime = Number(tx.mtime) || 0;
   if (!tx.same) {
     if (Array.isArray(tx.last)) c.last = tx.last;
+    if (tx.w) c.turn = mergeTurn(tx.reset ? null : c.turn, tx.w);
     if (tx.c) c.customTitle = tx.c;
     if (tx.a) c.aiTitle = tx.a;
     if (tx.s) c.summary = tx.s;
@@ -383,6 +410,7 @@ for pid in pids:
             print("%s\t%s\t%d" % (pid, os.path.basename(f)[:-6], int(os.path.getmtime(f))))
     except Exception:
         pass
+STEP_KEYS = ("description", "file_path", "notebook_path", "path", "command", "pattern", "query", "url", "skill", "subagent_type", "summary")
 KEEP = ("user", "assistant", "system")
 SKIP_FAST = (b'{"type":"user"', b'{"type":"assistant"', b'{"type":"system"')
 def text_of(c):
@@ -415,6 +443,11 @@ def rec(o):
         y = text_of(c).strip()
         if y:
             r["y"] = y[:400]
+        for x in reversed(c if isinstance(c, list) else []):
+            if isinstance(x, dict) and x.get("type") == "tool_use":
+                i = x.get("input") if isinstance(x.get("input"), dict) else {}
+                r["u"] = [str(x.get("name") or ""), {k: i[k][:160] for k in STEP_KEYS if isinstance(i.get(k), str)}]
+                break
     return r
 def tail(fh, size):
     for span in (65536, 1048576):
@@ -501,6 +534,49 @@ def titles(fh, size, off):
     finally:
         mm.close()
     return res
+# What the newest turn is about (the message that started it) and the lines it changed so far. Only what was
+# added since the last look is read, at first the last 8 MB. "n": a new turn began, count from zero.
+NOT_PROMPT = re.compile(r"^(?:<[a-z][\w-]*[\s>/]|\[Request interrupted by user|Caveat: The messages below|This session is being continued from a previous|Name this chat from the user)")
+def turn(fh, size, off):
+    lo = max(off if 0 < off <= size else 0, size - 8388608)
+    if lo > 0:
+        back = max(0, lo - 65536)
+        fh.seek(back)
+        nl = fh.read(lo - back).rfind(b"\n")
+        lo = back + nl + 1 if nl >= 0 else lo
+    fh.seek(lo)
+    w = {"n": 0, "a": 0, "d": 0, "f": []}
+    for ln in fh.read(size - lo).split(b"\n"):
+        patch = b'"structuredPatch"' in ln
+        if not patch and (b'"type":"user"' not in ln or b'"tool_result"' in ln):
+            continue
+        try:
+            o = json.loads(ln.decode("utf-8", "replace"))
+        except Exception:
+            continue
+        if not isinstance(o, dict) or o.get("isSidechain") or o.get("type") != "user":
+            continue
+        t = o.get("toolUseResult")
+        if isinstance(t, dict) and isinstance(t.get("structuredPatch"), list):
+            for h in t["structuredPatch"]:
+                for x in (h.get("lines") or []) if isinstance(h, dict) else []:
+                    if str(x).startswith("+"):
+                        w["a"] += 1
+                    elif str(x).startswith("-"):
+                        w["d"] += 1
+            if not t["structuredPatch"] and t.get("type") == "create" and isinstance(t.get("content"), str) and t["content"]:
+                w["a"] += len(t["content"].rstrip("\n").split("\n"))
+            p = str(t.get("filePath") or "")
+            if p and p not in w["f"] and len(w["f"]) < 200:
+                w["f"].append(p)
+            continue
+        if o.get("isMeta") or o.get("isCompactSummary"):
+            continue
+        m = o.get("message")
+        x = text_of(m.get("content") if isinstance(m, dict) else None).strip()
+        if x and not NOT_PROMPT.match(x):
+            w = {"n": 1, "a": 0, "d": 0, "f": [], "q": x[:240], "at": o.get("timestamp") or ""}
+    return w
 UUID = re.compile(r"^[0-9a-fA-F-]{36}$")
 targets = []
 own = {}
@@ -541,6 +617,7 @@ for pid, cid, off, d in targets:
             with open(p, "rb") as fh:
                 o["last"] = tail(fh, st.st_size)
                 o.update(titles(fh, st.st_size, off))
+                o["w"] = turn(fh, st.st_size, off)
             o["off"] = st.st_size
         print(json.dumps(o))
     except Exception as e:
@@ -769,6 +846,8 @@ function createSessionState({
   notifyExec = (cmd, args, cb) => execFile(cmd, args, { timeout: 10000 }, cb),
   sendJson,
   readJsonBody,
+  // optional: the lines of a screen that asks -> the question with its options (tmux-bridge.js), to answer it from a list
+  readAsk = null,
   // optional: after each round, ({ nodeId, sessions, uiOpen }) with the sessions Claude runs in (chat-preload.js)
   onRound = null,
   tickMs = 1000,
@@ -981,7 +1060,7 @@ function createSessionState({
       entry.attached = Number(s.attached) || 0;
       entry.cwd = (claude && claude.cwd) || s.cwd || '';
       entry.paneCommand = s.paneCommand || '';
-      if (obs.state === 'asking') entry.ask = obs.ask || null;
+      if (obs.state === 'asking') entry.ask = askOf(obs, parsed.screens.get(s.name));
       else if (obs.state !== 'unknown') entry.ask = null;
       let userTitle = '';
       try { userTitle = userTitleFor({ nodeId: node.id, conversationId: conv, tabIds, session: s.name }) || ''; } catch {}
@@ -1013,6 +1092,12 @@ function createSessionState({
     const live = new Set();
     for (const e of entries.values()) if (e.nodeId === node.id && e.conversationId) live.add(node.id + '|' + e.conversationId);
     for (const k of txCache.keys()) if (k.startsWith(node.id + '|') && !live.has(k)) txCache.delete(k);
+  }
+
+  function askOf(obs, screen) {
+    let full = null;
+    try { full = readAsk && readAsk(screen || []); } catch {}
+    return full ? { ...(obs.ask || {}), ...full } : obs.ask || null;
   }
 
   async function tick() {
@@ -1075,6 +1160,7 @@ function createSessionState({
       paneCommand: e.paneCommand,
       cwd: e.cwd,
       ask: e.ask || null,
+      ...describeTurn(txCache.get(e.nodeId + '|' + e.conversationId), e.sm.state),
       muted: isMuted(e),
     };
   }
@@ -1310,6 +1396,9 @@ function createSessionState({
     markViewed,
     noteFocus,
     noteRename,
+    entry: (key) => entries.get(key) || null,
+    /** Something was just done there: look again now instead of at the next interval */
+    lookSoon: (nodeId) => { if (nodes.has(nodeId)) nodes.get(nodeId).lastStart = 0; },
     flushNotes,
     getSettings: () => settings,
     setSettings: saveSettings,
@@ -1332,6 +1421,8 @@ module.exports = {
   chooseTitle,
   liveName,
   mergeTx,
+  mergeTurn,
+  describeTurn,
   STATE_PY,
   buildStateScript,
   parseStateOutput,
@@ -1344,6 +1435,8 @@ module.exports = {
   appleScriptString,
   buildNotifyCommand,
   makeWhich,
+  SCREEN_LINES,
+  SCREEN_COLS,
   DEFAULT_SETTINGS,
   IDLE_CONFIRM_MS,
   HOT_MS,

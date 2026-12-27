@@ -2,6 +2,18 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**Overview, and the small things of every day**
+- 总览 (⌘⇧O, or the button on top of the sidebar): the running conversations of all machines in four lanes, 等你确认 / 正在跑 / 做完没看 / 空闲. A card shows what Claude is doing right now, for how long, and the lines this turn added and removed. Questions are answered on the card (with the command they are about), replies and stopping too; everything also works with the keyboard. An answer names the question it was given for: if another one is on screen by then, nothing is sent.
+- The sidebar says under each live conversation what it is doing, its question or Claude's last words, with the changed lines. A third view, 状态, groups by state; conversations can be pinned to the top.
+- Saved prompts: a button in the input box, the same list on the computer and on the phone. Click to put one in, or send it at once.
+- Select text in a conversation and 引用 it; the quote goes along with the next message.
+- 顺便问: while Claude works, ask something on the side (Claude Code's `/btw`). It does not interrupt, and stays out of the conversation.
+- 退回到这里 under each of your messages opens Claude Code's `/rewind` at that message. The conversation is cut there at once and the message is back in the input box.
+- Background tasks show as a strip above the input box on narrow windows and on the phone, with their time and a stop button. A message Claude has not read yet is half transparent.
+- New themes: Nord, Tokyo Night, Catppuccin (dark and light) and Gruvbox, the terminal in the same colours.
+- ⌘/ shows every shortcut.
+- Fixed: after a rewind, or when a message was sent more than two minutes after the last answer, the message could be missing from the conversation view until it was opened again (newer Claude Code versions write messages without the run they belong to).
+
 **Notifications on the phone, search in what was said**
 - A paired phone can notify you when Claude waits for an answer or is done (Web Push, encrypted for that phone, no account or app needed). A tap opens the conversation; notifications already dealt with are taken back. Off until you turn it on: 机器 → 这台手机 → 开启通知. Notifications also say what Claude answered last.
 - 不再通知 in the menu of a conversation silences it on the computer and on every phone.

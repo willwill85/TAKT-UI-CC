@@ -87,6 +87,17 @@ test('node side: pastes and submits when the input box is free', () => {
   assert.match(r.log, /paste-buffer -p[^\n]*\n[\s\S]*Enter/);
 });
 
+test('node side: after /rewind the message put back into the box is replaced, any other draft is kept', () => {
+  const box = (text) => [RULE, `❯ ${text}`, RULE, '  ? for shortcuts'];
+  const back = runOnScreen(box('say the word mango'), { text: 'hi', claude: true, drop: 'say the word mango' }, true, BOX);
+  assert.equal(back.ok, true);
+  assert.match(back.log, /send-keys[^\n]* C-u\n/);
+  assert.doesNotMatch(back.log, /C-s/);
+  const other = runOnScreen(box('half a thought'), { text: 'hi', claude: true, drop: 'say the word mango' }, true, BOX);
+  assert.doesNotMatch(other.log, /C-u/);
+  assert.match(other.log, /C-s/);
+});
+
 test('node side: a suggestion in the input box is not a draft, in the dark (dim) and in the light themes (grey)', () => {
   const box = (row) => ['● done', '\x1b[38;5;245m' + RULE, row, '\x1b[38;5;245m' + RULE, '  \x1b[38;5;130m⏵⏵ auto mode on\x1b[39m'];
   const NBSP = String.fromCharCode(160);

@@ -247,6 +247,7 @@ test('node-side python: transcript tail, latest title records over the whole fil
     // newest first; the 64 KB tail window holds only the records after the big line
     assert.deepEqual(a.last.map((r) => [r.t, r.r || '', (r.k || []).join(',')]), [['user', '', 'tool_result']]);
     const cache = S.mergeTx(null, a);
+    assert.deepEqual([cache.turn.q, cache.turn.added], ['Build the session feed', 0]);
     assert.equal(S.chooseTitle({ ...cache, id: X }).title, 'Later name');
     assert.equal(run(process.pid + '\t' + X + '\t' + a.off + '\t-srv-demo').same, 1);
     fs.appendFileSync(f, line({ type: 'ai-title', aiTitle: 'Renamed by Claude', sessionId: X }) + line({ type: 'system', subtype: 'turn_duration', timestamp: '2026-01-01T00:00:09.000Z' }));
@@ -255,6 +256,12 @@ test('node-side python: transcript tail, latest title records over the whole fil
     const merged = S.mergeTx(cache, b);
     assert.deepEqual([merged.customTitle, merged.aiTitle], ['Later name', 'Renamed by Claude']);
     // without a hint nothing is read ...
+    // an edit adds to the turn; only what was appended is read for it
+    fs.appendFileSync(f, line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Edit', input: { file_path: '/srv/demo/a.js', old_string: 'x', new_string: 'y' } }] } })
+      + line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'ok' }] }, toolUseResult: { filePath: '/srv/demo/a.js', structuredPatch: [{ lines: ['-x', '+y', '+z', ' same'] }] } }));
+    const edited = S.mergeTx(merged, run(process.pid + '\t' + X + '\t' + b.off + '\t-srv-demo'));
+    assert.deepEqual([edited.turn.q, edited.turn.added, edited.turn.removed, edited.turn.files], ['Build the session feed', 2, 1, ['/srv/demo/a.js']]);
+    assert.deepEqual(edited.last[1].u, ['Edit', { file_path: '/srv/demo/a.js' }]);
     const plain = execFileSync('python3', ['-c', S.STATE_PY, '', String(process.pid)], { env, encoding: 'utf8' });
     assert.match(plain, /@@TX\n$/);
     // ... unless Claude's own ~/.claude/sessions/<pid>.json names the conversation

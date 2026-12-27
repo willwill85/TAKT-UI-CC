@@ -42,5 +42,13 @@
   background: transparent; color: var(--text-primary); font: inherit; cursor: pointer; transition: background 120ms ease-out;
 }
 .cc-tui-key:hover { background: rgb(127 127 127 / 0.14); }
+/* 顺便问 (/btw) */
+.cc-aside { max-height: min(46vh, 460px); overflow: auto; padding: 0 16px 12px; font-size: var(--t-body); line-height: 1.65; color: var(--text-primary); }
+.cc-aside-q { margin: 0 0 8px; color: var(--text-muted); font-size: var(--t-ui); }
+.cc-aside-a > :first-child { margin-top: 0; }
+.cc-aside-a > :last-child { margin-bottom: 0; }
+.cc-rewind { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+.cc-aside-btn { height: 26px; margin-left: -8px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.cc-aside-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 html.reduce-motion .cc-tui.is-in { animation: none; }
 @media (prefers-reduced-motion: reduce) { .cc-tui.is-in { animation: none; } }

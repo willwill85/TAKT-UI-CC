@@ -36,7 +36,12 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .m-row b { font-size: 16px; font-weight: 550; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .m-row time { font-size: 13px; color: var(--text-muted); padding-top: 2px; white-space: nowrap; }
 .m-row small { grid-column: 2 / 4; font-size: 13px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-row em { grid-column: 2 / 4; margin-top: 4px; font-size: 14px; font-style: normal; color: var(--st-wait-ink); overflow-wrap: anywhere; }
+.m-row em { grid-column: 2 / 4; margin-top: 4px; font-size: 14px; font-style: normal; line-height: 1.45; color: var(--text-secondary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.m-row.is-wait em { color: var(--st-wait-ink); -webkit-line-clamp: 4; }
+.m-diff { margin-left: 8px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.m-diff i { font-style: normal; margin-right: 5px; }
+.m-diff .add { color: var(--st-done); }
+.m-diff .del { color: var(--st-error); }
 
 .m-bar--sub { position: relative; z-index: 60; padding-left: 4px; padding-right: 6px; gap: 2px; }
 .m-title { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }

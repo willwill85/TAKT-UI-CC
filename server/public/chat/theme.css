@@ -121,8 +121,41 @@ html[data-theme="midnight"] {
   --shadow-2: 0 10px 28px rgba(2, 5, 16, 0.6), 0 0 0 1px rgba(var(--ov), 0.06);
   --shadow-3: 0 20px 56px rgba(2, 5, 16, 0.7), 0 0 0 1px rgba(var(--ov), 0.08);
 }
+/* Ready-made themes; their terminal colours are in index.html (PALETTES) */
+html[data-theme="nord"] {
+  --ov: 216, 226, 244;
+  --bg-app: #2e3440; --bg-sidebar: #272c37; --bg-surface: #373e4d; --bg-elevated: #414a5b; --bg-input: #2b303c;
+  --bg-code: #292e39; --bg-bubble: #434c5e; --bg-media: #272c37; --bg-media-alt: #2b303c; --term-bg: #2e3440;
+  --text-primary: #eceff4; --text-prose: #e0e5ee; --text-secondary: #bcc6d6; --text-muted: #a3aec1; --text-soft: #d8dee9; --text-faint: #66728a;
+  --accent: #88c0d0; --accent-hover: #a5d2de; --accent-bright: #9accda; --accent-soft: rgba(136, 192, 208, 0.16); --accent-ink: #1f2731;
+  --st-working: #88c0d0;
+}
+html[data-theme="tokyo"] {
+  --ov: 192, 202, 245;
+  --bg-app: #1a1b26; --bg-sidebar: #16161e; --bg-surface: #212331; --bg-elevated: #292e42; --bg-input: #171822;
+  --bg-code: #15161f; --bg-bubble: #2a2f45; --bg-media: #16161e; --bg-media-alt: #171822; --term-bg: #1a1b26;
+  --text-primary: #d5dcfa; --text-prose: #c0caf5; --text-secondary: #a0aad2; --text-muted: #7f88b2; --text-soft: #b6c0ec; --text-faint: #4b5274;
+  --accent: #7aa2f7; --accent-hover: #9dbbfa; --accent-bright: #8fb1f9; --accent-soft: rgba(122, 162, 247, 0.16); --accent-ink: #11131d;
+  --st-working: #7aa2f7;
+}
+html[data-theme="mocha"] {
+  --ov: 205, 214, 244;
+  --bg-app: #1e1e2e; --bg-sidebar: #181825; --bg-surface: #27273a; --bg-elevated: #313244; --bg-input: #1a1a28;
+  --bg-code: #181825; --bg-bubble: #34354a; --bg-media: #11111b; --bg-media-alt: #181825; --term-bg: #1e1e2e;
+  --text-primary: #dfe5fa; --text-prose: #cdd6f4; --text-secondary: #a6adc8; --text-muted: #8a90ac; --text-soft: #bac2de; --text-faint: #585b70;
+  --accent: #b4befe; --accent-hover: #cdd4fe; --accent-bright: #c1c9fe; --accent-soft: rgba(180, 190, 254, 0.15); --accent-ink: #181825;
+  --st-working: #89b4fa;
+}
+html[data-theme="gruvbox"] {
+  --ov: 235, 219, 178;
+  --bg-app: #282828; --bg-sidebar: #1f2121; --bg-surface: #32302f; --bg-elevated: #3c3836; --bg-input: #232424;
+  --bg-code: #212222; --bg-bubble: #423d39; --bg-media: #1d2021; --bg-media-alt: #232424; --term-bg: #282828;
+  --text-primary: #f2e5bc; --text-prose: #e6d8b0; --text-secondary: #bdae93; --text-muted: #a89984; --text-soft: #d5c4a1; --text-faint: #665c54;
+  --accent: #83a598; --accent-hover: #a3bfb4; --accent-bright: #93b1a5; --accent-soft: rgba(131, 165, 152, 0.17); --accent-ink: #1d2021;
+  --st-working: #83a598;
+}
 /* Light themes share the status lamps (darker amber, ink text on it) */
-html[data-theme="light"], html[data-theme="paper"] {
+html[data-theme="light"], html[data-theme="paper"], html[data-theme="latte"] {
   color-scheme: light;
   --st-working: #3b5bdb;
   --st-wait: #e39b14;
@@ -173,9 +206,24 @@ html[data-theme="paper"] {
   --shadow-2: 0 10px 28px rgba(60, 46, 28, 0.14), 0 0 0 1px rgba(var(--ov), 0.08);
   --shadow-3: 0 20px 56px rgba(60, 46, 28, 0.2), 0 0 0 1px rgba(var(--ov), 0.1);
 }
+html[data-theme="latte"] {
+  --ov: 66, 70, 100;
+  --bg-app: #eff1f5; --bg-sidebar: #e4e7ee; --bg-surface: #f9fafc; --bg-elevated: #e2e5ec; --bg-input: #f9fafc;
+  --bg-code: #e6e9ef; --bg-bubble: #dde1ea; --bg-media: #e6e9ef; --bg-media-alt: #dce0e8; --term-bg: #eff1f5;
+  --bg-hover: rgba(var(--ov), 0.06); --bg-active: rgba(var(--ov), 0.1); --bg-active-strong: rgba(var(--ov), 0.15);
+  --border-hairline: rgba(var(--ov), 0.13); --border-strong: rgba(var(--ov), 0.22);
+  --text-primary: #35384c; --text-prose: #414459; --text-secondary: #55586f; --text-muted: #666a82; --text-soft: #484b61; --text-faint: #a7abbd;
+  --accent: #7a35d6; --accent-hover: #6727bd; --accent-bright: #7230cb; --accent-soft: rgba(122, 53, 214, 0.1); --accent-ink: #ffffff;
+  --st-working: #1e5fdc;
+  --link: #1a57d0;
+  --shadow-1: 0 1px 2px rgba(66, 70, 100, 0.08);
+  --shadow-2: 0 10px 28px rgba(66, 70, 100, 0.14), 0 0 0 1px rgba(var(--ov), 0.08);
+  --shadow-3: 0 20px 56px rgba(66, 70, 100, 0.2), 0 0 0 1px rgba(var(--ov), 0.1);
+}
 /* Density "紧凑": tighter rows in the sidebar and file tree, less air in the conversation */
 html[data-density="compact"] .session-item,
 html[data-density="compact"] .project-header { height: 24px; }
+html[data-density="compact"] .session-item.has-sub { height: 42px; }
 html[data-density="compact"] .sb-new { height: 26px; }
 html[data-density="compact"] .sb-group { padding-top: 8px; }
 html[data-density="compact"] .tree-row { padding-top: 2px; padding-bottom: 2px; }
