@@ -1809,7 +1809,9 @@ li > .cc-p:last-child { margin-bottom: 0; }
   flex-direction: column;
   gap: 10px;
 }
-.cc-user.is-pending .cc-user-bubble { opacity: 0.9; }
+/* not read by Claude yet */
+.cc-user.is-pending .cc-user-bubble { opacity: 0.55; }
+.cc-user.is-pending.is-failed .cc-user-bubble { opacity: 1; }
 
 .cc-run-status {
   display: inline-flex;
@@ -2257,7 +2259,7 @@ html[data-theme="light"] .dockterm-panechat.cc-chat {
   --cc-shadow-composer: 0 1px 2px rgba(41, 37, 31, 0.05), 0 8px 26px -12px rgba(41, 37, 31, 0.22);
   --cc-shadow-pop: 0 14px 36px -10px rgba(41, 37, 31, 0.25), 0 0 0 1px var(--border-hairline);
 }
-html[data-theme="paper"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubble); --cc-code-bg: var(--bg-code); --cc-chip: rgba(var(--ov), 0.08); }
+html[data-theme="paper"] .dockterm-panechat.cc-chat, html[data-theme="latte"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubble); --cc-code-bg: var(--bg-code); --cc-chip: rgba(var(--ov), 0.08); }
 
 /* -- reading column and type -- */
 .cc-chat .cc-scroll { padding: 28px 28px 36px; }
@@ -2798,11 +2800,20 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubb
 /* one line above the input while something runs and the column is not there */
 .cc-chip-slot { flex: 0 0 auto; position: relative; z-index: 6; padding: 0 24px 6px; }
 .cc-chip-slot[hidden] { display: none; }
-.cc-chip { display: flex; align-items: center; gap: 8px; max-width: var(--chat-width, 780px); margin: 0 auto; padding: 5px 12px 5px 10px; border: 1px solid var(--border-hairline); border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font: inherit; font-size: var(--t-ui); cursor: pointer; }
-.cc-chip:hover { border-color: var(--border-strong); color: var(--text-primary); }
-.cc-chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.cc-chip .cc-task-st { margin-top: 0; }
-.cc-chip .cc-task-meta { flex: 0 1 auto; }
+.cc-strip { max-width: var(--chat-width, 780px); margin: 0 auto; border-radius: 14px; background: var(--bg-surface); box-shadow: 0 0 0 1px var(--border-hairline); overflow: hidden; }
+.cc-strip-row { display: flex; align-items: center; }
+.cc-strip-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 5px 12px; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: var(--t-ui); text-align: left; cursor: pointer; }
+.cc-strip-main:hover { color: var(--text-primary); }
+.cc-strip-main b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; color: var(--text-primary); }
+.cc-strip-step { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.cc-strip-main .cc-task-st { margin-top: 0; }
+.cc-strip-main .cc-task-meta { flex: 0 0 auto; margin-left: auto; }
+.cc-strip-main > svg { width: 14px; height: 14px; margin-left: auto; transform: rotate(-90deg); transition: transform var(--dur) var(--ease); }
+.cc-strip.is-open .cc-strip-main > svg { transform: rotate(90deg); }
+.cc-strip-stop { flex: none; height: 26px; margin-right: 6px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text-secondary); font: inherit; font-size: var(--t-meta); cursor: pointer; }
+.cc-strip-stop:hover { background: var(--st-error-bg); color: var(--st-error); }
+.cc-strip-stop:disabled { opacity: 0.5; cursor: default; background: none; color: inherit; }
+.cc-strip-list { max-height: 240px; overflow-y: auto; padding: 6px 6px 0; }
 
 /* the open task */
 .cc-pane { position: relative; display: flex; flex-direction: column; min-height: 0; max-width: 100%; border-left: 1px solid var(--border-hairline); background: var(--bg-app); animation: ccRailIn 200ms var(--cc-ease-out, ease-out); }
@@ -2853,3 +2864,43 @@ html[data-theme="paper"] .dockterm-panechat.cc-chat { --cc-bubble: var(--bg-bubb
 .chat-tasks-btn { position: relative; }
 .chat-tasks-n { position: absolute; top: -4px; right: -4px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--accent-ink); font-size: 9.5px; font-weight: 700; line-height: 14px; text-align: center; }
 .chat-tasks-n[hidden] { display: none; }
+
+/* ==== quotes, saved prompts, 顺便问, actions on your own message (extras.js, composer.js) ==== */
+.cc-quote-btn { position: absolute; z-index: 45; top: 0; left: 0; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: 10px; background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--cc-shadow-pop, var(--shadow-2)); font: inherit; font-size: var(--t-ui); font-weight: 500; cursor: pointer; }
+.cc-quote-btn[hidden] { display: none; }
+.cc-quote-btn svg { color: var(--accent); }
+.cc-quote-btn:hover { background: var(--accent); color: var(--accent-ink); }
+.cc-quote-btn:hover svg { color: inherit; }
+.cc-quote-chip { flex: 1 1 100%; min-width: 0; display: flex; align-items: flex-start; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--bg-elevated); font-size: var(--t-ui); line-height: 1.5; color: var(--text-secondary); }
+.cc-quote-chip span { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.cc-user-quote { margin: 0 0 8px; padding: 1px 0 1px 11px; border-left: 2px solid var(--border-crisp); color: var(--text-secondary); font-size: 0.94em; line-height: 1.55; white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
+.cc-user-acts { display: flex; align-items: center; gap: 2px; margin-top: -2px; opacity: 0; transition: opacity var(--dur) var(--ease); }
+.cc-user:hover .cc-user-acts, .cc-user:focus-within .cc-user-acts { opacity: 1; }
+@media (hover: none) { .cc-user-acts { opacity: 0.8; } }
+.cc-user-acts button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border: 0; border-radius: 7px; background: none; color: var(--text-muted); font: inherit; font-size: var(--t-meta); cursor: pointer; }
+.cc-user-acts button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.cc-user-acts button.is-copied { color: var(--st-done); }
+.cc-btw-btn { flex: none; height: 30px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 9px; background: none; color: var(--text-secondary); font: inherit; font-size: var(--t-ui); white-space: nowrap; cursor: pointer; }
+.cc-btw-btn[hidden] { display: none; }
+@media (max-width: 520px) { .cc-pick:has(~ .cc-btw-btn:not([hidden])) { display: none; } }
+.cc-btw-btn:hover { background: var(--bg-hover); color: var(--text-primary); border-color: var(--border-crisp); }
+.cc-chat .cc-saved-menu { width: min(360px, calc(100vw - 40px)); max-height: min(420px, 60vh); }
+.cc-saved-row { display: flex; align-items: center; gap: 2px; border-radius: 8px; }
+.cc-saved-row:not(.is-edit):hover { background: var(--bg-hover); }
+.cc-saved-row button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.cc-saved-use { flex: 1; min-width: 0; min-height: 34px; padding: 6px 9px; text-align: left; font-size: var(--t-ui); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-chat .cc-saved-send, .cc-saved-row.is-edit button { flex: none; width: 28px; height: 28px; margin-right: 3px; border-radius: 7px; color: var(--text-muted); }
+.cc-chat .cc-saved-send { opacity: 0; }
+.cc-saved-row:hover .cc-saved-send, .cc-saved-send:focus-visible { opacity: 1; }
+@media (hover: none) { .cc-chat .cc-saved-send { opacity: 1; width: 38px; height: 38px; } }
+.cc-chat .cc-saved-send:hover { background: var(--accent); color: var(--accent-ink); }
+.cc-saved-row.is-edit { align-items: flex-start; margin-bottom: 4px; }
+.cc-saved-row.is-edit textarea { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--bg-input); color: var(--text-primary); font: inherit; font-size: var(--t-ui); line-height: 1.5; resize: none; outline: none; }
+.cc-saved-row.is-edit textarea:focus { border-color: var(--accent); }
+.cc-saved-row.is-edit button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.cc-saved-row.is-edit button:disabled { opacity: 0.3; cursor: default; }
+.cc-saved-foot { display: flex; gap: 4px; }
+.cc-saved-foot button { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text-secondary); font: inherit; font-size: var(--t-ui); cursor: pointer; }
+.cc-saved-foot button:last-child { margin-left: auto; }
+.cc-saved-foot button:hover { background: var(--bg-hover); color: var(--text-primary); }
+.cc-saved-foot .is-primary, .cc-saved-foot .is-primary:hover { background: var(--accent); color: var(--accent-ink); font-weight: 600; }

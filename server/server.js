@@ -37,6 +37,8 @@ const sessionScan = require('./session-scan');
 const healPolicy = require('./heal-policy');
 const { createSessionState } = require('./session-state');
 const { createChatSearch } = require('./chat-search');
+const { createSessionActions, readAsk } = require('./session-actions');
+const { createPrefs } = require('./prefs');
 
 // node-pty and ws come from this repo's node_modules (npm install)
 function requireDependency(name) {
@@ -2110,6 +2112,7 @@ const sessionState = createSessionState({
   },
   reaper: sessionLife.reaper,
   settingsFile: path.join(BASE_TAKT_DIR, 'notify.json'),
+  readAsk,
   port: PORT,
   // TAKT_NOTIFY=0: no desktop notifications (dev / test instances)
   ...(process.env.TAKT_NOTIFY === '0' ? { notifyExec: (cmd, args, cb) => cb(null) } : {}),
@@ -2117,6 +2120,20 @@ const sessionState = createSessionState({
   readJsonBody: (...a) => readJsonBody(...a),
 });
 sessionState.start();
+
+// Answer, write to or stop a conversation from the overview (session-actions.js)
+const sessionActions = createSessionActions({
+  entry: sessionState.entry,
+  getNode: getNodeById,
+  hub: chatHub,
+  runCmd,
+  sshArgs: (host) => sshArgsFor(host, { mux: true }),
+  sshOpts: DOCKTERM_SSH_OPTS,
+  onDone: (e) => sessionState.lookSoon(e.nodeId),
+});
+
+// Saved prompts and pinned conversations, the same on the computer and the phones
+const prefs = createPrefs({ file: path.join(BASE_TAKT_DIR, 'prefs.json'), sendJson: (...a) => sendJson(...a), readJsonBody: (...a) => readJsonBody(...a) });
 
 // Search in what was said, over all machines (chat-search.js)
 const chatSearch = createChatSearch({
@@ -2696,6 +2713,16 @@ const server = http.createServer(async (req, res) => {
     // API: node memory / takt_* sessions / one Claude per conversation (session-life.js)
     if (u.pathname.startsWith('/api/sessions-health') || u.pathname.startsWith('/api/nodes/')) {
       if (await sessionLife.handleHttp(req, res, u)) return;
+    }
+
+    if (req.method === 'POST' && u.pathname === '/api/session-state/act') {
+      const r = await sessionActions.act((await readJsonBody(req)) || {});
+      sendJson(res, 200, r);
+      return;
+    }
+    if (u.pathname === '/api/prefs') {
+      await prefs.handleHttp(req, res);
+      return;
     }
 
     // API: live session states (snapshot + SSE), viewed / focus reports, notification settings (session-state.js)

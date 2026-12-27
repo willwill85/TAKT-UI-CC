@@ -36,8 +36,8 @@ const WS_PATHS = new Set(['/ws/chat', '/ws/term', '/ws/ready']);
 // what a paired device may reach on the workbench
 const API = {
   GET: new Set(['/api/session-state', '/api/session-state/stream', '/api/claude-meta', '/api/chat-image', '/api/raw-file',
-    '/api/tree', '/api/files', '/api/file-content', '/api/usage', '/api/status', '/api/sessions-health', '/api/chat-search']),
-  POST: new Set(['/api/session-state/viewed', '/api/session-state/mute', '/api/ui/focus', '/api/chat-upload', '/api/sessions/register', '/api/sessions/rename',
+    '/api/tree', '/api/files', '/api/file-content', '/api/usage', '/api/status', '/api/sessions-health', '/api/chat-search', '/api/prefs']),
+  POST: new Set(['/api/session-state/viewed', '/api/session-state/act', '/api/prefs', '/api/session-state/mute', '/api/ui/focus', '/api/chat-upload', '/api/sessions/register', '/api/sessions/rename',
     '/api/projects', '/api/files/upload', '/api/files/mkdir', '/api/usage/refresh', '/api/heal']),
   PUT: new Set(['/api/project-tag']),
 };

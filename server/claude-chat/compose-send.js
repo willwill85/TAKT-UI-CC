@@ -181,6 +181,15 @@ if box is None and is_asking(p):
     done(False, "asking")
 
 stashed = False
+# after /rewind the message gone back to is in the box: the one sent now takes its place
+if box and cfg.get("drop") and squash(box_text(raw, p, box)) and squash(cfg["drop"]).startswith(squash(box_text(raw, p, box))[:24]):
+    for _ in range(2 * (cfg["drop"].count("\n") + 1) + 2):
+        tm("send-keys", "-t", sess, "C-u")
+        time.sleep(0.08)
+        raw, p = screen()
+        box = find_box(p)
+        if not box or not box_text(raw, p, box):
+            break
 if box and box_text(raw, p, box):
     # Claude Code's own stash: the draft comes back by itself after the next message
     tm("send-keys", "-t", sess, "C-s")

@@ -33,6 +33,7 @@ phone ── HTTPS ──▶ Cloudflare ── tunnel ──▶ remote-gateway.j
 ```
 
 - The workbench keeps answering on loopback only. The gateway passes on a fixed list (`remote-gateway.js`): conversations, terminals, files in the work folders of your servers, usage, machine states, and closing sessions.
+- Saved prompts are the same as on the computer; the first page also shows what each running conversation is doing.
 - Not on the list: adding or changing machines, routes, settings, deleting conversations or files, remote desktop, and the MCP server. Of the files on your computer only the synced work folders can be opened, and pictures that appear in a conversation.
 - HTML and SVG files are shown in a sandbox without access to the page or its cookie.
 - The phone keeps the page itself and the last lists, to open faster. Signing out clears the lists.

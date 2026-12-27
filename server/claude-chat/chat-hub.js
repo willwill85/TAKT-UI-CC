@@ -9,6 +9,7 @@ const {
   startRemoteStreamWatcher,
 } = require('./remote-jsonl');
 const { parseJsonlRecordsToEvents } = require('./terminal-transcript');
+const { rewindsTo, findPrompt, cutEvents, makeCut, flat } = require('./rewind');
 const { selectSnapshot, acceptIncrement, selectOlder, stateFromPage } = require('./branch');
 const {
   classifyClaudeScreen,
@@ -19,6 +20,7 @@ const {
   stopTurn,
   sendComposed,
   sendPanelKeys,
+  captureScreen,
   launchClaudeInTmux,
 } = require('./tmux-bridge');
 
@@ -289,6 +291,28 @@ function createChatHub({
     return changed;
   }
 
+  function cutToRewind(s, events) {
+    if (!s.cut) return events;
+    const kept = cutEvents(events, s.cut);
+    if (!kept) s.cut = null;
+    return kept || events;
+  }
+
+  // The conversation went back to before a message: that message and what followed leave the view, and its text goes
+  // back into the input box, as it does in the terminal
+  function onRewound(s, quote) {
+    const t = s.rewindTarget;
+    s.rewindTarget = null;
+    const prompt = (t && flat(t.text).startsWith(quote) && findPrompt(s.events, t.text, t.skip)) || findPrompt(s.events, quote);
+    if (!prompt) return;
+    s.cut = makeCut(s.events, prompt);
+    s.events = cutToRewind(s, s.events);
+    s.pendingUsers = [];
+    broadcast(s, { type: 'snapshot', state: buildPublicState(s), events: s.events });
+    broadcast(s, { type: 'rewound', text: prompt.payload.text });
+    saveSnapshot(s, 1500);
+  }
+
   function applyRemoteChunk(s, r, { incremental = false } = {}) {
     if (!r || !r.ok) {
       s.stale = true;
@@ -377,7 +401,7 @@ function createChatHub({
       // indexed: the node already cut the newest turns of the tab's branch out of the whole file
       s.indexed = Boolean(r.indexed);
       s.turnsTotal = Number(r.turnsTotal || 0);
-      const sel = s.indexed ? stateFromPage(r.records || [], r.proc || null) : selectSnapshot(r.records || [], r.proc || null);
+      const sel = s.indexed ? stateFromPage(r.records || [], r.proc || null) : selectSnapshot(r.records || [], r.proc ? { ...r.proc, ahead: Number(r.aheadBytes || 0) > 0 } : null);
       s.branch = sel.state;
       s.forkAhead = Number(r.aheadBytes || 0) > 0;
       // the branch reached its first record: nothing older in this file belongs to it
@@ -396,7 +420,7 @@ function createChatHub({
       if (parsed.meta.effort) s.effort = parsed.meta.effort;
       if (parsed.meta.permissionMode) s.jsonlMode = parsed.meta.permissionMode;
       s.contextUsage = parsed.meta.contextUsage || null;
-      s.events = parsed.events;
+      s.events = cutToRewind(s, parsed.events);
       s.liveStreamText = resolveLiveStreamText(s, sc);
       reconcilePendingUsers(s, parsed.emittedUserTexts, { fromSnapshot: true });
       broadcast(s, { type: 'snapshot', state: buildPublicState(s), events: s.events });
@@ -408,7 +432,15 @@ function createChatHub({
       const acc = Array.isArray(r.records) && r.records.length
         ? (s.branch ? acceptIncrement(s.branch, r.records) : { records: r.records, rewind: false })
         : { records: [], rewind: false };
-      if (acc.rewind) s.needsResync = true;
+      // this tab's Claude went on after what looked like another window's messages: they may have been its own
+      if (s.forkAhead && s.branch && acc.records.some((x) => x.type === 'assistant')) {
+        s.forkAhead = false;
+        s.needsResync = true;
+      }
+      if (acc.rewind) {
+        s.needsResync = true;
+        s.cut = null;
+      }
       const parsed = acc.records.length
         ? parseJsonlRecordsToEvents(acc.records, {
           startSeq: s.histSeq,
@@ -689,6 +721,7 @@ function createChatHub({
       text,
       id,
       claudeRunning: s.claudeRunning,
+      drop: (s.cut && s.cut.text) || '',
       isAsk: Boolean(s.ask),
       booting: Date.now() - (s.launchedAt || 0) < 15000,
       waitSec,
@@ -743,6 +776,8 @@ function createChatHub({
     entry.waiting = '';
     entry.sentAt = Date.now();
     if (sent.code !== 'ssh') entry.sendId = '';
+    // /btw leaves nothing in the transcript the message could be matched with: its answer is a panel
+    if (sent.ok && /^\/btw\s/.test(entry.text)) s.pendingUsers = s.pendingUsers.filter((p) => p !== entry);
     if (!sent.ok && sent.stuck) {
       entry.failed = 'pasting';
       sendWs(ws, { type: 'toast', level: 'error', message: sent.error });
@@ -762,6 +797,76 @@ function createChatHub({
     }
     wakeSession(s);
     reconcileWatchers(s.sshHost);
+    return sent;
+  }
+
+  /**
+   * A message from outside an open conversation (the overview board). It goes the same way as one typed there,
+   * so opening the conversation shows it, also when it failed.
+   */
+  async function post({ nodeId, tmux, tabIds = [], conversationId = '', cwd, title, running, text }) {
+    const known = sessionOf({ nodeId, tabIds, conversationId });
+    // the tab id has to lead to exactly this terminal
+    const s = known && sanitizeTmuxSessionId(known.tabId) === tmux ? known : getOrCreateSession({
+      tabId: tabIds[0] || String(tmux).replace(/^takt_/, ''), sessionId: conversationId, cwd, nodeId, title, resume: true,
+    });
+    if (sanitizeTmuxSessionId(s.tabId) !== tmux) return { ok: false, error: '没有找到这个会话的终端，请打开对话发送' };
+    if (conversationId && !s.resolvedSessionId) s.resolvedSessionId = conversationId;
+    if (!s.clients.size) s.claudeRunning = Boolean(running); // not followed right now: the state feed knows better
+    s.touchedAt = Date.now();
+    s.suggestion = '';
+    const entry = { id: `post-${crypto.randomUUID()}`, text, normText: text, normAttName: '', attachments: [], inflight: true, failed: '', createdAt: Date.now(), sentAt: 0 };
+    s.pendingUsers.push(entry);
+    const sent = await deliver(null, s, entry);
+    return sent.ok ? { ok: true } : { ok: false, error: sent.error || '发送失败' };
+  }
+
+  // Claude Code's own /rewind, with the cursor put on the message meant. What to restore is chosen in its panel,
+  // which the conversation shows; nothing has changed before that.
+  async function openRewind(s, { text, skip = 0 }) {
+    const tmuxSess = sanitizeTmuxSessionId(s.tabId);
+    const flat = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+    const want = flat(text);
+    if (!want) return { ok: false, error: '没有找到这条消息' };
+    const press = async (keys) => {
+      const r = await sendPanelKeys({ sshHost: s.sshHost, tmuxSess, keys, runCmd, sshOpts });
+      const panel = r.ok ? classifyClaudeScreen(r.paneText).panel : null;
+      if (panel) s.panel = panel;
+      return panel;
+    };
+    let panel = null;
+    // a panel left open (or an earlier /rewind at some row) goes first: the list is read upwards from its end
+    const open = await captureScreen({ sshHost: s.sshHost, tmuxSess, runCmd, sshOpts });
+    panel = open ? classifyClaudeScreen(open).panel : null;
+    for (let i = 0; i < 3 && panel; i++) panel = await press(['Escape']);
+    if (panel) return { ok: false, error: '先关掉打开着的面板' };
+    const sent = await sendComposed({ sshHost: s.sshHost, tmuxSess, text: '/rewind', runCmd, sshOpts });
+    if (!sent.ok) return { ok: false, error: sent.error || '没有打开 /rewind' };
+    for (let i = 0; i < 12 && !(panel && /^Rewind/i.test(panel.title)); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const r = await captureScreen({ sshHost: s.sshHost, tmuxSess, runCmd, sshOpts });
+      panel = r ? classifyClaudeScreen(r).panel : null;
+    }
+    if (!panel || !/^Rewind/i.test(panel.title)) return { ok: false, error: '没有打开 /rewind，请在终端里试' };
+    let left = Math.max(0, Number(skip) || 0);
+    let still = 0;
+    for (let i = 0; i < 200; i++) {
+      const was = JSON.stringify(panel.lines);
+      panel = await press(['Up']);
+      if (!panel) return { ok: false, error: '回退面板已关闭' };
+      const row = flat((panel.lines.find((l) => /^\s*❯/.test(l)) || '').replace('❯', '')).replace(/\s*(?:…|\.\.\.)$/, '');
+      const moved = JSON.stringify(panel.lines) !== was;
+      if (moved && row && want.startsWith(row) && (row.length >= 12 || row === want) && left-- <= 0) {
+        panel = await press(['Enter']);
+        s.rewindTarget = panel ? { text, skip: Math.max(0, Number(skip) || 0) } : null;
+        return panel ? { ok: true } : { ok: false, error: '没能选中这条消息' };
+      }
+      still = moved ? 0 : still + 1;
+      if (still >= 2) break;
+    }
+    await press(['Escape']);
+    s.panel = null;
+    return { ok: false, error: '回退列表里没有这条消息（只能退回到这次启动 Claude 之后、并且没有被压缩掉的消息）' };
   }
 
   function wakeSession(s) {
@@ -1079,8 +1184,22 @@ function createChatHub({
       return;
     }
 
+    if (type === 'rewind_to') {
+      if (!s.claudeRunning || (s.status !== 'idle' && !s.panel)) {
+        sendWs(ws, { type: 'toast', level: 'error', message: s.claudeRunning ? 'Claude 空闲时才能回退' : 'Claude 没有在运行，发条消息启动它之后再回退' });
+        return;
+      }
+      sendWs(ws, { type: 'toast', level: 'ok', message: '正在打开回退…' });
+      const r = await inOrder(s, () => openRewind(s, { text: msg.text, skip: msg.skip }));
+      if (!r.ok) sendWs(ws, { type: 'toast', level: 'error', message: r.error });
+      broadcast(s, { type: 'state', state: buildPublicState(s) });
+      wakeSession(s);
+      return;
+    }
+
     if (type === 'panel_key') {
       if (!s.panel) return;
+      const backTo = rewindsTo(s.panel, msg.keys);
       const r = await inOrder(s, () => sendPanelKeys({ sshHost: s.sshHost, tmuxSess, keys: msg.keys, runCmd, sshOpts }));
       if (!r.ok) {
         sendWs(ws, { type: 'toast', level: 'error', message: r.error || '按键没有送到终端' });
@@ -1088,6 +1207,7 @@ function createChatHub({
         const sc = classifyClaudeScreen(r.paneText);
         s.panel = sc.panel;
         s.ask = sc.ask;
+        if (backTo && !sc.panel) onRewound(s, backTo);
         broadcast(s, { type: 'state', state: buildPublicState(s) });
       }
       wakeSession(s);
@@ -1263,6 +1383,7 @@ function createChatHub({
 
   return {
     handleConnection,
+    post,
     warm,
     keepWarm,
     closeTab,

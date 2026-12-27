@@ -6,6 +6,7 @@
     const Act = window.TaktChatActivity;
     const Md = window.TaktChatMarkdown;
     const Tr = window.TaktChatTranscript;
+    const Extras = window.TaktChatExtras;
 
     // our own "working" mark: three dots turning slowly, each breathing in turn
     const WORK_MARK_SVG = '<svg class="cc-mark" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="3.6" r="1.75"/><circle cx="11.81" cy="10.2" r="1.75"/><circle cx="4.19" cy="10.2" r="1.75"/></svg>';
@@ -1236,17 +1237,23 @@
     }
 
     function renderUserHtml(u, expanded) {
-      const { rest: txt, pics, files } = splitUserText(u.text);
+      const { rest, pics, files } = splitUserText(u.text);
+      const { quotes, text: txt } = Extras.splitQuotes(rest);
       const long = txt.split('\n').length > 10 || txt.length > 640;
       return `
         <div class="cc-user" data-user-id="${Md.escapeHtml(u.id)}">
           ${renderImagesStrip(u.images)}
           ${pics.length && !(u.images || []).length ? pathImagesHtml(pics, { keepMissing: true }) : ''}
           ${files.length ? `<div class="cc-user-files">${files.map(renderFileChip).join('')}</div>` : ''}
-          ${txt ? `<div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${Md.linkText(txt)}</div>` : ''}
+          ${txt ? `<div class="cc-user-bubble${long && !expanded ? ' is-clamped' : ''}">${quotesHtml(quotes)}${Md.linkText(txt)}</div>` : ''}
           ${long ? `<button type="button" class="cc-user-expand" data-user-expand="${Md.escapeHtml(u.id)}">${expanded ? '收起' : '展开'}</button>` : ''}
+          ${embedded || !txt ? '' : `<div class="cc-user-acts"><button type="button" class="cc-copy-btn" data-user-copy="${Md.escapeHtml(u.id)}" title="复制这条消息" aria-label="复制这条消息">${COPY_SVG}</button><button type="button" data-user-rewind="${Md.escapeHtml(u.id)}" title="退回到这条消息之前（会先让你选恢复什么）"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3 2.5 6l3 3"/><path d="M2.5 6h6.75a3.75 3.75 0 0 1 0 7.5H6"/></svg>退回到这里</button></div>`}
         </div>
       `;
+    }
+
+    function quotesHtml(quotes) {
+      return quotes.map((q) => `<blockquote class="cc-user-quote">${Md.escapeHtml(q)}</blockquote>`).join('');
     }
 
     // ---- Keyed DOM patching ----
@@ -1854,7 +1861,8 @@
       const list = (Array.isArray(pendingList) ? pendingList : []).concat(
         (Array.isArray(outbox) ? outbox : []).map((o) => ({ text: o.text || '', queued: true })),
       );
-      const sig = JSON.stringify(list) + (afterLive ? '|after' : '');
+      const working = Boolean(currentTab && currentTab.state && currentTab.state.status === 'working');
+      const sig = JSON.stringify(list) + (afterLive ? '|after' : '') + (working ? '|busy' : '');
       if (sig === lastPendingSig) return;
       lastPendingSig = sig;
 
@@ -1882,12 +1890,15 @@
                     ? '机器暂时连不上，连上后自动发出…'
                   : p.inflight
                 ? '发送中…'
-                : '';
+                : working
+                  ? '等 Claude 做完手上这一步再读'
+                  : '';
+        const { quotes, text } = Extras.splitQuotes(p.text);
         const sentPics = (p.attachments || []).map((a) => String(a.remotePath || '')).filter((x) => /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i.test(x));
         return `
-          <div class="cc-user is-pending">
+          <div class="cc-user is-pending${p.failed ? ' is-failed' : ''}">
             ${sentPics.length ? pathImagesHtml(sentPics, { keepMissing: true }) : ''}
-            <div class="cc-user-bubble">${Md.linkText(p.text || '')}</div>
+            <div class="cc-user-bubble">${quotesHtml(quotes)}${Md.linkText(text)}</div>
             ${statText ? `<span class="cc-delivery${p.failed ? ' is-failed' : ''}">${Md.escapeHtml(statText)}${p.failed && p.id ? ` <button type="button" class="cc-resend" data-resend="${Md.escapeHtml(p.id)}">重发</button>` : ''}</span>` : ''}
           </div>
         `;
@@ -2323,8 +2334,10 @@
 
     // Prompt outline: one tick per question on the right edge; hover lists them, click jumps there.
     // Alt+↑ / Alt+↓ move between questions.
+    let promptsShown = [];
     function renderOutline(turns) {
       const users = turns.filter((t) => t.user && String(t.user.text || '').trim());
+      promptsShown = users;
       const sig = users.map((t) => t.id).join(',');
       if (sig === lastOutlineSig) return;
       lastOutlineSig = sig;
@@ -2880,6 +2893,20 @@
         openStatsTurnId = openStatsTurnId === tid ? '' : tid;
         lastTurnsUiSig = '';
         render(currentTab);
+        return;
+      }
+
+      const mine = e.target.closest('[data-user-copy], [data-user-rewind]');
+      if (mine) {
+        const at = promptsShown.findIndex((t) => t.user.id === (mine.dataset.userCopy || mine.dataset.userRewind));
+        if (at < 0) return;
+        const text = promptsShown[at].user.text || '';
+        if (mine.dataset.userCopy) {
+          navigator.clipboard.writeText(text).then(() => { mine.classList.add('is-copied'); setTimeout(() => mine.classList.remove('is-copied'), 1200); }, () => {});
+          return;
+        }
+        // the same words may have been sent again later: that many hits are passed over
+        actions.onRewind({ text, skip: promptsShown.slice(at + 1).filter((t) => t.user.text === text).length });
         return;
       }
 

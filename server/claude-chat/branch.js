@@ -120,9 +120,13 @@ function selectSnapshot(records, run) {
   const byUuid = new Map();
   for (const r of list) if (r && r.uuid) byUuid.set(r.uuid, r);
   let leaf = null;
+  // what the user sends carries no session_id in newer versions: a prompt after the run's last record is its own
+  // while its process works on it, unless another run wrote after it
+  const own = !runId || (run.ahead ? 0 : run.status === 'idle' ? Number(run.statusUpdatedAt || 0) + 2000 : Infinity);
   for (let i = list.length - 1; i >= 0 && !leaf; i--) {
     const r = list[i];
-    if (r && r.uuid && (!runId || recSid(r) === runId)) leaf = r;
+    if (!r || !r.uuid) continue;
+    if (!runId || recSid(r) === runId || (!recSid(r) && isHumanPrompt(r) && Date.parse(r.timestamp) <= own)) leaf = r;
   }
   for (let i = list.length - 1; i >= 0 && !leaf; i--) {
     if (list[i] && list[i].uuid) leaf = list[i];

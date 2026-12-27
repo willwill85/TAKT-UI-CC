@@ -247,6 +247,11 @@
           return;
         }
 
+        if (msg.type === 'rewound') {
+          if (activeView() === tv && !tv.draft && compView) compView.insertText(String(msg.text || ''));
+          return;
+        }
+
         if (msg.type === 'history.prepended') {
           const older = Array.isArray(msg.events) ? msg.events : [];
           if (older.length) {
@@ -529,6 +534,10 @@
             const tv = activeView();
             if (tv) sendWs(tv, { type: 'resend', id });
           },
+          onRewind: ({ text, skip }) => {
+            const tv = activeView();
+            if (tv) sendWs(tv, { type: 'rewind_to', text, skip });
+          },
           // askSig names the card the user saw; the server refuses the answer if the prompt changed since
           onAnswerAsk: (action) => sendAnswer(action),
           onLoadOlder: () => {
@@ -621,6 +630,8 @@
         },
       });
       mountPanel();
+      window.TaktChatExtras.quoteButton({ rootEl: mountEl, onQuote: (text) => compView.quote(text) });
+      window.TaktPrefs.load().catch(() => {});
     }
 
     function renderComposer(tv) {

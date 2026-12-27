@@ -632,8 +632,10 @@ def aligned_end(f, size):
 
 # Lines right after it that carry no run id and were written in the same moment (turn_duration and other
 # system lines, metadata) are its own
-def extend_view_end(f, end, size, needle, last_ts):
-    limit = iso_ms(iso_to_ms(last_ts) + 120000) if last_ts else ""
+def extend_view_end(f, end, size, needle, last_ts, until=""):
+    # up to two minutes after the run's own last record, or for as long as its process is known to be at work
+    # (what the user sends carries no session_id: only the answer to it does)
+    limit = max(iso_ms(iso_to_ms(last_ts) + 120000), until) if last_ts else ""
     f.seek(end)
     data = f.read(min(size - end, 4 << 20))
     pos = 0
@@ -701,7 +703,7 @@ def find_view_end(f, size, run, since_ms, until_ms, budget=768 << 20):
                 continue
             ts = line_ts(ln)
             if needle in ln and (not ts or since <= ts <= until):
-                return extend_view_end(f, offs[k], size, needle, ts)
+                return extend_view_end(f, offs[k], size, needle, ts, until)
             if ts and ts < since and before_start is None:
                 before_start = offs[k]
         if before_start is not None:
@@ -1115,6 +1117,20 @@ def run_window(proc):
     until = iso_ms(upd + 120000) if ((proc or {}).get("status") == "idle" and upd) else "9999"
     return run, since, until
 
+def own_prompt(ix, i, end, proc):
+    """The prompt this run is answering, when it is newer than the run's last record i (it starts the branch after a
+    rewind); i when there is none, or when it is another window's."""
+    O, K, S, T = ix["o"], ix["k"], ix["s"], ix["t"]
+    idle = (proc or {}).get("status") == "idle"
+    upto = iso_ms(int((proc or {}).get("statusUpdatedAt") or 0) + 2000) if idle else "9999"
+    last = bisect.bisect_left(O, end) - 1
+    if last + 1 < len(O) and S[last + 1] >= 0:
+        return i  # another run answered it
+    for j in range(last, i, -1):
+        if K[j] == "P" and S[j] < 0 and T[j] <= upto:
+            return j
+    return i
+
 def branch_view(ix, f, size, proc):
     """(leaf, view end): the newest record of the tab's own process run (see find_view_end) and where the
     conversation it shows ends in the file; leaf -1: nothing indexed."""
@@ -1129,7 +1145,8 @@ def branch_view(ix, f, size, proc):
             for i in range(n - 1, -1, -1):
                 if S[i] == rid and (not T[i] or since <= T[i] <= until):
                     needle = b'"session_id":"' + run.encode() + b'"'
-                    return i, extend_view_end(f, O[i] + N[i], size, needle, T[i])
+                    end = extend_view_end(f, O[i] + N[i], size, needle, T[i], until)
+                    return own_prompt(ix, i, end, proc), end
         if since:
             for i in range(n - 1, -1, -1):
                 if T[i] and T[i] < since:
