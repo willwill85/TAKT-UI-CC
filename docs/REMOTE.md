@@ -16,7 +16,7 @@ bash scripts/remote-access.sh takt.example.com        # a name that is not in us
 
 The script creates a Cloudflare Tunnel and its DNS record, and two launch agents: the gateway and the tunnel. No port is opened on your router. It then shows a QR code: scan it with the phone's camera. To pair another device later: `bash scripts/remote-access.sh pair`, or 设置 → 手机 in the workbench.
 
-For a home screen icon, use "Add to Home Screen" first, open TAKT from there and type the code: on iOS that app has its own cookies, apart from Safari's.
+For a home screen icon, use "Add to Home Screen" first, open TAKT from there and type the code: on iOS that app has its own cookies, apart from Safari's. An icon added before the end of December 2026 leaves an empty strip at the bottom of the screen on iOS 26 and later (WebKit bug 313800): remove it, add it again and pair once more.
 
 **Notifications.** 机器 → 这台手机 → 开启通知: the phone tells you when Claude waits for an answer or is done, without the page being open; a tap opens that conversation. Each phone chooses what it wants to hear about, and 不再通知 in the menu of a conversation silences that one everywhere. On an iPhone this needs TAKT on the home screen (iOS 16.4 or later).
 

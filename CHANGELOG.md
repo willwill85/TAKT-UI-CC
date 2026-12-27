@@ -14,6 +14,8 @@
 - ⌘/ shows every shortcut.
 - Fixed: after a rewind, or when a message was sent more than two minutes after the last answer, the message could be missing from the conversation view until it was opened again (newer Claude Code versions write messages without the run they belong to).
 
+- Phone: no empty strip below the page when TAKT is opened from the home screen of an iPhone. iOS makes a page with a transparent status bar too short, so TAKT no longer asks for one; an icon keeps what it was added with, so add it again. Until then the strip is smaller and has the colour of the page. The input box also sits right on the keyboard.
+
 **Notifications on the phone, search in what was said**
 - A paired phone can notify you when Claude waits for an answer or is done (Web Push, encrypted for that phone, no account or app needed). A tap opens the conversation; notifications already dealt with are taken back. Off until you turn it on: 机器 → 这台手机 → 开启通知. Notifications also say what Claude answered last.
 - 不再通知 in the menu of a conversation silences it on the computer and on every phone.
