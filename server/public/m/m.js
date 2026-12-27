@@ -31,13 +31,29 @@
   theme();
   // iOS lays the keyboard over the page instead of shrinking it
   const vv = window.visualViewport;
+  const root = document.documentElement;
+  /**
+   * An icon added while the page still asked for a transparent status bar gets a page that is too short by the
+   * height of that bar, with an empty strip at the bottom (WebKit bug 313800). The strip already keeps clear of
+   * the home indicator, so no more room is left for it.
+   */
+  function isShort() {
+    const top = parseFloat(getComputedStyle(root).getPropertyValue('--sat')) || 0;
+    const { width, height } = window.screen;
+    const missing = (window.innerHeight > window.innerWidth ? Math.max(width, height) : Math.min(width, height)) - window.innerHeight;
+    return Boolean(navigator.standalone) && top > 0 && missing >= top - 3 && missing < 100;
+  }
   function fit() {
-    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    root.classList.toggle('is-typing', window.innerHeight - vv.height > 120);
+    root.classList.toggle('is-short', isShort());
     if (vv.offsetTop) window.scrollTo(0, 0);
   }
   if (vv) {
     vv.addEventListener('resize', fit);
     vv.addEventListener('scroll', fit);
+    window.addEventListener('pageshow', fit);
+    document.addEventListener('visibilitychange', fit);
     fit();
   }
 
