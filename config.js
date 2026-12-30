@@ -66,8 +66,17 @@ function getMcpToken() {
   return token;
 }
 
+// Where TAKT itself runs (docs/HUB.md). On a server that is always on: {"role": "hub"}. On a computer that uses the
+// TAKT of such a server: {"hub": "<ssh host>"}; nothing but the door to it then runs here.
+const ROLE = String(process.env.TAKT_ROLE || fileConfig.role || '') === 'hub' ? 'hub' : '';
+const HUB = ROLE ? '' : String(process.env.TAKT_HUB || fileConfig.hub || '').trim();
+if (HUB && !/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(HUB)) throw new Error(`not an ssh host: ${HUB}`);
+
 module.exports = {
   HOME,
+  ROLE,
+  HUB,
+  HUB_PORT: Number(process.env.TAKT_HUB_PORT || fileConfig.hubPort || 3080),
   getMcpToken,
   MCP_HOST: process.env.TAKT_MCP_HOST || '127.0.0.1',
   TAKT_HOME,

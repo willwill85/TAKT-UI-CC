@@ -49,6 +49,8 @@ Optional JSON object in `$TAKT_HOME/config.json`. Unknown keys are ignored; an i
 | Key | Same as | Meaning |
 |---|---|---|
 | `workspaceLinkDir` | `TAKT_WORKSPACE_LINK_DIR` | Folder for the `<alias> → <local work dir>` convenience links (`~/` is expanded). The environment variable wins when both are set. |
+| `role` | `TAKT_ROLE` | `"hub"`: TAKT runs on a server, without copies of the work folders and without an MCP server of its own. Written by `scripts/hub.sh`, see [HUB.md](HUB.md). |
+| `hub` | `TAKT_HUB` | SSH name of the server whose TAKT this computer uses. `hubPort` (`TAKT_HUB_PORT`): its port there, 3080 by default. |
 
 ```json
 { "workspaceLinkDir": "~/Documents/Servers" }
