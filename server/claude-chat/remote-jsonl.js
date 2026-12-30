@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const zlib = require('zlib');
 const { sshArgsFor } = require('../route-selector');
 const { FAINT_PY } = require('./faint-text');
+const { BG_PY } = require('../remote-procs');
 
 // Reads remote ~/.claude/projects/<slug>/<session>.jsonl bytes and captures the visible
 // tmux pane + running interactive `claude` process metadata. The only thing it writes on the node is its own
@@ -542,6 +543,8 @@ SESS_KEYS = ("pid", "sessionId", "cwd", "tmux", "status", "statusUpdatedAt", "na
 UUID_ONLY_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 RUN_DIR_RE = re.compile(r"/claude-\d+/[^/]+/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/tasks(?:/|$)")
 
+BG_PY
+
 def proc_start_ticks(pid):
     try:
         with open("/proc/%d/stat" % pid) as f:
@@ -763,7 +766,11 @@ def discover_state(tmux_sess, tab_cwd, sid, known_path, claimed_paths):
         cli = read_cli_session(tmux_name=tmux_sess)
         if cli and not claude_pid and cli["pid"] in procs:
             claude_pid = cli["pid"]
-    run = run_id_of(claude_pid) if (cli and claude_pid) else ""
+    # the terminal shows a background session: its own process has nothing to do with the conversation
+    shown = attached(claude_pid) if claude_pid else None
+    if shown:
+        cli = read_cli_session(pid=int(shown["pid"])) or cli
+    run = run_id_of(cli["pid"] if shown else claude_pid) if (cli and claude_pid) else ""
 
     claimed_by_others = set()
     for pid, pr in procs.items():
@@ -1623,7 +1630,7 @@ if chosen:
             res.update(page_extra)
 
 out(res)
-`.trim().replace('FAINT_PY', () => FAINT_PY);
+`.trim().replace('FAINT_PY', () => FAINT_PY).replace('BG_PY', () => BG_PY);
 
 // The reader goes along with every call: compressed it is a quarter of the size, which counts on a slow uplink
 let readerZ = '';
