@@ -174,9 +174,21 @@ a.m-btn { display: inline-block; margin-top: 16px; line-height: 46px; text-decor
 /* the terminal */
 .m-term { flex: 1 1 auto; min-height: 0; padding: 6px 4px 0 8px; background: var(--term-bg); overflow: hidden; touch-action: none; }
 .m-term .xterm-viewport { background-color: transparent !important; }
-.m-keys { flex: 0 0 auto; display: flex; gap: 6px; padding: 7px 10px calc(var(--sab) + 7px); background: var(--bg-sidebar); border-top: 1px solid var(--border-hairline); overflow-x: auto; scrollbar-width: none; }
+.m-keys { flex: 0 0 auto; display: flex; gap: 6px; padding: 7px 10px; background: var(--bg-sidebar); border-top: 1px solid var(--border-hairline); overflow-x: auto; scrollbar-width: none; }
 .m-keys button { flex: 0 0 auto; min-width: 44px; height: 40px; padding: 0 11px; border: 0; border-radius: var(--radius-md); background: var(--bg-active); font: 14px var(--font-mono); }
 .m-keys button:active, .m-keys button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.m-keys [data-k="⌨"] { font-size: 23px; }
+.m-line { position: relative; flex: 0 0 auto; display: flex; align-items: flex-end; gap: 8px; padding: 1px 10px calc(var(--sab) + 8px); background: var(--bg-sidebar); }
+.m-line textarea { flex: 1 1 auto; min-width: 0; min-height: 42px; padding: 9px 13px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-input); color: var(--text-primary); font: 16px/1.4 var(--font-mono); resize: none; -webkit-appearance: none; appearance: none; }
+.m-line textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.m-line button { flex: 0 0 auto; height: 42px; border: 0; border-radius: var(--radius-lg); background: var(--bg-active); font-size: 14px; }
+.m-line-mode { padding: 0 11px; color: var(--text-secondary); }
+.m-line .m-line-mode[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.m-line .m-line-go { width: 42px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); }
+.m-line-go svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.m-line.is-direct::after { content: "按键直接发到终端"; position: absolute; left: 80px; top: 11px; color: var(--text-muted); font-size: 15px; pointer-events: none; }
+/* with a mouse the terminal takes the keys itself */
+@media (hover: hover) and (pointer: fine) { .m-line, .m-keys [data-k="⌨"] { display: none; } .m-keys { padding-bottom: calc(var(--sab) + 7px); } }
 @media (prefers-reduced-motion: reduce) { .m-sheet-box, .m-lamp { animation: none !important; } }
 
 /* the conversation on a narrow touch screen */

@@ -4,10 +4,12 @@
 
   const P = window.TaktPhone;
   const { $, esc, toast } = P;
-  const KEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['Ctrl', null], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['^C', '\x03'], ['粘贴', 'paste'], ['⏎', '\r']];
+  const KEYS = [['⌨', 'keyboard'], ['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['Ctrl', null], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['^C', '\x03'], ['粘贴', 'paste'], ['⏎', '\r']];
   let loaded = null;
   let cur = null; // { tab, term, fit, ws, timer, watch }
   let ctrl = false;
+  // without a mouse the page's own field takes the typing: iOS opens its keyboard for nothing less than a real one
+  const touch = window.matchMedia('(pointer: coarse)').matches;
 
   function load() {
     if (!loaded) {
@@ -91,15 +93,16 @@
     if (cur !== c || !window.Terminal) return;
     const box = $('termBox');
     box.innerHTML = '';
-    c.term = new window.Terminal({ fontSize: 12, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono'), theme: colors(), scrollback: 3000, cursorBlink: true });
+    c.term = new window.Terminal({ fontSize: 12, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono'), theme: colors(), scrollback: 3000, cursorBlink: true, cursorInactiveStyle: 'block' });
     c.fit = new window.FitAddon.FitAddon();
     c.term.loadAddon(c.fit);
     c.term.open(box);
+    if (touch) c.term.textarea.disabled = true; // xterm.js would take the focus for its hidden field at every tap
     c.fit.fit();
     c.term.onData(input);
     c.term.onResize(({ cols, rows }) => send({ type: 'resize', cols, rows }));
     let again = 0;
-    c.watch = new ResizeObserver(() => { clearTimeout(again); again = setTimeout(() => { if (cur === c) c.fit.fit(); }, 120); });
+    c.watch = new ResizeObserver(() => { clearTimeout(again); again = setTimeout(() => { if (cur === c) { c.fit.fit(); c.term.scrollToBottom(); } }, 120); });
     c.watch.observe(box);
     connect(c);
   }
@@ -118,7 +121,102 @@
     e.preventDefault();
   }, { passive: false });
 
+  // ---- typing ----
+  // 整行: the text goes out when it is sent, so every keyboard, dictation and Chinese input work as usual.
+  // 逐键: each key goes out at once, for programs that react to single keys.
+  const field = $('termText');
+  const BLANK = String.fromCharCode(0x200b); // in 逐键 the field is never empty: deleting it is how the delete key is noticed
+  const NAMED = { Escape: '\x1b', Tab: '\t', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D', Backspace: '\x7f' };
+  let direct = false;
+  let composing = false;
+  let newline = false; // Shift+Enter
+
+  const key = (data) => send({ type: 'input', data });
+  const online = () => Boolean(cur && cur.ws && cur.ws.readyState === WebSocket.OPEN);
+
+  function setDirect(on) {
+    direct = on;
+    P.store.set('termDirect', on);
+    $('termMode').setAttribute('aria-pressed', String(on));
+    $('termLine').classList.toggle('is-direct', on);
+    field.placeholder = on ? '' : '输入命令或文字';
+    field.value = on ? BLANK : '';
+    grow();
+  }
+  function grow() {
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(field.scrollHeight + 2, 112)}px`;
+  }
+
+  /** 逐键: what the field holds goes out */
+  function drain() {
+    if (!direct || composing || field.value === BLANK) return;
+    const text = field.value.split(BLANK).join('').replace(/\r?\n/g, '\r');
+    if (!field.value.includes(BLANK)) key('\x7f');
+    if (text) input(text);
+    field.value = BLANK;
+    field.setSelectionRange(1, 1);
+  }
+
+  function enter() {
+    if (direct || !field.value) {
+      key('\r');
+      return;
+    }
+    if (!online()) { toast('终端还没有连上'); return; }
+    const c = cur;
+    const text = field.value;
+    field.value = '';
+    grow();
+    if (text.includes('\n')) c.term.paste(text);
+    else key(text);
+    // on its own: together with the text Claude Code takes it for a new line of a paste
+    setTimeout(() => { if (cur === c) key('\r'); }, 120);
+  }
+
+  field.addEventListener('compositionstart', () => { composing = true; });
+  field.addEventListener('compositionend', () => { composing = false; setTimeout(drain, 0); });
+  field.addEventListener('input', (e) => {
+    if (direct) { drain(); return; }
+    if (ctrl && !composing && e.data && e.data.length === 1) { // Ctrl + a letter is a key, not text
+      const at = field.selectionStart;
+      field.value = field.value.slice(0, at - 1) + field.value.slice(at);
+      input(e.data);
+    }
+    grow();
+  });
+  field.addEventListener('beforeinput', (e) => {
+    if (e.inputType !== 'insertLineBreak') return;
+    if (newline) { newline = false; return; }
+    e.preventDefault();
+    enter();
+  });
+  field.addEventListener('keydown', (e) => { // a real keyboard, too
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      newline = e.shiftKey && !direct;
+      if (newline) return;
+      e.preventDefault();
+      enter();
+      return;
+    }
+    const seq = e.ctrlKey && /^[a-z]$/i.test(e.key) ? String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64) : direct ? NAMED[e.key] : '';
+    if (!seq) return;
+    e.preventDefault();
+    key(seq);
+  });
+  $('termLine').addEventListener('submit', (e) => { e.preventDefault(); enter(); });
+  $('termLine').addEventListener('pointerdown', (e) => { if (e.target !== field) e.preventDefault(); });
+  $('termMode').addEventListener('click', () => {
+    setDirect(!direct);
+    field.focus();
+    toast(direct ? '逐键：按一个键就发一个' : '整行：写完再发送');
+  });
+  $('termBox').addEventListener('click', () => { if (touch) field.focus(); });
+  setDirect(P.store.get('termDirect', false));
+
   function hide() {
+    field.blur();
     const c = cur;
     cur = null;
     if (!c) return;
@@ -136,10 +234,22 @@
     const b = ev.target.closest('[data-k]');
     if (!b || !cur) return;
     const [k, seq] = KEYS.find((x) => x[0] === b.dataset.k);
-    if (k === 'Ctrl') setCtrl(!ctrl);
+    if (seq === 'keyboard') {
+      if (document.activeElement === field) field.blur();
+      else field.focus();
+    } else if (k === 'Ctrl') setCtrl(!ctrl);
     else if (seq === 'paste') {
       try { if (cur.term) cur.term.paste(await navigator.clipboard.readText()); } catch { toast('浏览器不允许读取剪贴板'); }
-    } else send({ type: 'input', data: seq });
+    } else if (k === '⏎') enter();
+    else {
+      // Tab completes what was written so far, ^C drops it
+      if (!direct && (k === 'Tab' || k === '^C')) {
+        if (k === 'Tab' && field.value) key(field.value);
+        field.value = '';
+        grow();
+      }
+      key(seq);
+    }
   });
 
   P.screens.t = { show, hide };

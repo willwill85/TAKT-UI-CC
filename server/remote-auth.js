@@ -30,10 +30,11 @@ function createRemoteAuth({ file, now = Date.now }) {
     fs.renameSync(tmp, file);
   }
 
-  function newCode() {
+  /** by: the paired device that asked for it, when it was not this computer */
+  function newCode({ by = '' } = {}) {
     let c = '';
     for (let i = 0; i < CODE_LEN; i++) c += ALPHABET[crypto.randomInt(ALPHABET.length)];
-    code = { hash: hash(c), until: now() + CODE_TTL_MS, tries: 0 };
+    code = { hash: hash(c), until: now() + CODE_TTL_MS, tries: 0, by };
     return { code: c.match(/.{4}/g).join('-'), until: code.until };
   }
 
@@ -48,10 +49,11 @@ function createRemoteAuth({ file, now = Date.now }) {
       if (code.tries >= CODE_TRIES) code = null;
       return null;
     }
+    const { by } = code;
     code = null;
     const id = crypto.randomBytes(9).toString('base64url');
     const secret = crypto.randomBytes(32).toString('base64url');
-    devices.push({ id, secret: hash(secret), name: String(name || '手机').slice(0, 80), createdAt: now(), seenAt: now() });
+    devices.push({ id, secret: hash(secret), name: String(name || '手机').slice(0, 80), createdAt: now(), seenAt: now(), ...(by ? { by } : {}) });
     save();
     return id + '.' + secret;
   }
@@ -85,7 +87,7 @@ function createRemoteAuth({ file, now = Date.now }) {
     check,
     revoke,
     codeOpen: () => Boolean(code && now() <= code.until),
-    list: () => devices.map(({ id, name, createdAt, seenAt }) => ({ id, name, createdAt, seenAt })),
+    list: () => devices.map(({ id, name, createdAt, seenAt, by }) => ({ id, name, createdAt, seenAt, by })),
   };
 }
 

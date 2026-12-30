@@ -60,7 +60,7 @@
       const name = document.createElement('b');
       name.textContent = d.name;
       const when = document.createElement('span');
-      when.textContent = `${new Date(d.createdAt).toLocaleDateString('zh-CN')} 配对，最近使用 ${new Date(d.seenAt).toLocaleString('zh-CN')}`;
+      when.textContent = `${new Date(d.createdAt).toLocaleDateString('zh-CN')} ${d.by ? `由 ${d.by} ` : ''}配对，最近使用 ${new Date(d.seenAt).toLocaleString('zh-CN')}`;
       const b = document.createElement('button');
       b.textContent = '移除';
       b.addEventListener('click', async () => {
