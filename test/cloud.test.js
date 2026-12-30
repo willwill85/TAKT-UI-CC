@@ -154,6 +154,15 @@ test('link: an upload arrives whole and is acknowledged', async (t) => {
   assert.ok(s.got.filter((m) => m.t === 'ack' && m.id === 6).reduce((n, m) => n + m.n, 0) > s.big.length - wire.ACK_EVERY);
 });
 
+test('link: a body also with DELETE', async (t) => {
+  const s = await setup(t);
+  s.say({ t: 'req', id: 7, method: 'DELETE', path: '/api/sessions?id=x', headers: { 'content-type': 'application/json' }, more: true });
+  s.state.ws.send(wire.packData(7, Buffer.from('{"id":"x"}')));
+  s.say({ t: 'end', id: 7 });
+  const a = await s.answer(7);
+  assert.deepEqual([a.t, a.status, JSON.parse(a.text).echo], ['all', 200, '{"id":"x"}']);
+});
+
 test('link: a terminal both ways, and its end', async (t) => {
   const s = await setup(t);
   s.say({ t: 'ws', id: 9, path: '/ws/term?tabId=1' });

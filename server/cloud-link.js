@@ -61,6 +61,7 @@ function createCloudLink({ url, node, token, port, onConfig = () => {}, log = co
     const fail = (error) => { if (calls.get(id) === c) { done(); say({ t: 'fail', id, error: String(error || 'error') }); } };
     const h = { ...pick(headers, HEADERS_IN), host: local };
     if (typeof body === 'string') h['content-length'] = Buffer.byteLength(body);
+    else if (more) h['transfer-encoding'] = 'chunked'; // Node says it by itself for some methods only
     c.req = http.request({ host: '127.0.0.1', port, method, path, headers: h }, (res) => {
       c.res = res;
       const type = String(res.headers['content-type'] || '');
