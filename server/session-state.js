@@ -383,7 +383,7 @@ function mergeTx(cache, tx) {
 // Runs on the node (python3, stdlib only). argv: hints ("<pid>\t<conversation id>\t<bytes already scanned>
 // \t<project dir>" lines), then the Claude pids. Prints the reaper's "@@JSONL" candidate lines, then "@@TX"
 // and one JSON object per hinted transcript.
-const STATE_PY = String.raw`import os, sys, re, glob, json, mmap
+const STATE_PY = P.BG_PY + '\n' + String.raw`import os, sys, re, glob, json, mmap
 root = os.path.expanduser("~/.claude/projects")
 hints = []
 for ln in (sys.argv[1] if len(sys.argv) > 1 else "").split("\n"):
@@ -582,9 +582,8 @@ targets = []
 own = {}
 for pid in pids:
     try:
-        with open(os.path.join(os.path.expanduser("~/.claude/sessions"), pid + ".json")) as f:
-            o = json.load(f)
-        sid = o.get("sessionId") if isinstance(o, dict) and str(o.get("pid")) == pid else None
+        o = attached(pid) or sess_file(pid)
+        sid = o.get("sessionId") if o else None
         if isinstance(sid, str) and UUID.match(sid):
             own[pid] = sid.lower()
     except Exception:

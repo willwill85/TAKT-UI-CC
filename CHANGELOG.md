@@ -22,6 +22,7 @@
 - Background tasks show as a strip above the input box on narrow windows and on the phone, with their time and a stop button. A message Claude has not read yet is half transparent.
 - New themes: Nord, Tokyo Night, Catppuccin (dark and light) and Gruvbox, the terminal in the same colours.
 - ⌘/ shows every shortcut.
+- Fixed: a conversation made with `/fork` (or `claude --bg`) runs in the background, and its tab showed the terminal's own empty session instead: wrong title, state and an empty conversation. The tab now follows the fork, and opening one that is running uses `claude attach` instead of a resume that can't work.
 - Fixed: after a rewind, or when a message was sent more than two minutes after the last answer, the message could be missing from the conversation view until it was opened again (newer Claude Code versions write messages without the run they belong to).
 
 - Phone: no empty strip below the page when TAKT is opened from the home screen of an iPhone. iOS makes a page with a transparent status bar too short, so TAKT no longer asks for one; an icon keeps what it was added with, so add it again. Until then the strip is smaller and has the colour of the page. The input box also sits right on the keyboard.

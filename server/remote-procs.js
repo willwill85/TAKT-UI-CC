@@ -234,6 +234,76 @@ const DUP_AWK = [
 ].join('\n');
 
 /**
+ * Background sessions (Claude Code 2.1.35x+): /fork and "claude --bg" run a conversation in a process of their own,
+ * outside every terminal (kind "bg" in its ~/.claude/sessions/<pid>.json). A terminal that shows one, after /resume or
+ * "claude attach", still has its own, nearly empty session in its file, with parkedJobId next to it. attached() says
+ * which background session such a terminal shows: the one named on the command line, the one its TAKT tab was opened
+ * for, or the only one there is; None when that is not clear. Python without single quotes (it runs as python3 -c '...').
+ */
+const BG_PY = [
+  'import json, os, re, sys',
+  'SESS = os.path.expanduser("~/.claude/sessions")',
+  'def sess_file(pid):',
+  '    try:',
+  '        with open(os.path.join(SESS, str(pid) + ".json")) as f:',
+  '            o = json.load(f)',
+  '    except Exception:',
+  '        return None',
+  '    if not isinstance(o, dict) or str(o.get("pid")) != str(pid):',
+  '        return None',
+  '    if o.get("procStart") is not None:',
+  '        try:',
+  '            with open("/proc/%s/stat" % pid) as f:',
+  '                if f.read().rsplit(")", 1)[1].split()[19] != str(o["procStart"]):',
+  '                    return None',
+  '        except Exception:',
+  '            if o.get("kind") == "bg" and os.path.isdir("/proc/self"):',
+  '                return None',
+  '    return o',
+  'def background():',
+  '    try:',
+  '        pids = [n[:-5] for n in os.listdir(SESS) if n.endswith(".json") and n[:-5].isdigit()]',
+  '    except Exception:',
+  '        return []',
+  '    return [o for o in map(sess_file, pids) if o and o.get("kind") == "bg" and re.match(r"^[0-9a-fA-F-]{36}$", str(o.get("sessionId")))]',
+  'def attached(pid):',
+  '    o = sess_file(pid) or {}',
+  '    if o.get("kind") == "bg":',
+  '        return None',
+  '    try:',
+  '        with open("/proc/%s/cmdline" % pid, "rb") as f:',
+  '            words = f.read().decode("utf-8", "replace").split("\\0")',
+  '    except Exception:',
+  '        words = []',
+  '    asked = words[words.index("attach") + 1].lower() if "attach" in words[1:3] and len(words) > words.index("attach") + 1 else ""',
+  '    if not asked and not o.get("parkedJobId"):',
+  '        return None',
+  '    bg = background()',
+  '    if asked:',
+  '        hit = [b for b in bg if b["sessionId"].lower().startswith(asked) or str(b.get("jobId")).lower() == asked] or [b for b in bg if asked in str(b.get("name")).lower()]',
+  '        return hit[0] if len(hit) == 1 else None',
+  '    tab = str(o.get("tmux") or "").split(":")[0]',
+  '    hit = [b for b in bg if tab == "takt_" + b["sessionId"][:28]] or [b for b in bg if b.get("cwd") == o.get("cwd")]',
+  '    return hit[0] if len(hit) == 1 else None',
+].join('\n');
+
+// "C <pid>" for every terminal that shows background session argv[1], for DUP_AWK; "J <job>" when it runs at all
+const BG_FIND_PY = [
+  BG_PY,
+  'want = sys.argv[1].lower()',
+  'for b in background():',
+  '    if b["sessionId"].lower() != want:',
+  '        continue',
+  '    if re.match(r"^[A-Za-z0-9]{4,40}$", str(b.get("jobId"))):',
+  '        print("J " + b["jobId"])',
+  '    for n in os.listdir(SESS):',
+  '        if n.endswith(".json") and n[:-5].isdigit():',
+  '            a = attached(n[:-5]) if os.path.isdir("/proc/" + n[:-5]) else None',
+  '            if a and a["sessionId"] == b["sessionId"]:',
+  '                print("C " + n[:-5])',
+].join('\n');
+
+/**
  * Claude Code (2.1.3xx+) keeps ~/.claude/sessions/<pid>.json for every running interactive CLI: the exact
  * conversation (sessionId), its tmux pane, display name and busy/idle status. Only these fields are read
  * (never the *.key files next to them); a file whose pid is gone or was reused (procStart != the
@@ -241,27 +311,14 @@ const DUP_AWK = [
  * it runs as python3 -c '...'.
  */
 const PIDS_PY = [
-  'import json, os, sys',
-  'd = os.path.expanduser("~/.claude/sessions")',
+  BG_PY,
   'KEYS = ("sessionId", "cwd", "tmux", "name", "nameSource", "status", "statusUpdatedAt", "updatedAt", "kind")',
   'for pid in sys.argv[1:]:',
   '    if not pid.isdigit():',
   '        continue',
-  '    try:',
-  '        with open(os.path.join(d, pid + ".json")) as f:',
-  '            o = json.load(f)',
-  '    except Exception:',
+  '    o = attached(pid) or sess_file(pid)',
+  '    if not o:',
   '        continue',
-  '    if not isinstance(o, dict) or str(o.get("pid")) != pid:',
-  '        continue',
-  '    ps = o.get("procStart")',
-  '    if ps is not None:',
-  '        try:',
-  '            with open("/proc/%s/stat" % pid) as f:',
-  '                if f.read().rsplit(")", 1)[1].split()[19] != str(ps):',
-  '                    continue',
-  '        except Exception:',
-  '            pass',
   '    r = {"pid": int(pid)}',
   '    for k in KEYS:',
   '        if k in o and (isinstance(o[k], (str, int, float)) and not isinstance(o[k], bool)):',
@@ -301,6 +358,8 @@ function tmuxSessionOfPidFile(tmux) {
 }
 
 module.exports = {
+  BG_PY,
+  BG_FIND_PY,
   PIDS_PY,
   parsePidFiles,
   tmuxSessionOfPidFile,
