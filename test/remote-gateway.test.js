@@ -290,3 +290,17 @@ test('the pairing page answers this computer only', async (t) => {
   const code = JSON.parse((await call(port, 'POST', '/code', { headers: { ...local, origin: `http://127.0.0.1:${port}` } })).body).code;
   assert.ok(auth.pair(code));
 });
+
+test('a paired phone can let another device in; nobody else can', async (t) => {
+  const { port, auth, cookie } = await setup(t);
+  const ask = (headers) => call(port, 'POST', '/pair-code', { headers });
+  assert.equal((await ask({ origin: ORIGIN })).status, 401);
+  assert.equal((await ask({ cookie, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await call(port, 'GET', '/pair-code', { headers: { cookie } })).status, 404);
+  assert.equal(auth.codeOpen(), false);
+  const r = JSON.parse((await ask({ cookie, origin: ORIGIN })).body);
+  assert.equal(r.host, HOST);
+  const paired = await call(port, 'POST', '/pair', { headers: { origin: ORIGIN, 'user-agent': 'iPhone Safari/1' }, body: JSON.stringify({ code: r.code }) });
+  assert.equal(paired.status, 200);
+  assert.deepEqual(auth.list().map((d) => [d.name, d.by]), [['test', undefined], ['iPhone · Safari', 'test']]);
+});

@@ -115,6 +115,8 @@ The app is a WKWebView + native [SwiftTerm](https://github.com/migueldeicaza/Swi
 | `npm run start:all` / `bash scripts/start.sh` | Start workbench + MCP server (idempotent, survives closing the terminal) |
 | `npm run stop` | Stop both and close the MCP tunnels (remote tmux sessions keep running) |
 | `bash scripts/remote-access.sh takt.example.com` | Optional: follow and answer your conversations from a phone, on your own domain ([docs/REMOTE.md](docs/REMOTE.md)) |
+| `bash scripts/hub.sh move my-server` | Optional: run TAKT on a server that is always on; the computer only opens it, and the phone works while it is off ([docs/HUB.md](docs/HUB.md)) |
+| `bash scripts/link-machines.sh server-a server-b` | Optional: let your machines reach each other's files ([docs/HUB.md](docs/HUB.md#machines-that-reach-each-others-files)) |
 | `npm run doctor` | Diagnose local setup and every node (ssh, tmux, claude, MCP tunnel…) |
 | `bash scripts/remote-bootstrap.sh` | Install tmux/python3/syncthing on a Linux server (`ssh host 'bash -s' < scripts/remote-bootstrap.sh`) |
 

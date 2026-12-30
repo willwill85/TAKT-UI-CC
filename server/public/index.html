@@ -4870,7 +4870,7 @@
             cfgBanner.className = 'sb-empty';
             cfgBanner.innerHTML = `
               <div style="font-weight:600; color:var(--text-primary); margin-bottom:4px;">${escapeHtml(activeNode.name)} 还没有接入 SSH</div>
-              <div>本地同步目录 <code>${escapeHtml(activeNode.localWorkDir)}</code> 已就绪。填入 SSH Host 后会自动打通 MCP 逆向隧道与 Syncthing。</div>
+              <div>${activeNode.localWorkDir ? `本地同步目录 <code>${escapeHtml(activeNode.localWorkDir)}</code> 已就绪。填入 SSH Host 后会自动打通 MCP 逆向隧道与 Syncthing。` : '填入 SSH Host 后就能使用。'}</div>
               <button class="btn btn-primary" id="btnBannerBindSsh" style="margin-top:8px;">配置这台机器</button>
             `;
             cfgBanner.querySelector('#btnBannerBindSsh').addEventListener('click', () => openNodeManagerModal(activeNode.id));
@@ -4922,7 +4922,7 @@
           const sessCount = folderSessions.length;
           const isCollapsed = !q && collapsedProjects.has(folderKey);
           const badgeText = `${folder.nodeBadge || 'KR-1'} · ${folder.localWorkAlias || 'work'}`;
-          const mappingTitle = `${folder.nodeName || folder.nodeId} (${folder.sshHost || '未配SSH'}:${folder.path} <-> Mac ${folder.localPath || folder.localWorkDir})`;
+          const mappingTitle = `${folder.nodeName || folder.nodeId} (${folder.sshHost || '未配SSH'}:${folder.path}${folder.localPath || folder.localWorkDir ? ` <-> Mac ${folder.localPath || folder.localWorkDir}` : ''})`;
 
           const showSections = selectedNodeFilter === 'all' && nodesData.length > 1;
           if (showSections && folder.nodeId !== lastSectionNodeId) {
@@ -6976,13 +6976,15 @@
           document.getElementById('pillSsh').title += `\nTailscale ${st.tailscale.ok ? `在线${tsIp ? ` · ${tsIp}` : ''}` : '未连接'}`;
 
           const failedMcpHosts = Array.isArray(st.mcp.failedHosts) ? st.mcp.failedHosts : [];
-          dotMcp.className = `status-dot ${st.mcp.ok ? 'ok' : 'err'}`;
+          // TAKT runs on a server and no computer is on: nothing is broken, its tools are just not there
+          const noComputer = Array.isArray(st.computers) && !st.mcp.localHttpOk;
+          dotMcp.className = `status-dot ${st.mcp.ok ? 'ok' : noComputer ? 'warn' : 'err'}`;
           textMcp.textContent = st.mcp.ok
             ? (failedMcpHosts.length ? `MCP ${failedMcpHosts.length} 个节点断开` : 'MCP')
-            : st.mcp.localHttpOk ? 'MCP 隧道断开' : 'MCP 服务离线';
+            : st.mcp.localHttpOk ? 'MCP 隧道断开' : noComputer ? '电脑离线' : 'MCP 服务离线';
           document.getElementById('pillMcp').title = st.mcp.ok
             ? `本机 MCP 反向隧道正常 · ${st.mcp.tools} 个工具${failedMcpHosts.length ? `\n断开：${failedMcpHosts.join(', ')}` : ''}`
-            : st.mcp.localHttpOk ? `隧道断开，正在自动重连${failedMcpHosts.length ? `\n${failedMcpHosts.join(', ')}` : ''}` : '本机 MCP 服务未运行，正在拉起';
+            : st.mcp.localHttpOk ? `隧道断开，正在自动重连${failedMcpHosts.length ? `\n${failedMcpHosts.join(', ')}` : ''}` : noComputer ? '没有电脑连着：Mac 工具和文件同步暂停，其他功能照常' : '本机 MCP 服务未运行，正在拉起';
 
           const needFiles = Number(st.syncthing.needFiles || 0);
           const needBytes = Number(st.syncthing.needBytes || 0);
@@ -6990,13 +6992,13 @@
           dotSync.className = `status-dot ${st.syncthing.ok && needFiles === 0 ? 'ok' : 'warn'}`;
           textSync.textContent = needFiles > 0
             ? `同步中 ${needFiles} 个文件${needBytes ? ` · ${fmtBytes(needBytes)}` : ''}`
-            : st.syncthing.ok ? 'Syncthing' : 'Syncthing 未连接';
+            : st.syncthing.ok ? 'Syncthing' : noComputer ? '同步暂停' : 'Syncthing 未连接';
           document.getElementById('pillSyncthing').title = needFiles > 0
             ? `Syncthing 待同步 ${needFiles} 个文件`
             : st.syncthing.ok ? 'Syncthing 已同步' : 'Syncthing 未连接';
 
           // "修复连接" only shows up when something is actually broken
-          const broken = !st.ssh.online || onlineN < totalN || !st.mcp.ok || failedMcpHosts.length > 0;
+          const broken = !st.ssh.online || onlineN < totalN || (!noComputer && (!st.mcp.ok || failedMcpHosts.length > 0));
           document.getElementById('btnHealLinks').hidden = !broken;
 
           // Routine healing belongs to the MCP watchdog: a blanket heal tears down healthy tunnels too. From here

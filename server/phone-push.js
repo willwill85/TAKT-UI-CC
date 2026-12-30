@@ -8,9 +8,9 @@
  */
 
 const fs = require('node:fs');
-const http = require('node:http');
 const path = require('node:path');
 const { newVapidKeys, cleanSubscription, sendPush } = require('./web-push');
+const { followNotes } = require('./note-stream');
 
 const RETRY_MS = [5000, 30000, 120000];
 const MAX_AT_ONCE = 4;
@@ -115,39 +115,7 @@ function createPhonePush({ file, host, devices, send = sendPush, retryMs = RETRY
   const test = (id) => deliver(id, { title: 'TAKT', body: '通知已开启。Claude 等你或做完时会在这里提醒。', tag: 'takt-test', key: '', badge: 0 }, { tries: [] });
 
   /** Follows the workbench's state feed, for as long as this process runs */
-  function follow({ port, retry = 5000 }) {
-    let stopped = false;
-    let req = null;
-    let timer = null;
-    const again = () => {
-      if (stopped || timer) return;
-      timer = setTimeout(() => { timer = null; connect(); }, retry);
-    };
-    function connect() {
-      req = http.get({ host: '127.0.0.1', port, path: '/api/session-state/stream', headers: { host: `127.0.0.1:${port}` } }, (res) => {
-        let buf = '';
-        res.setEncoding('utf8');
-        res.setTimeout(70000, () => res.destroy()); // the feed says something every 20 s
-        res.on('data', (d) => {
-          buf += d;
-          for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
-            const block = buf.slice(0, i);
-            buf = buf.slice(i + 2);
-            if (!block.startsWith('event: note\n')) continue;
-            try { onNote(JSON.parse(block.slice(block.indexOf('data: ') + 6))).catch(() => {}); } catch {}
-          }
-        });
-        res.on('close', again);
-      });
-      req.on('error', again);
-    }
-    connect();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      if (req) req.destroy();
-    };
-  }
+  const follow = ({ port, retry }) => followNotes({ host: '127.0.0.1', port, headers: { host: `127.0.0.1:${port}` } }, onNote, { retry });
 
   return { get, set, drop, test, onNote, follow };
 }

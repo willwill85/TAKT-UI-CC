@@ -1241,7 +1241,7 @@ function createSessionState({
     // the phones choose for themselves what they want to hear about
     const noted = sse.size ? decideNotifications(current, { lastSent: notedLast }) : [];
     if (noted.length) {
-      const events = noted.map(({ kind, key, title, session, nodeBadge, question, said }) => ({ kind, key, title, session, nodeBadge, question: question || '', said }));
+      const events = noted.map(({ kind, key, title, session, nodeBadge, tabId, question, said }) => ({ kind, key, title, session, nodeBadge, tabId, question: question || '', said }));
       const needsYou = snapshot().needsYou;
       for (const res of sse) sseWrite(res, 'note', { events, needsYou });
     }

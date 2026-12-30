@@ -86,6 +86,11 @@
       </header>
       <div class="m-term" id="termBox"></div>
       <div class="m-keys" id="termKeys"></div>
+      <form class="m-line" id="termLine">
+        <button type="button" class="m-line-mode" id="termMode" aria-pressed="false">逐键</button>
+        <textarea id="termText" rows="1" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="输入到终端"></textarea>
+        <button type="submit" class="m-line-go" id="termGo" aria-label="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+      </form>
     </section>
     <div class="m-sheet" id="sheet" hidden></div>
     <div class="m-toast" id="toast" role="status" hidden></div>

@@ -116,11 +116,11 @@
     try {
       r = await fetch(url, { method, cache: 'no-store', ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
     } catch {
-      throw new Error('连接不上电脑，请稍后再试');
+      throw new Error('连接不上 TAKT，请稍后再试');
     }
     if (r.status === 401) { leave(); throw new Error('这台设备已退出'); }
     const o = await r.json().catch(() => null);
-    if (!o || (o.ok === false && !o.needsForce && !o.openTab)) throw new Error((o && o.error) || (r.status === 502 ? '电脑上的 TAKT 没有在运行' : `出错了 (${r.status})`));
+    if (!o || (o.ok === false && !o.needsForce && !o.openTab)) throw new Error((o && o.error) || (r.status === 502 ? 'TAKT 没有在运行' : `出错了 (${r.status})`));
     return o;
   }
 

@@ -8,6 +8,7 @@ echo "data: $TAKT_HOME   ports: ui=$TAKT_PORT mcp=$TAKT_MCP_PORT"
 echo
 echo "Local machine"
 NODE_BIN="$(find_node)" && ok "Node.js $("$NODE_BIN" -v)" || fail "Node.js >= 22.13 missing"
+icloud_check
 [ -d "$REPO_ROOT/node_modules/node-pty" ] && ok "npm dependencies installed" || fail "run scripts/install.sh"
 command -v ssh >/dev/null && ok "ssh" || fail "ssh missing"
 command -v syncthing >/dev/null && ok "syncthing installed" || warn "syncthing not installed (optional)"

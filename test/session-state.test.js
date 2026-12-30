@@ -401,7 +401,7 @@ test('muted: not on this computer, not on a phone; the "note" event ignores the 
   await http('POST', '/api/session-state/mute', { id: X, muted: false });
   const [note] = await turn();
   assert.equal(note.needsYou, 1);
-  assert.deepEqual(note.events, [{ kind: 'done', key: 'n1/' + name, title: 'Session feed', session: name, nodeBadge: 'KR-1', question: '', said: 'Done All tests pass.' }]);
+  assert.deepEqual(note.events, [{ kind: 'done', key: 'n1/' + name, title: 'Session feed', session: name, nodeBadge: 'KR-1', tabId: '', question: '', said: 'Done All tests pass.' }]);
 });
 
 test('buildNotification: one session, or a coalesced burst', () => {

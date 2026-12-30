@@ -2,6 +2,16 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**TAKT on a server**
+- TAKT can move from your computer to a server that is always on (`bash scripts/hub.sh move <server>`): projects, names, labels, settings and the phone page. The computer then only opens it over SSH, and the phone keeps working while the computer is off. Mac tools and Syncthing pause until it is back. `hub.sh back` undoes it. See docs/HUB.md.
+- There the file panel, uploads and moves work on the machine itself, without a synced copy.
+- The status bar and the phone show which computers are on.
+- `scripts/link-machines.sh`: your machines reach each other over SSH, and with `--mount` see each other's disks as folders.
+
+**A keyboard for the terminal on the phone**
+- The terminal has an input line of its own: a tap opens the keyboard. A line goes out when you send it (Chinese input and dictation work), or every key at once with 逐键. ⌨ opens and closes the keyboard.
+- 配对新设备: a paired phone can let another device in, without the computer.
+
 **Overview, and the small things of every day**
 - 总览 (⌘⇧O, or the button on top of the sidebar): the running conversations of all machines in four lanes, 等你确认 / 正在跑 / 做完没看 / 空闲. A card shows what Claude is doing right now, for how long, and the lines this turn added and removed. Questions are answered on the card (with the command they are about), replies and stopping too; everything also works with the keyboard. An answer names the question it was given for: if another one is on screen by then, nothing is sent.
 - The sidebar says under each live conversation what it is doing, its question or Claude's last words, with the changed lines. A third view, 状态, groups by state; conversations can be pinned to the top.

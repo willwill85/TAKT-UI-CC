@@ -199,7 +199,7 @@ function createGateway({ host, auth, upstreamPort, push = null, log = console.lo
       const name = deviceName(req.headers['user-agent']);
       const value = body && auth.pair(body.code, { name });
       log(`[remote] pairing ${value ? 'ok: ' + name : 'refused'}`);
-      if (!value) return json(res, 403, { ok: false, error: '配对码不对或已过期，请在电脑上重新生成' });
+      if (!value) return json(res, 403, { ok: false, error: '配对码不对或已过期，请重新生成一个' });
       res.setHeader('Set-Cookie', `${COOKIE}=${value}; Path=/; Max-Age=${COOKIE_AGE_S}; Secure; HttpOnly; SameSite=Lax`);
       return json(res, 200, { ok: true });
     }
@@ -219,6 +219,11 @@ function createGateway({ host, auth, upstreamPort, push = null, log = console.lo
       dropDevice(device.id);
       res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
       return json(res, 200, { ok: true });
+    }
+    // a phone that is in may let another one in: also when no computer is on, and for a new icon on the home screen
+    if (req.method === 'POST' && u.pathname === '/pair-code') {
+      log(`[remote] pairing code asked for by ${device.name}`);
+      return json(res, 200, { ok: true, host, ...auth.newCode({ by: device.name }) });
     }
     if (push && u.pathname === '/push') {
       if (get) return json(res, 200, { ok: true, ...push.get(device.id) });

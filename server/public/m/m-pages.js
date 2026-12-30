@@ -318,7 +318,7 @@
       const whole = await trip('/sw.js');
       const colo = ((entry && entry.text.match(/^colo=([A-Z]{3})$/m)) || [])[1];
       if (!whole) return;
-      line = `${colo ? `经${ENTRY[colo] || ` ${colo} `}，到那里 ${entry.ms} 毫秒，` : ''}到电脑 ${whole.ms} 毫秒`;
+      line = `${colo ? `经${ENTRY[colo] || ` ${colo} `}，到那里 ${entry.ms} 毫秒，` : ''}到 TAKT ${whole.ms} 毫秒`;
     } catch {
       line = '';
     }
@@ -326,17 +326,25 @@
     if (el) el.textContent = line && `线路：${line}`;
   }
 
+  // only where TAKT runs on a server: the computers that bring their tools along
+  function computersHtml() {
+    const list = (status && status.computers) || [];
+    if (!list.length) return '';
+    return `<div class="m-group"><span>电脑</span></div>${list.map((c) => `<div class="m-card"><header><span class="m-lamp is-${c.online ? 'done' : 'offline'}"></span><b>${esc(c.name)}</b><span>${c.online ? '在线' : '离线'}</span></header>
+      <small>${c.online ? (c.tools ? 'Mac 工具可用' : 'Mac 工具没有运行') : 'Mac 工具和文件同步暂停，其他功能照常'}</small></div>`).join('')}`;
+  }
+
   function renderNodes() {
     if ($('pNodes').hidden) return;
     const t = store.get('theme', 'auto');
     $('pNodes').innerHTML = `${usageHtml()}
       <div class="m-group"><span>机器</span><button type="button" class="m-link" data-act="nodes">刷新</button></div>
-      ${tree.nodes.map(nodeHtml).join('')}
+      ${tree.nodes.map(nodeHtml).join('')}${computersHtml()}
       <div class="m-group"><span>这台手机</span></div>
       <div class="m-card"><div class="m-seg" role="group" aria-label="外观">${[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([k, name]) => `<button type="button" data-theme-to="${k}" aria-pressed="${k === t}">${name}</button>`).join('')}</div>
         ${P.push.cardHtml()}
         <small id="line">${line && `线路：${line}`}</small>
-        <div class="m-card-acts"><button type="button" class="m-link" data-act="line">测线路</button><button type="button" class="m-link is-danger" data-act="logout">退出这台设备</button></div></div>`;
+        <div class="m-card-acts"><button type="button" class="m-link" data-act="line">测线路</button><button type="button" class="m-link" data-act="pair">配对新设备</button><button type="button" class="m-link is-danger" data-act="logout">退出这台设备</button></div></div>`;
   }
   $('pNodes').addEventListener('click', async (ev) => {
     const b = ev.target.closest('button');
@@ -371,8 +379,15 @@
       if (!r) return;
       try { await api(`/api/nodes/${encodeURIComponent(id)}/sessions-settings`, { method: 'POST', body: { autoClose: r.id } }); loadNodes(); } catch (e) { toast(e.message); }
     }
+    if (act === 'pair') {
+      try {
+        const r = await api('/pair-code', { method: 'POST' });
+        const pick = await sheet({ title: `配对码 ${r.code}`, note: `5 分钟内有效，只能用一次。在新设备上打开 ${r.host}，输入它。`, items: [{ id: 'copy', label: '复制配对码' }] });
+        if (pick) navigator.clipboard.writeText(r.code).then(() => toast('已复制'), () => toast('没能复制，请手动输入'));
+      } catch (e) { toast(e.message); }
+    }
     if (act === 'logout') {
-      const r = await sheet({ title: '退出这台设备？', note: '之后要在电脑上重新配对才能用。', items: [{ id: 'yes', label: '退出', danger: true }] });
+      const r = await sheet({ title: '退出这台设备？', note: '之后要重新配对才能用。', items: [{ id: 'yes', label: '退出', danger: true }] });
       if (!r) return;
       await fetch('/logout', { method: 'POST' }).catch(() => {});
       P.leave();

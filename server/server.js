@@ -24,6 +24,15 @@ const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
+
+// This computer uses the TAKT of a server ("hub" in config.json): only the door to it runs here
+if (cfg.HUB) {
+  require('./hub-client').main();
+  return;
+}
+// TAKT itself on a server: no copies of the work folders here, and no Mac to open things on (docs/HUB.md)
+const ON_SERVER = cfg.ROLE === 'hub';
+
 const { createChatHub } = require('./claude-chat/chat-hub');
 const { createChatPreloader } = require('./claude-chat/chat-preload');
 const { createSnapshotCache } = require('./claude-chat/snapshot-cache');
@@ -39,6 +48,11 @@ const { createSessionState } = require('./session-state');
 const { createChatSearch } = require('./chat-search');
 const { createSessionActions, readAsk } = require('./session-actions');
 const { createPrefs } = require('./prefs');
+const { createRemoteFiles, placeOnNode, rootOf } = require('./remote-files');
+const { createComputers } = require('./computers');
+const { macOpenArgs } = require('./open-on-mac');
+const { isLoopbackHost, isLocalOrigin } = require('./local-guard');
+const { createMcpSupervisor } = require('./mcp-supervisor');
 
 // node-pty and ws come from this repo's node_modules (npm install)
 function requireDependency(name) {
@@ -85,7 +99,7 @@ const CHAT_PUBLIC_DIR = path.join(PUBLIC_DIR, 'chat');
 const tmuxAliases = createTmuxAliases(BASE_TAKT_DIR);
 
 try {
-  fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
+  if (!ON_SERVER) fs.mkdirSync(LOCAL_WORK_DIR, { recursive: true });
 } catch (err) {
   if (err && err.code !== 'ENOENT') throw err;
   console.warn(`[warn] Skipping mkdir for unavailable default work dir: ${LOCAL_WORK_DIR}`);
@@ -129,20 +143,7 @@ function pipeFileToResponse(filePath, res) {
   stream.pipe(res);
 }
 
-// Local-only guard helpers (see SECURITY.md): loopback Host blocks DNS rebinding,
-// same-origin check blocks cross-site requests from web pages.
-function isLoopbackHost(hostHeader) {
-  const h = String(hostHeader || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
-  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
-}
-function isSameLocalOrigin(origin) {
-  try {
-    const o = new URL(origin);
-    return isLoopbackHost(o.host) && Number(o.port || 80) === PORT;
-  } catch {
-    return false;
-  }
-}
+const isSameLocalOrigin = (origin) => isLocalOrigin(origin, PORT);
 
 function shSingleQuote(str) {
   return `'${String(str).replace(/'/g, `'\\''`)}'`;
@@ -218,9 +219,13 @@ const DEFAULT_NODES = [
 function ensureNodeLocalDirAndSymlink(node) {
   try {
     const alias = String(node.localWorkAlias || path.basename(node.localWorkDir || 'work2')).replace(/[^a-zA-Z0-9_-]/g, '');
+    node.localWorkAlias = alias;
+    if (ON_SERVER) {
+      node.localWorkDir = '';
+      return;
+    }
     const localDir = node.localWorkDir || path.join(BASE_TAKT_DIR, alias);
     node.localWorkDir = localDir;
-    node.localWorkAlias = alias;
     fs.mkdirSync(localDir, { recursive: true });
 
     // Seed CLAUDE.md and .stignore if new workN directory
@@ -366,10 +371,10 @@ async function closeLegacyTunnelSock(sshHost) {
 // 4. Auto-pair Syncthing device & folder if Syncthing is installed on the remote Linux host
 async function provisionLinuxNode(node) {
   ensureNodeLocalDirAndSymlink(node);
-  const logs = [`本地目录已就绪: ${node.localWorkDir}`];
+  const logs = ON_SERVER ? [] : [`本地目录已就绪: ${node.localWorkDir}`];
 
   // Register local folder in Mac Syncthing if API key available
-  const stKey = getSyncthingApiKey();
+  const stKey = ON_SERVER ? null : getSyncthingApiKey();
   let macDeviceId = '';
   if (stKey && node.syncthingFolderId) {
     try {
@@ -408,7 +413,7 @@ async function provisionLinuxNode(node) {
   }
 
   // The node's MCP reverse tunnel belongs to the MCP server's watchdog (mcp-server/server.js): the caller asks
-  // it to heal this node only (postMcpSystemHeal([node.id])). Provisioning never tears down or builds tunnels.
+  // it to heal this node only (mcpSupervisor.heal([node.id])). Provisioning never tears down or builds tunnels.
   await closeLegacyTunnelSock(node.sshHost);
 
   // Provision remote work directory + ~/.claude.json MCP entry + read remote Syncthing Device ID
@@ -546,131 +551,22 @@ print(json.dumps({"ok": True, "workDir": work_dir, "mcpUrl": mcp_url, "syncthing
 // accepts TCP connections on the MCP port. TAKT_MCP_SUPERVISOR=0 disables the supervisor entirely
 // (e.g. when the MCP server is managed by launchd or scripts/start.sh).
 // ----------------------------------------------------------------------------
-const MCP_SUPERVISOR_ENABLED = process.env.TAKT_MCP_SUPERVISOR !== '0';
-const MCP_SUPERVISOR_INTERVAL_MS = 10000;
-const MCP_STATUS_TIMEOUT_MS = 4000;
-const MCP_SPAWN_AFTER_FAILURES = 3;
-// Address to probe for the TCP check (the MCP server binds cfg.MCP_HOST; wildcard binds are reachable on loopback)
-const MCP_PROBE_HOST = ['', '0.0.0.0', '::'].includes(String(cfg.MCP_HOST || '')) ? '127.0.0.1' : cfg.MCP_HOST;
-let mcpSupervisorBusy = false;
-let mcpStatusFailures = 0;
+const MCP_SUPERVISOR_ENABLED = process.env.TAKT_MCP_SUPERVISOR !== '0' && !ON_SERVER;
 // last /system-status document of the MCP server (supervisor and /api/status)
 let mcpStatusCache = { at: 0, data: null };
-
-function supervisorLog(msg) {
-  console.log(`[${new Date().toISOString()}] [mcp-supervisor] ${msg}`);
-}
-
-// true when something accepts connections on host:port. Only a refused connection counts as "nothing
-// listens"; a timeout or any other error is treated as "maybe busy" so it can never lead to a second spawn.
-function isTcpPortListening(port, host = '127.0.0.1', timeoutMs = 1500) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const sock = net.connect({ port, host });
-    const finish = (listening) => {
-      if (settled) return;
-      settled = true;
-      try { sock.destroy(); } catch {}
-      resolve(listening);
-    };
-    sock.setTimeout(timeoutMs, () => finish(true));
-    sock.once('connect', () => finish(true));
-    sock.once('error', (err) => finish(!(err && err.code === 'ECONNREFUSED')));
-  });
-}
+const mcpSupervisor = createMcpSupervisor({
+  url: MCP_URL,
+  host: cfg.MCP_HOST,
+  port: MCP_PORT,
+  script: MCP_SERVER_SCRIPT,
+  logDir: cfg.LOG_DIR,
+  onStatus: (data) => { mcpStatusCache = { at: Date.now(), data }; },
+});
+if (MCP_SUPERVISOR_ENABLED) mcpSupervisor.start();
+else mcpSupervisor.log(ON_SERVER ? 'off: the MCP server runs on the computers that use this TAKT' : 'disabled (TAKT_MCP_SUPERVISOR=0)');
 
 // /api/heal acts on one node at most once a minute, however often the page asks
 const healGate = healPolicy.createHealGate({ minGapMs: healPolicy.HEAL_DEFAULTS.minHealGapMs });
-
-// POST /system-heal?nodes=<id,id>: the MCP watchdog heals those nodes, and only the ones whose tunnel is not
-// healthy (it probes first and keeps at least a minute between two heals of one node). Resolves the MCP
-// server's status document, or null.
-async function postMcpSystemHeal(nodeIds, { timeoutMs = 60000 } = {}) {
-  const ids = healPolicy.parseNodeList(nodeIds);
-  if (!ids.length) return null;
-  const res = await fetch(`${MCP_URL}/system-heal?nodes=${ids.map(encodeURIComponent).join(',')}`, {
-    method: 'POST',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return res.ok ? res.json().catch(() => null) : null;
-}
-
-function spawnMcpServer(reason) {
-  if (!fs.existsSync(MCP_SERVER_SCRIPT)) {
-    supervisorLog(`cannot start MCP server: ${MCP_SERVER_SCRIPT} not found`);
-    return;
-  }
-  let logFd = null;
-  try {
-    fs.mkdirSync(cfg.LOG_DIR, { recursive: true });
-    logFd = fs.openSync(path.join(cfg.LOG_DIR, 'mcp-server.log'), 'a');
-  } catch {}
-  try {
-    const out = logFd === null ? 'ignore' : logFd;
-    const mcpChild = spawn(process.execPath, [MCP_SERVER_SCRIPT, '--http'], {
-      detached: true,
-      stdio: ['ignore', out, out],
-      env: { ...process.env },
-    });
-    mcpChild.on('error', (err) => supervisorLog(`MCP server spawn failed: ${err.message}`));
-    mcpChild.unref();
-    supervisorLog(`started MCP server (pid ${mcpChild.pid || '?'}) on :${MCP_PORT}: ${reason}`);
-  } catch (err) {
-    supervisorLog(`MCP server spawn failed: ${err && err.message}`);
-  } finally {
-    if (logFd !== null) {
-      try { fs.closeSync(logFd); } catch {}
-    }
-  }
-}
-
-// immediate: skip the consecutive-failure count (user pressed "heal"); the port check still applies.
-async function ensureMacMcpDaemonRunning({ immediate = false } = {}) {
-  if (!MCP_SUPERVISOR_ENABLED || mcpSupervisorBusy) return;
-  mcpSupervisorBusy = true;
-  try {
-    let alive = false;
-    let st = null;
-    try {
-      const res = await fetch(`${MCP_URL}/system-status`, { signal: AbortSignal.timeout(MCP_STATUS_TIMEOUT_MS) });
-      if (res.ok) {
-        alive = true;
-        st = await res.json().catch(() => null);
-      }
-    } catch {}
-
-    if (alive) {
-      // liveness only: tunnels are healed by the MCP server's own watchdog, one failing node at a time
-      mcpStatusFailures = 0;
-      if (st) mcpStatusCache = { at: Date.now(), data: st };
-      return;
-    }
-
-    mcpStatusFailures += 1;
-    if (!immediate && mcpStatusFailures < MCP_SPAWN_AFTER_FAILURES) return;
-    if (await isTcpPortListening(MCP_PORT, MCP_PROBE_HOST)) {
-      // Up but slow (or hung): starting another copy would only fight over the port and the tunnels
-      if (mcpStatusFailures === MCP_SPAWN_AFTER_FAILURES) {
-        supervisorLog(`/system-status failed ${mcpStatusFailures}x but :${MCP_PORT} is listening; not starting another MCP server`);
-      }
-      return;
-    }
-    const failures = mcpStatusFailures;
-    mcpStatusFailures = 0;
-    spawnMcpServer(immediate ? 'requested by heal' : `/system-status failed ${failures}x and nothing listens on :${MCP_PORT}`);
-  } catch {} finally {
-    mcpSupervisorBusy = false;
-  }
-}
-
-if (MCP_SUPERVISOR_ENABLED) {
-  setInterval(() => {
-    ensureMacMcpDaemonRunning().catch(() => {});
-  }, MCP_SUPERVISOR_INTERVAL_MS);
-  ensureMacMcpDaemonRunning().catch(() => {});
-} else {
-  supervisorLog('disabled (TAKT_MCP_SUPERVISOR=0)');
-}
 
 // ============================================================================
 // 1. Passive Multi-Node Project & Session Scanner (NEVER touches `claude` CLI)
@@ -898,7 +794,7 @@ function upsertProjectInSqlite(node, remotePath, name, pinnedVisible = 0) {
   const rel = cleanPath === remoteRoot
     ? ''
     : cleanPath.slice(remoteRoot.length + 1);
-  const localPath = rel ? path.join(node.localWorkDir, rel) : node.localWorkDir;
+  const localPath = node.localWorkDir && rel ? path.join(node.localWorkDir, rel) : node.localWorkDir;
   const displayName = cleanPath === remoteRoot ? `${node.localWorkAlias} (主工作区)` : path.basename(cleanPath);
   const key = `${node.id}::${cleanPath}`;
   stmtUpsertProject.run(key, node.id, cleanPath, localPath, displayName, pinnedVisible ? 1 : 0, Date.now());
@@ -1471,6 +1367,13 @@ function resolveAnyFilePathToLocalAndRemote(inputPath, sessionCwd = '/root/work'
   }
 
   const node = inferNodeFromPathOrId(raw || sessionCwd, nodeId);
+  if (ON_SERVER) {
+    // the copy of a work folder on a computer, as conversations name it: the same file on the machine
+    const copy = /^(?:~|\/(?:Users|home)\/[^/]+|\/root)\/\.takt-ai\/([\w-]+)(\/.*)?$/.exec(raw);
+    const of = copy && loadNodes().find((n) => n.localWorkAlias === copy[1]);
+    if (of) return { localPath: '', remotePath: placeOnNode(rootOf(of) + (copy[2] || ''), '', of), lineNum, node: of };
+    return { localPath: '', remotePath: placeOnNode(raw, sessionCwd, node), lineNum, node };
+  }
   const localBase = node.localWorkDir || LOCAL_WORK_DIR;
   const remoteBase = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
   const docAliasBase = nodeDocAliasBase(node);
@@ -1689,7 +1592,15 @@ async function localTailscaleState() {
   return localTailscaleCache;
 }
 
+// The computers that use this TAKT report what they offer (hub-client.js); empty where TAKT runs on the computer itself
+const computers = createComputers({ file: ON_SERVER ? path.join(BASE_TAKT_DIR, 'computers.json') : '' });
+
 async function fetchMcpStatus(timeoutMs = 2000) {
+  if (ON_SERVER) {
+    const data = computers.status();
+    mcpStatusCache = { at: data ? Date.now() : 0, data };
+    return data;
+  }
   try {
     const res = await fetch(`${MCP_URL}/system-status`, { signal: AbortSignal.timeout(timeoutMs) });
     if (res.ok) {
@@ -1833,6 +1744,7 @@ async function getCombinedSystemStatus() {
       needBytes: mcpData?.diskSync?.needBytes || 0,
     },
     healing: Boolean(mcpData?.healing),
+    ...(ON_SERVER ? { computers: computers.list() } : {}),
     // current SSH route + p50 per node id: { route, label, p50, relayed, mode }
     routes: routeSelector.statusMap(),
     timestamp: now,
@@ -2243,6 +2155,26 @@ function streamSshToFile(host, command, filePath, timeoutMs) {
   });
 }
 
+const remoteFiles = createRemoteFiles({
+  run: (node, command, { timeoutMs, input }) => (input ? feedSsh(node, command, input, timeoutMs)
+    : runCmd('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, command], timeoutMs)),
+  open: (node, command) => spawn('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, command], { stdio: ['ignore', 'pipe', 'ignore'] }),
+});
+
+function feedSsh(node, command, input, timeoutMs) {
+  return new Promise((resolve) => {
+    const child = spawn('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, command], { stdio: ['pipe', 'pipe', 'pipe'], timeout: timeoutMs, killSignal: 'SIGKILL' });
+    const stdout = createUtf8Collector();
+    const stderr = createUtf8Collector();
+    child.stdout.on('data', (d) => stdout.push(d));
+    child.stderr.on('data', (d) => stderr.push(d));
+    child.stdin.on('error', () => {});
+    child.on('error', (err) => resolve({ exitCode: -1, stdout: '', stderr: err.message }));
+    child.on('close', (code) => resolve({ exitCode: code ?? -1, stdout: stdout.end(), stderr: stderr.end() }));
+    child.stdin.end(input);
+  });
+}
+
 let taktCacheLastPrune = 0;
 async function pruneTaktCache() {
   const now = Date.now();
@@ -2279,7 +2211,7 @@ const remoteFileMisses = new Map(); // short negative cache: a gallery of missin
 async function ensureRemoteFileCopy(node, remotePath, maxBytes = REMOTE_PREVIEW_MAX_BYTES) {
   const rp = String(remotePath || '');
   if (!node || !node.sshHost || !(rp.startsWith('/') || rp.startsWith('~/')) || isLocalMacPath(rp)) {
-    return { ok: false, error: 'Mac 本地没有这个文件，也没有可读取它的远端节点' };
+    return { ok: false, error: ON_SERVER ? '读不到这个文件' : 'Mac 本地没有这个文件，也没有可读取它的远端节点' };
   }
   const key = `${node.id}::${rp}`;
   const miss = remoteFileMisses.get(key);
@@ -2290,7 +2222,7 @@ async function ensureRemoteFileCopy(node, remotePath, maxBytes = REMOTE_PREVIEW_
     const q = remoteShellPath(rp);
     const st = await runCmd('ssh', [...sshArgsFor(node, { mux: true }), ...DOCKTERM_SSH_OPTS, node.sshHost, `stat -L -c '%s %Y %F' -- ${q}`], 8000);
     const m = (st.stdout.trim().split('\n').pop() || '').match(/^(\d+) (\d+) (.+)$/);
-    if (st.exitCode !== 0 || !m) return { ok: false, error: `Mac 本地和节点 ${node.badge || node.id} 上都没有找到这个文件`, missing: true };
+    if (st.exitCode !== 0 || !m) return { ok: false, error: `${ON_SERVER ? '' : 'Mac 本地和'}节点 ${node.badge || node.id} 上${ON_SERVER ? '' : '都'}没有找到这个文件`, missing: true };
     const size = Number(m[1]);
     const mtime = Number(m[2]);
     if (!/regular/.test(m[3])) {
@@ -2386,43 +2318,6 @@ async function ensureChatImageCopy({ nodeId, path: jsonlPath, off, idx, u }) {
     .finally(() => chatImageInflight.delete(key));
   chatImageInflight.set(key, job);
   return job;
-}
-
-// What `open` may do with a file. Documents open in their app, text in the text editor;
-// anything that could execute (apps, scripts with a launcher, unknown binaries) is only revealed.
-const MAC_OPEN_DOC_EXTS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.svg', '.ico', '.psd',
-  '.pdf', '.html', '.htm',
-  '.glb', '.gltf', '.stl', '.obj', '.fbx', '.3mf', '.ply', '.usdz', '.step', '.stp', '.iges', '.igs',
-  '.fcstd', '.blend', '.dxf', '.dwg', '.epro', '.epro2', '.kicad_pcb', '.kicad_sch', '.kicad_pro',
-  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.key', '.pages', '.numbers', '.rtf', '.csv',
-  '.mp4', '.mov', '.m4v', '.webm', '.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg',
-]);
-const MAC_OPEN_TEXT_EXTS = new Set([
-  '.txt', '.md', '.markdown', '.log', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg', '.env',
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue', '.svelte', '.css', '.scss', '.less', '.xml',
-  '.py', '.ipynb', '.sh', '.bash', '.zsh', '.fish', '.c', '.cc', '.cpp', '.h', '.hpp', '.m', '.mm', '.swift',
-  '.rs', '.go', '.java', '.kt', '.rb', '.php', '.pl', '.lua', '.r', '.sql', '.cmake', '.mk', '.ld', '.s',
-  '.gitignore', '.stignore', '.dockerfile', '.lock',
-]);
-
-function macOpenArgs(target, reveal) {
-  if (reveal) return { mode: 'reveal', args: ['-R', target] };
-  let st = null;
-  try { st = fs.statSync(target); } catch {}
-  if (!st) return { mode: 'reveal', args: ['-R', target] };
-  if (st.isDirectory()) {
-    return /\.(app|bundle|framework|plugin|kext|prefpane|workflow|action|pkg|mpkg|saver|qlgenerator)$/i.test(target)
-      ? { mode: 'reveal', args: ['-R', target] }
-      : { mode: 'open', args: [target] };
-  }
-  const ext = path.extname(target).toLowerCase();
-  const base = path.basename(target).toLowerCase();
-  if (MAC_OPEN_DOC_EXTS.has(ext)) return { mode: 'open', args: [target] };
-  if (MAC_OPEN_TEXT_EXTS.has(ext) || ['dockerfile', 'makefile', 'readme', 'license', 'claude.md'].includes(base)) {
-    return { mode: 'text', args: ['-t', target] };
-  }
-  return { mode: 'reveal', args: ['-R', target] };
 }
 
 // Attachments for a prompt: <session cwd>/.takt/uploads/<stamp>-<name> on the node. The folder
@@ -2811,6 +2706,23 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // API: a computer that uses this TAKT says that it is there and what it offers (hub-client.js)
+    if (ON_SERVER && req.method === 'POST' && u.pathname === '/api/computer') {
+      const r = computers.report((await readJsonBody(req)) || {});
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    // the terminals of the macOS app start there: which running session each tab belongs to
+    if (ON_SERVER && req.method === 'GET' && u.pathname === '/api/tmux-aliases') {
+      sendJson(res, 200, { ok: true, aliases: Object.fromEntries(tmuxAliases.entries()) });
+      return;
+    }
+    if (ON_SERVER && ['/api/open-local', '/api/open-finder', '/api/open-system-terminal', '/api/remote-desktop'].includes(u.pathname)) {
+      req.resume();
+      sendJson(res, 409, { ok: false, error: '这个操作要在电脑上的 TAKT 里做' });
+      return;
+    }
+
     // API: List Configured Linux Nodes + Discovered ~/.ssh/config Hosts
     if (req.method === 'GET' && u.pathname === '/api/nodes') {
       const nodes = loadNodes();
@@ -2864,7 +2776,7 @@ const server = http.createServer(async (req, res) => {
       saveNodes(nodes);
       syncAllNodesToSqlite({ fresh: true }).catch(() => {});
       // the MCP watchdog builds this node's tunnel if it has none / it points at the old host; others untouched
-      if (target.enabled && target.sshHost) postMcpSystemHeal([target.id]).catch(() => {});
+      if (target.enabled && target.sshHost) mcpSupervisor.heal([target.id]).catch(() => {});
       sendJson(res, 200, { ok: true, node: target, nodes, logs: prov.logs });
       return;
     }
@@ -2932,11 +2844,17 @@ const server = http.createServer(async (req, res) => {
       }
       const node = getNodeById(body.nodeId);
       const remoteRoot = (node.remoteWorkDir || '/root/work').replace(/\/+$/, '') || '/root/work';
-      const localDir = path.join(node.localWorkDir, rawName);
+      const localDir = ON_SERVER ? '' : path.join(node.localWorkDir, rawName);
       const remoteDir = `${remoteRoot}/${rawName}`;
-      await fsp.mkdir(localDir, { recursive: true });
+      if (ON_SERVER) {
+        const made = await remoteFiles.mkdir(node, remoteDir);
+        if (!made.ok) {
+          sendJson(res, 502, made);
+          return;
+        }
+      } else await fsp.mkdir(localDir, { recursive: true });
       upsertProjectInSqlite(node, remoteDir, rawName, 1);
-      if (node.enabled && node.sshHost) {
+      if (!ON_SERVER && node.enabled && node.sshHost) {
         await runCmd('ssh', [...sshArgsFor(node, { mux: true }), '-o', 'ConnectTimeout=4', '-o', 'ClearAllForwardings=yes', node.sshHost, `mkdir -p ${shSingleQuote(remoteDir)}`], 5000);
       }
       sendJson(res, 200, {
@@ -3056,7 +2974,8 @@ const server = http.createServer(async (req, res) => {
         'X-Accel-Buffering': 'no',
       });
       res.write('retry: 3000\n\n');
-      const unsubscribe = subscribeFileChanges(localRoot, () => { try { res.write('event: change\ndata: 1\n\n'); } catch {} });
+      const changed = () => { try { res.write('event: change\ndata: 1\n\n'); } catch {} };
+      const unsubscribe = ON_SERVER ? remoteFiles.watch(node, placeOnNode(cwd, '', node), changed) : subscribeFileChanges(localRoot, changed);
       res.write(unsubscribe ? 'event: ready\ndata: 1\n\n' : 'event: nowatch\ndata: 1\n\n');
       const ka = setInterval(() => { try { res.write(': ka\n\n'); } catch {} }, 20000);
       req.on('close', () => { clearInterval(ka); if (unsubscribe) unsubscribe(); });
@@ -3070,6 +2989,12 @@ const server = http.createServer(async (req, res) => {
       const node = inferNodeFromPathOrId(cwd, nodeId);
       const localRoot = mapRemoteCwdToLocal(cwd, node.id);
       const depth = Math.min(4, Math.max(1, Number(u.searchParams.get('depth')) || 4)); // the phone opens one folder at a time
+      if (ON_SERVER) {
+        const dir = placeOnNode(cwd, '', node);
+        const r = await remoteFiles.list(node, dir, depth);
+        sendJson(res, r.ok ? 200 : 502, { ...r, nodeId: node.id, nodeBadge: node.badge, nodeName: node.name, localWorkAlias: node.localWorkAlias, root: dir, localRoot: dir, remoteRoot: dir, source: 'node' });
+        return;
+      }
       const tree = await buildFileTree(localRoot, cwd, node, depth);
       sendJson(res, 200, tree);
       return;
@@ -3299,7 +3224,9 @@ const server = http.createServer(async (req, res) => {
       const reqPath = String(u.searchParams.get('path') || '').trim();
       const cwd = String(u.searchParams.get('cwd') || '/root/work').trim();
       const nodeId = String(u.searchParams.get('nodeId') || '').trim();
-      const found = await resolveReadableLocalFile(reqPath, cwd, nodeId, REMOTE_PREVIEW_MAX_BYTES);
+      // open=1: hub-client.js fetches it to open it on the computer
+      const maxBytes = u.searchParams.get('open') === '1' && !req.headers['x-takt-remote'] ? REMOTE_OPEN_MAX_BYTES : REMOTE_PREVIEW_MAX_BYTES;
+      const found = await resolveReadableLocalFile(reqPath, cwd, nodeId, maxBytes);
       const ext = path.extname(found.localPath || found.remotePath || '').toLowerCase();
       if (!/^\.(?:png|jpe?g|gif|webp|avif|bmp|heic)$/.test(ext) && closedToPhone(req, found.localPath, found.node)) {
         res.writeHead(403);
@@ -3461,6 +3388,11 @@ const server = http.createServer(async (req, res) => {
       const nodeId = String(body.nodeId || '').trim();
       const srcInfo = resolveAnyFilePathToLocalAndRemote(body.sourcePath || '', cwd, nodeId);
       const dstDirInfo = resolveAnyFilePathToLocalAndRemote(body.targetDirPath || cwd, cwd, nodeId);
+      if (ON_SERVER) {
+        const r = await remoteFiles.move(srcInfo.node, srcInfo.remotePath, dstDirInfo.remotePath);
+        sendJson(res, r.ok ? 200 : 400, { ...r, from: srcInfo.remotePath, to: path.posix.join(dstDirInfo.remotePath, path.posix.basename(srcInfo.remotePath)) });
+        return;
+      }
       if (!srcInfo.localPath || !dstDirInfo.localPath || !srcInfo.localPath.startsWith(BASE_TAKT_DIR) || !dstDirInfo.localPath.startsWith(BASE_TAKT_DIR)) {
         sendJson(res, 400, { ok: false, error: '非法路径：仅允许在本地工作区内拖拽移动' });
         return;
@@ -3489,6 +3421,13 @@ const server = http.createServer(async (req, res) => {
       const dstDirInfo = resolveAnyFilePathToLocalAndRemote(body.targetDirPath || cwd, cwd, nodeId);
       const fileName = path.basename(String(body.fileName || '').trim());
       const contentBase64 = String(body.contentBase64 || '');
+      if (ON_SERVER && fileName) {
+        const to = path.posix.join(dstDirInfo.remotePath, fileName);
+        const data = Buffer.from(contentBase64, 'base64');
+        const r = await remoteFiles.write(dstDirInfo.node, to, data);
+        sendJson(res, r.ok ? 200 : 400, { ...r, path: to, size: data.length });
+        return;
+      }
       if (!fileName || !dstDirInfo.localPath || !(inWorkFolder(dstDirInfo.localPath, dstDirInfo.node) || (dstDirInfo.localPath.startsWith(BASE_TAKT_DIR) && !req.headers['x-takt-remote']))) {
         sendJson(res, 400, { ok: false, error: '无效的文件名或目标目录' });
         return;
@@ -3508,6 +3447,12 @@ const server = http.createServer(async (req, res) => {
       const nodeId = String(body.nodeId || '').trim();
       const parentInfo = resolveAnyFilePathToLocalAndRemote(body.parentDirPath || cwd, cwd, nodeId);
       const folderName = path.basename(String(body.name || '').trim());
+      if (ON_SERVER && folderName) {
+        const at = path.posix.join(parentInfo.remotePath, folderName);
+        const r = await remoteFiles.mkdir(parentInfo.node, at);
+        sendJson(res, r.ok ? 200 : 400, { ...r, path: at });
+        return;
+      }
       if (!folderName || !parentInfo.localPath || !(inWorkFolder(parentInfo.localPath, parentInfo.node) || (parentInfo.localPath.startsWith(BASE_TAKT_DIR) && !req.headers['x-takt-remote']))) {
         sendJson(res, 400, { ok: false, error: '目录名不能为空' });
         return;
@@ -3554,9 +3499,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && u.pathname === '/api/heal') {
       const requested = healPolicy.parseNodeList(u.searchParams.get('nodes'));
       let st = await getCombinedSystemStatus();
+      if (ON_SERVER) {
+        // the tunnels start on the computer: it is told with its next report
+        const ids = (requested.length ? requested : Object.keys(st.nodesStatus)).filter((id) => st.nodesStatus[id] && st.nodesStatus[id].online && st.nodesStatus[id].mcpOk !== true);
+        const asked = st.mcp.localHttpOk && ids.length ? computers.askHeal(ids) : false;
+        if (asked) await new Promise((r) => setTimeout(r, 15000));
+        sendJson(res, 200, { ...(asked ? await getCombinedSystemStatus() : st), heal: { requested, healing: asked ? ids : [], skipped: [], ...(st.mcp.localHttpOk ? {} : { reason: 'computer-offline' }) } });
+        return;
+      }
       if (!st.mcp.localHttpOk) {
         // the MCP server itself does not answer: the supervisor starts it unless something holds the port
-        await ensureMacMcpDaemonRunning({ immediate: true });
+        if (MCP_SUPERVISOR_ENABLED) await mcpSupervisor.ensure({ immediate: true });
         sendJson(res, 200, { ...st, heal: { requested, healing: [], skipped: [], reason: 'mcp-offline' } });
         return;
       }
@@ -3575,7 +3528,7 @@ const server = http.createServer(async (req, res) => {
       for (const id of unhealthy) if (!allowed.includes(id)) skipped.push({ id, reason: 'healed less than a minute ago' });
       if (allowed.length) {
         // wait a little for the result (the heal button shows it); the heal itself goes on regardless
-        await postMcpSystemHeal(allowed, { timeoutMs: 15000 }).catch(() => null);
+        await mcpSupervisor.heal(allowed, { timeoutMs: 15000 }).catch(() => null);
         st = await getCombinedSystemStatus();
       }
       sendJson(res, 200, { ...st, heal: { requested, healing: allowed, skipped } });
