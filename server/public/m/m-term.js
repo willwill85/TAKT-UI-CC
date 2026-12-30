@@ -71,7 +71,10 @@
       if (cur !== c || c.ws !== ws) return;
       let m;
       try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.type === 'output') c.term.write(m.data);
+      if (m.type === 'output' && m.replay) {
+        c.replaying += 1;
+        c.term.write(m.data, () => { c.replaying -= 1; });
+      } else if (m.type === 'output') c.term.write(m.data);
       if (m.type === 'exit') { c.over = true; $('termSub').textContent = '终端已结束'; }
       if (m.type === 'dedupe' && m.existingTabId) { t.tabId = m.existingTabId; } // open under another tab: the reconnect goes there
     });
@@ -88,7 +91,7 @@
     hide();
     $('termName').textContent = tab.title || '终端';
     $('termSub').textContent = '正在打开…';
-    const c = cur = { tab: { ...tab }, term: null, over: false };
+    const c = cur = { tab: { ...tab }, term: null, over: false, replaying: 0 };
     try { await load(); } catch (e) { toast(e.message); }
     if (cur !== c || !window.Terminal) return;
     const box = $('termBox');
@@ -99,7 +102,11 @@
     c.term.open(box);
     if (touch) c.term.textarea.disabled = true; // xterm.js would take the focus for its hidden field at every tap
     c.fit.fit();
-    c.term.onData(input);
+    c.term.onData((data) => {
+      // answers to questions in the replayed screen: they were answered long ago, and would be typed into the shell
+      if (c.replaying && /^\x1b(?:\[[?>=]?[\d;]*[$]?[cnRtuy]|[\]P])/.test(data)) return;
+      input(data);
+    });
     c.term.onResize(({ cols, rows }) => send({ type: 'resize', cols, rows }));
     let again = 0;
     c.watch = new ResizeObserver(() => { clearTimeout(again); again = setTimeout(() => { if (cur === c) { c.fit.fit(); c.term.scrollToBottom(); } }, 120); });
