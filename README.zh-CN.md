@@ -109,6 +109,7 @@ App = WKWebView + 原生 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)
 | `bash scripts/remote-bootstrap.sh` | 在 Linux 上安装 tmux/python3/syncthing：`ssh 主机 'bash -s' < scripts/remote-bootstrap.sh` |
 | `bash scripts/remote-access.sh takt.example.com` | 可选：用手机访问，用你自己的域名（[使用指南](docs/zh-CN/SETUP.md#手机访问可选)） |
 | `bash scripts/hub.sh move my-server` | 可选：把 TAKT 搬到一台一直开着的服务器，电脑关机时手机也能用（[说明](docs/zh-CN/HUB.md)） |
+| `bash scripts/cloud.sh deploy takt.example.com` | 可选：把 TAKT 放进你自己的 Cloudflare 账号，不依赖任何一台机器（[说明](docs/zh-CN/CLOUD.md)） |
 | `bash scripts/link-machines.sh server-a server-b` | 可选：让几台机器互相访问硬盘（[说明](docs/zh-CN/HUB.md#让几台机器互相访问硬盘)） |
 
 ## 配置（简版）

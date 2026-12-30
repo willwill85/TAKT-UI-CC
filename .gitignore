@@ -12,3 +12,6 @@ desktop/.swiftpm/
 *.sqlite-shm
 *.sqlite-wal
 mcp-token
+cloud/public/
+cloud/.wrangler/
+.dev.vars

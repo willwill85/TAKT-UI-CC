@@ -4,8 +4,7 @@
 // (one use, a few minutes); after that it holds a random secret in a cookie, of which only a hash is kept here.
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
+const { fileStore } = require('./json-store');
 
 const CODE_TTL_MS = 5 * 60 * 1000;
 const CODE_TRIES = 8;
@@ -18,42 +17,42 @@ const hash = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const normCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-function createRemoteAuth({ file, now = Date.now }) {
-  let code = null; // { hash, until, tries }
+/** codeStore: also keeps the open code, where this program may be put away between two requests (cloud/) */
+function createRemoteAuth({ file, store = fileStore(file), codeStore = null, now = Date.now }) {
+  let code = codeStore ? codeStore.load() : null; // { hash, until, tries }
   let devices = [];
-  try { devices = JSON.parse(fs.readFileSync(file, 'utf8')).devices.filter((d) => d && d.id && d.secret); } catch {}
+  try { devices = store.load().devices.filter((d) => d && d.id && d.secret); } catch {}
 
-  function save() {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.' + process.pid + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ devices }, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+  const save = () => store.save({ devices });
+  function setCode(next) {
+    code = next;
+    if (codeStore) codeStore.save(next);
   }
 
-  /** by: the paired device that asked for it, when it was not this computer */
-  function newCode({ by = '' } = {}) {
+  /** by: the paired device that asked for it, when it was not this computer. full: the device may change the setup too */
+  function newCode({ by = '', full = false } = {}) {
     let c = '';
     for (let i = 0; i < CODE_LEN; i++) c += ALPHABET[crypto.randomInt(ALPHABET.length)];
-    code = { hash: hash(c), until: now() + CODE_TTL_MS, tries: 0, by };
+    setCode({ hash: hash(c), until: now() + CODE_TTL_MS, tries: 0, by, ...(full ? { full: true } : {}) });
     return { code: c.match(/.{4}/g).join('-'), until: code.until };
   }
 
   /** Returns the cookie value of the new device, or null */
   function pair(given, { name = '' } = {}) {
     if (!code || now() > code.until) {
-      code = null;
+      if (code) setCode(null);
       return null;
     }
     if (!same(hash(normCode(given)), code.hash)) {
-      code.tries += 1;
-      if (code.tries >= CODE_TRIES) code = null;
+      const tries = code.tries + 1;
+      setCode(tries >= CODE_TRIES ? null : { ...code, tries });
       return null;
     }
-    const { by } = code;
-    code = null;
+    const { by, full } = code;
+    setCode(null);
     const id = crypto.randomBytes(9).toString('base64url');
     const secret = crypto.randomBytes(32).toString('base64url');
-    devices.push({ id, secret: hash(secret), name: String(name || '手机').slice(0, 80), createdAt: now(), seenAt: now(), ...(by ? { by } : {}) });
+    devices.push({ id, secret: hash(secret), name: String(name || '手机').slice(0, 80), createdAt: now(), seenAt: now(), ...(by ? { by } : {}), ...(full ? { full: true } : {}) });
     save();
     return id + '.' + secret;
   }
@@ -87,7 +86,7 @@ function createRemoteAuth({ file, now = Date.now }) {
     check,
     revoke,
     codeOpen: () => Boolean(code && now() <= code.until),
-    list: () => devices.map(({ id, name, createdAt, seenAt, by }) => ({ id, name, createdAt, seenAt, by })),
+    list: () => devices.map(({ id, name, createdAt, seenAt, by, full }) => ({ id, name, createdAt, seenAt, by, ...(full ? { full: true } : {}) })),
   };
 }
 

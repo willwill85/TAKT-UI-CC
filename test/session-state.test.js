@@ -475,6 +475,12 @@ test('createSessionState: rounds, hints, done-unread, viewed, notifications, rea
   await ss.round(node);
   assert.deepEqual([ss.snapshot().sessions[0].state, ss.snapshot().sessions[0].ask.question], ['asking', 'Do you want to proceed?']);
   assert.equal(ss.flushNotes(), null); // the user is looking at that tab
+  // a machine of the TAKT in Cloudflare: the phones hear about it, its own desktop does not
+  const quiet = S.createSessionState({ loadNodes: () => [node], runCmd, platform: 'linux', which: (b) => '/usr/bin/' + b, notifyHere: false, notifyExec: () => assert.fail('no note on this computer'), coalesceMs: 60000, log: () => {} });
+  await quiet.round(node);
+  screenA = SCREENS.idle;
+  await quiet.round(node);
+  assert.equal(quiet.flushNotes(), null);
   ss.noteRename(X, 'My own name');
   assert.equal(ss.snapshot().sessions[0].title, 'My own name');
   const bad = S.createSessionState({ loadNodes: () => [node], runCmd: async () => ({ exitCode: 255, stdout: '', stderr: 'ssh: connect to host host-1 port 22: Connection refused' }), log: () => {} });

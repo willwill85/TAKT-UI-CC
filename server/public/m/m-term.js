@@ -63,7 +63,7 @@
     ws.addEventListener('open', () => {
       if (cur !== c) { ws.close(); return; }
       c.term.reset(); // the last screen is sent again on every connection
-      $('termSub').textContent = '';
+      $('termSub').innerHTML = P.whereHtml(t.nodeId, t.cwd);
       delay = 1000;
       send({ type: 'resize', cols: c.term.cols, rows: c.term.rows });
     });

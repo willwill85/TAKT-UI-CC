@@ -71,15 +71,18 @@
   }
 
   /** A sheet from the bottom: choices, or a small form. Resolves to { id, values } or null. */
+  const dot = (color) => `<i class="m-dot" style="--c:${esc(color)}"></i>`;
   function sheet({ title, note = '', items = [], fields = [], ok = '确定' }) {
     const el = $('sheet');
     return new Promise((resolve) => {
       el.innerHTML = `<form class="m-sheet-box" role="dialog" aria-modal="true" aria-label="${esc(title)}">
         <b>${esc(title)}</b>${note ? `<p>${esc(note)}</p>` : ''}
-        ${fields.map((f) => `<label><span>${esc(f.label)}</span>${f.options
+        ${fields.map((f) => f.colors
+          ? `<div class="m-swatches" role="radiogroup" aria-label="${esc(f.label)}">${Object.entries(f.colors).map(([k, c]) => `<label style="--c:${c}"><input type="radio" name="${f.id}" value="${k}" aria-label="${k}"${k === f.value ? ' checked' : ''} /><i></i></label>`).join('')}</div>`
+          : `<label><span>${esc(f.label)}</span>${f.options
           ? `<select name="${f.id}">${f.options.map((o) => `<option value="${esc(o.value)}"${o.value === f.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`
           : `<input name="${f.id}" value="${esc(f.value || '')}" placeholder="${esc(f.placeholder || '')}" autocomplete="off" />`}</label>`).join('')}
-        <div class="m-sheet-items">${items.map((it) => `<button type="button" data-id="${esc(it.id)}"${it.danger ? ' class="is-danger"' : ''}${it.checked ? ' aria-pressed="true"' : ''}>${esc(it.label)}${it.note ? `<small>${esc(it.note)}</small>` : ''}</button>`).join('')}</div>
+        <div class="m-sheet-items">${items.map((it) => `<button type="button" data-id="${esc(it.id)}"${it.danger ? ' class="is-danger"' : ''}${it.checked ? ' aria-pressed="true"' : ''}>${it.color ? dot(it.color) : ''}<span>${esc(it.label)}</span>${it.note || it.mark ? `<small>${esc(it.note || '')}${it.mark || ''}</small>` : ''}</button>`).join('')}</div>
         ${fields.length ? `<button type="submit" class="m-btn">${esc(ok)}</button>` : ''}
         <button type="button" class="m-sheet-cancel">取消</button>
       </form>`;
@@ -163,10 +166,10 @@
   const lamp = (e) => (STATE[e.dot] ? e.dot : 'unknown');
   const nameOf = (dir) => String(dir || '').split('/').filter(Boolean).pop() || '';
 
-  function rowHtml({ key, state, title, time, small, ask = '', diff = '' }) {
+  function rowHtml({ key, state, title, time, small, where = '', ask = '', diff = '' }) {
     return `<div class="m-row${state === 'asking' ? ' is-wait' : ''}" data-key="${esc(key)}">
       <button type="button" class="m-row-main"><span class="m-lamp is-${state}"></span><b>${esc(title || '未命名对话')}</b><time>${esc(time)}</time>
-        <small>${small.filter(Boolean).map(esc).join(' · ')}${diff}</small>${ask ? `<em>${esc(ask)}</em>` : ''}</button>
+        <small>${[...small.filter(Boolean).map(esc), where].filter(Boolean).join(' · ')}${diff}</small>${ask ? `<em>${esc(ask)}</em>` : ''}</button>
       <button type="button" class="m-row-more" aria-label="更多操作"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg></button>
     </div>`;
   }
@@ -178,7 +181,7 @@
       ['执行中', all.filter((e) => e.dot === 'working'), ''],
       ['空闲', all.filter((e) => !['asking', 'done', 'working'].includes(e.dot)), ''],
     ].filter((g) => g[1].length);
-    const row = (e) => rowHtml({ key: e.key, state: lamp(e), title: e.title, time: ago(e.since), small: [STATE[lamp(e)], e.nodeBadge, nameOf(e.cwd), e.muted && '不通知'], ask: ['asking', 'working', 'done'].includes(e.dot) ? window.TaktBoard.lineOf(e) : '', diff: window.TaktBoard.changesHtml(e, 'm-diff') });
+    const row = (e) => rowHtml({ key: e.key, state: lamp(e), title: e.title, time: ago(e.since), small: [STATE[lamp(e)], e.muted && '不通知'], where: P.whereHtml(e.nodeId, e.cwd, e.nodeBadge), ask: ['asking', 'working', 'done'].includes(e.dot) ? window.TaktBoard.lineOf(e) : '', diff: window.TaktBoard.changesHtml(e, 'm-diff') });
     $('pRun').innerHTML = P.push.hintHtml() + (groups.length
       ? groups.map(([name, list, cls]) => `<div class="m-group ${cls}"><span>${name}</span><span>${list.length}</span></div>${list.map(row).join('')}`).join('')
       : '<p class="m-empty">现在没有运行中的 Claude 会话。<br>点右上角的加号新建，或在「对话」里打开以前的。</p>');
@@ -250,7 +253,7 @@
     const state = c.connected === false ? '' : e ? lamp(e) : 'ended';
     $('title').textContent = (e && e.title) || openTab.title || '对话';
     $('sub').className = state ? `is-${state}` : '';
-    $('sub').textContent = [state ? STATE[state] : '正在连接…', e && e.nodeBadge].filter(Boolean).join(' · ');
+    $('sub').innerHTML = [state ? STATE[state] : '正在连接…', P.whereHtml(openTab.nodeId, openTab.cwd, e && e.nodeBadge)].filter(Boolean).join(' · ');
     $('menu').querySelector('[data-act="close"]').hidden = !e;
     $('menu').querySelector('[data-act="mute"]').textContent = e && e.muted ? '恢复通知' : '不再通知';
     $('menu').querySelector('[data-act="mute"]').hidden = !e;
@@ -522,6 +525,8 @@
   });
 
   const P = window.TaktPhone = {
+    /** the names or colours of machines, projects or tags changed */
+    renderPlaces() { renderRun(); renderHead(); },
     $, esc, api, ago, sheet, toast, theme, store, screens, entries, tabs, STATE, lamp, nameOf, rowHtml,
     go, back, leave, runningOf, tabFor, openConversation, conversationMenu, closeSession, openTerminal, openSocket,
     openTab: () => openTab,

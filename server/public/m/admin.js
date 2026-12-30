@@ -10,6 +10,7 @@
   let until = 0;
   let known = -1;
   let signature = '';
+  let full = false; // the code is for a computer: it may change the setup too
 
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then((r) => r.json());
 
@@ -29,7 +30,7 @@
   }
 
   async function fresh() {
-    const r = await post('/code');
+    const r = await post('/code', { full });
     until = r.until;
     $('code').textContent = r.code;
     $('qr').style.opacity = 1;
@@ -47,6 +48,7 @@
     const st = await (await fetch('/state', { cache: 'no-store' })).json();
     host = st.host;
     $('host').textContent = host;
+    $('kinds').hidden = !st.cloud;
     if (known >= 0 && st.devices.length > known) until = 0; // the code was used
     known = st.devices.length;
     const sig = JSON.stringify(st.devices);
@@ -61,6 +63,7 @@
       name.textContent = d.name;
       const when = document.createElement('span');
       when.textContent = `${new Date(d.createdAt).toLocaleDateString('zh-CN')} ${d.by ? `由 ${d.by} ` : ''}配对，最近使用 ${new Date(d.seenAt).toLocaleString('zh-CN')}`;
+      if (d.full) name.textContent += ' · 电脑';
       const b = document.createElement('button');
       b.textContent = '移除';
       b.addEventListener('click', async () => {
@@ -73,6 +76,16 @@
     }
   }
 
+  const PHONE = $('how').textContent;
+  $('kinds').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    full = b.dataset.kind === 'computer';
+    for (const x of $('kinds').children) x.classList.toggle('on', x === b);
+    $('what').textContent = full ? '在电脑上用 TAKT' : '用手机看 TAKT';
+    $('how').textContent = full ? '在那台电脑的浏览器里打开下面的地址，输入配对码。每个码只能配对一台设备，5 分钟内有效。配对后的电脑可以用全部功能，包括终端、文件和设置，所以只配对你自己的电脑。' : PHONE;
+    fresh();
+  });
   $('new').addEventListener('click', fresh);
   refresh().then(fresh);
   setInterval(tick, 1000);

@@ -505,6 +505,7 @@
       flex-shrink: 0;
       white-space: nowrap;
     }
+    [data-theme="light"] .tag-badge { color: color-mix(in srgb, var(--tag-c) 45%, var(--text-primary)); }
 
     .project-tag-btn {
       display: none;
@@ -3107,7 +3108,7 @@
                 <svg class="icon icon-sm chevron-icon" id="previewSectionChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
                 <span class="preview-title" id="previewTitle" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">预览</span>
               </div>
-              <div class="header-actions" id="previewActions" onclick="event.stopPropagation()"></div>
+              <div class="header-actions" id="previewActions"></div>
             </div>
             <div class="preview-body scroller" id="previewBody">
               <div class="preview-empty">
@@ -3229,7 +3230,7 @@
         <div class="st-sec" id="stPhoneSec" hidden>
           <h4>手机</h4>
           <div class="st-row st-row--sel"><span id="stPhoneHost"></span><a class="btn" id="stPhonePair" target="_blank" rel="noopener">配对和管理设备</a></div>
-          <div class="st-note">配对后，手机上可以看运行中的对话、回复和停止 Claude。终端、文件和设置只能在这台电脑上用。</div>
+          <div class="st-note">配对后，手机上能看和回复对话，用终端、文件和用量。机器和设置在电脑上改。</div>
         </div>
         <!-- SESSION STATE: 通知 -->
         <div class="st-sec" id="stNotifySec">
@@ -3613,6 +3614,7 @@
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
   <script src="/vendor/addon-web-links.js"></script>
+  <script src="/chat/colors.js"></script>
   <script src="/chat/activity.js"></script>
   <script src="/chat/transcript.js"></script>
   <script src="/chat/markdown.js"></script>
@@ -3969,6 +3971,7 @@
       const resizerRight = document.getElementById('resizerRight');
       const fileBrowserPane = document.getElementById('fileBrowserPane');
       const previewPane = document.getElementById('previewPane');
+      document.getElementById('previewActions').addEventListener('click', (e) => e.stopPropagation()); // the bar around it folds the panel
       const resizerRightSplit = document.getElementById('resizerRightSplit');
 
       document.getElementById('btnToggleLeftPanel').addEventListener('click', () => {
@@ -4307,19 +4310,14 @@
       // ============================================================================
       // Project Tags (stored in local SQLite via /api/tags + /api/project-tag)
       // ============================================================================
-      const TAG_COLORS = {
-        blue: '#60a5fa', pink: '#f472b6', orange: '#fb923c', purple: '#a78bfa',
-        yellow: '#facc15', cyan: '#22d3ee', red: '#f87171', gray: '#a1a1aa',
-      };
+      const TAG_COLORS = window.TaktColors.TAGS;
       let tagsData = [];
       let projectTags = {};
       let selectedTagFilter = localStorage.getItem('takt_tag_filter') || 'all'; // 'all' | 'none' | tagId
       const expandedSessionLists = new Set();
       const SESSION_PREVIEW_LIMIT = 5;
 
-      function tagColor(tag) {
-        return TAG_COLORS[tag && tag.color] || TAG_COLORS.gray;
-      }
+      const tagColor = window.TaktColors.tag;
       function getTagById(id) {
         return tagsData.find((t) => t.id === id) || null;
       }
@@ -6469,7 +6467,7 @@
             reader.readAsDataURL(file);
           });
           if (!base64) continue;
-          const res = await fetch('/api/files/upload', {
+          const res = await fetch(`/api/files/upload?nodeId=${encodeURIComponent(currentFilesNodeId || '')}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -7822,6 +7820,14 @@
               ? { chatImage, reveal }
               : { path: dtStripLine(p), cwd: (t && t.cwd) || currentFilesCwd, nodeId: (t && t.nodeId) || currentFilesNodeId, reveal }),
           });
+          if (res.status === 409 && p && !reveal) { // TAKT in Cloudflare: no computer to open it on
+            const a = document.createElement('a');
+            a.href = '/api/raw-file?' + new URLSearchParams({ path: dtStripLine(p), cwd: (t && t.cwd) || currentFilesCwd, nodeId: (t && t.nodeId) || currentFilesNodeId, dl: '1' });
+            a.download = name;
+            a.click();
+            showToast(`正在下载 ${name}`);
+            return;
+          }
           const data = await res.json();
           if (!data.ok) {
             showToast(data.error || `无法打开 ${name}`);
@@ -7949,7 +7955,7 @@
         if (!r.host) return;
         document.getElementById('stPhoneSec').hidden = false;
         document.getElementById('stPhoneHost').textContent = r.host;
-        document.getElementById('stPhonePair').href = `http://127.0.0.1:${r.adminPort}/`;
+        document.getElementById('stPhonePair').href = r.cloud ? '/devices' : `http://127.0.0.1:${r.adminPort}/`;
       }).catch(() => {});
 
       if (window.TaktChat) {
@@ -9215,14 +9221,9 @@
         return window.__taktSessionState;
       }
 
-      // stable colour per machine (8-colour palette; node.color overrides)
       function nodeColor(nodeId) {
-        const palette = ['#60a5fa', '#f472b6', '#34d399', '#c08457', '#a78bfa', '#f87171', '#22d3ee', '#a3e635'];
         const n = (nodesData || []).find((x) => x && x.id === nodeId);
-        if (n && n.color) return n.color;
-        let h = 0;
-        for (const ch of String(nodeId || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-        return palette[h % palette.length];
+        return window.TaktColors.node(nodeId, n && n.color);
       }
 
       function ssDefaultTmux(tabId) {
@@ -9527,6 +9528,7 @@
         const s = ssState();
         if (s.es || typeof EventSource !== 'function') return;
         const es = new EventSource('/api/session-state/stream');
+        const onlineOf = (nodes) => (nodes || []).filter((n) => n.online).map((n) => n.id).sort().join(' ');
         s.es = es;
         es.addEventListener('snapshot', (ev) => {
           let data;
@@ -9534,6 +9536,7 @@
           s.byKey = new Map((data.sessions || []).map((e) => [e.key, e]));
           ssReindex();
           ssApplySettings(data.settings);
+          s.machines = onlineOf(data.nodes);
           ssRender();
           ssReportFocus(true);
         });
@@ -9544,6 +9547,8 @@
           for (const e of (data.upserts || [])) s.byKey.set(e.key, e);
           ssReindex();
           ssRender();
+          // a machine came or went: the list says so too
+          if (data.nodes && onlineOf(data.nodes) !== s.machines) { s.machines = onlineOf(data.nodes); if (pageInFront()) loadProjectTree(); else treeStale = true; }
         });
         es.addEventListener('settings', (ev) => {
           try { ssApplySettings(JSON.parse(ev.data)); } catch {}

@@ -1,6 +1,6 @@
 # TAKT on a server
 
-By default TAKT runs on your computer: the workbench, project names, labels, settings and the phone page stop when it is off. You can move all of that to a server that is always on. Your computer then only opens it, and the phone keeps working while the computer is asleep or away.
+By default TAKT runs on your computer: the workbench, project names, labels, settings and the phone page stop when it is off. You can move all of that to a server that is always on. Your computer then only opens it, and the phone keeps working while the computer is asleep or away. (On no machine at all, in your Cloudflare account: [CLOUD.md](CLOUD.md).)
 
 [中文](zh-CN/HUB.md)
 

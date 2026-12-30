@@ -15,7 +15,7 @@
     "stop": "bash scripts/stop.sh",
     "doctor": "bash scripts/doctor.sh",
     "lint": "eslint .",
-    "check": "node --check config.js && node --check server/server.js && node --check server/remote-gateway.js && node --check server/remote-line.js && for f in server/public/m/*.js server/public/chat/*.js server/session-actions.js server/prefs.js server/remote-assets.js server/phone-push.js server/web-push.js server/chat-search.js server/hub-client.js server/computers.js server/remote-files.js server/mcp-supervisor.js server/note-stream.js server/local-guard.js server/open-on-mac.js mcp-server/*.js; do node --check \"$f\" || exit 1; done && bash -n server/native-ssh-session.sh && bash -n scripts/*.sh && node scripts/check-inline.js server/public/index.html",
+    "check": "node --check config.js && node --check server/server.js && node --check server/remote-gateway.js && node --check server/remote-line.js && for f in server/public/m/*.js server/public/chat/*.js server/session-actions.js server/prefs.js server/remote-assets.js server/phone-push.js server/web-push.js server/chat-search.js server/hub-client.js server/computers.js server/remote-files.js server/mcp-supervisor.js server/note-stream.js server/local-guard.js server/open-on-mac.js server/json-store.js server/cloud-wire.js server/cloud-link.js server/door-rules.js cloud/*.js cloud/src/*.js cloud/src/*.mjs mcp-server/*.js; do node --check \"$f\" || exit 1; done && bash -n server/native-ssh-session.sh && bash -n scripts/*.sh && node scripts/check-inline.js server/public/index.html",
     "postinstall": "node scripts/postinstall.js"
   },
   "dependencies": {

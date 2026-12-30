@@ -2,15 +2,16 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <title>TAKT 手机配对</title>
+  <title>TAKT 设备配对</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="stylesheet" href="/theme.css" />
   <link rel="stylesheet" href="/m.css" />
 </head>
 <body>
   <div class="p-page"><div class="p-box p-admin">
-    <h1>用手机看 TAKT</h1>
-    <p>用手机相机扫描二维码。每个码只能配对一台设备，5 分钟内有效。配对后的手机可以看所有运行中的对话、回复和停止 Claude，所以不要把码发给别人。</p>
+    <h1 id="what">用手机看 TAKT</h1>
+    <div class="p-kinds" id="kinds" hidden><button type="button" class="on" data-kind="phone">手机</button><button type="button" data-kind="computer">电脑</button></div>
+    <p id="how">用手机相机扫描二维码。每个码只能配对一台设备，5 分钟内有效。配对后的手机可以看所有运行中的对话、回复和停止 Claude，所以不要把码发给别人。</p>
     <div class="p-qr">
       <canvas id="qr" width="464" height="464" role="img" aria-label="配对二维码"></canvas>
       <div><p id="host"></p><p class="p-code" id="code"></p><p id="left"></p><button class="p-btn" id="new">换一个码</button></div>
