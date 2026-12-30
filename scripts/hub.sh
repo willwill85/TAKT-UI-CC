@@ -33,6 +33,7 @@ printf '%s' "$HUB" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._@-]*$' || { fail "which s
 
 check() {
   local bad=0 m
+  icloud_check || bad=1
   R true || { fail "cannot log in to $HUB with a key"; return 1; }
   ok "login to $HUB"
   R 'n=$(command -v node) && "$n" -e "const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)"' && ok "Node.js there" || { fail "$HUB needs Node.js 22.13 or newer"; bad=1; }

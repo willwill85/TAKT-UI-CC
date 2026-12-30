@@ -31,6 +31,16 @@ find_node() {
   return 1
 }
 
+# macOS: with "Desktop & Documents" in iCloud Drive, iCloud may take files there off this computer to save space.
+# Background services cannot fetch them back, so TAKT stops with "Unknown system error -11" at its next start.
+icloud_check() {
+  [ "$(uname)" = Darwin ] || return 0
+  if [ -n "$(find "$REPO_ROOT/server" "$REPO_ROOT/mcp-server" "$REPO_ROOT/node_modules" -type f -flags +dataless 2>/dev/null | head -1)" ]; then
+    fail "iCloud has taken parts of TAKT off this computer: move $REPO_ROOT out of Documents and Desktop"; return 1
+  fi
+  case "$REPO_ROOT/" in "$HOME/Documents/"*|"$HOME/Desktop/"*) warn "TAKT is in a folder that iCloud Drive may sync and empty: better move it, for example to ~/takt" ;; esac
+}
+
 port_listening() { lsof -iTCP:"$1" -sTCP:LISTEN -n -P >/dev/null 2>&1; }
 
 http_ok() { curl -fsS -m 2 "$1" >/dev/null 2>&1; }

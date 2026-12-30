@@ -26,6 +26,8 @@ Computers are optional helpers here: each one that is on brings its tools along.
 
 Linux with systemd, Node.js 22.13 or newer, about 300 MB of memory, and `cloudflared` if you use the phone page. It can be one of your machines. It must be able to log in to all of them over SSH.
 
+On a Mac, keep TAKT out of `Documents` and `Desktop` when iCloud Drive syncs them: iCloud can take the files away to save space, and the services then do not start.
+
 The server holds keys to your machines. Use one that only you can log in to.
 
 ## Move
