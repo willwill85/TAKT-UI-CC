@@ -10,13 +10,12 @@
   let treeAt = 0;
   let loading = null;
   let query = '';
-  let filter = store.get('filter', ''); // '', 'n:<node id>' or 't:<tag id>'
   const opened = new Set(); // projects shown with all their conversations
   const SHOWN = 5;
 
   function slim(d) {
     return {
-      nodes: d.nodes.filter((n) => n.enabled !== false).map((n) => ({ id: n.id, badge: n.badge || n.id, name: n.name || '', root: n.remoteWorkDir })),
+      nodes: d.nodes.filter((n) => n.enabled !== false).map((n) => ({ id: n.id, badge: n.badge || n.id, name: n.name || '', color: n.color || '', online: n.online, root: n.remoteWorkDir })),
       tags: d.tags || [],
       projectTags: d.projectTags || {},
       folders: d.folders.map((f) => ({
@@ -37,6 +36,7 @@
         store.set('tree', tree);
         renderAll();
         renderFiles();
+        P.renderPlaces();
       }).catch((e) => { if (!tree.folders.length) toast(e.message); }).finally(() => { loading = null; });
     }
     return loading;
@@ -55,42 +55,112 @@
 
   const tagOf = (f) => {
     const v = tree.projectTags[f.key];
-    return typeof v === 'string' ? v : (v && (v.id || v.tagId)) || '';
+    const id = typeof v === 'string' ? v : (v && (v.id || v.tagId)) || '';
+    return tree.tags.some((t) => t.id === id) ? id : '';
   };
-  const passes = (f) => !filter || filter === `n:${f.nodeId}` || filter === `t:${tagOf(f)}`;
   const many = () => tree.nodes.length > 1;
 
-  function renderAll() {
+  // ---- machines and tags look the same everywhere: a bar in the machine's colour, a tag in its own ----
+  const nodeColor = (id) => window.TaktColors.node(id, (tree.nodes.find((n) => n.id === id) || {}).color);
+  const nodeMark = (id, badge) => `<i class="m-node" style="--c:${esc(nodeColor(id))}">${esc(badge || (tree.nodes.find((n) => n.id === id) || {}).badge || id)}</i>`;
+  const tagMark = (id) => {
+    const t = tree.tags.find((x) => x.id === id);
+    return t ? `<i class="m-tag" style="--c:${window.TaktColors.tag(t)}">${esc(t.name)}</i>` : '';
+  };
+  P.nodeMark = (id) => (many() ? nodeMark(id) : '');
+  /** Machine, project and tag of a folder */
+  P.whereHtml = (nodeId, cwd, badge) => {
+    let f = null;
+    for (const x of tree.folders) if (x.nodeId === nodeId && (cwd === x.path || String(cwd).startsWith(`${x.path}/`)) && (!f || x.path.length > f.path.length)) f = x;
+    const tag = f ? tagOf(f) : '';
+    return [nodeMark(nodeId, badge), esc(f ? f.name : P.nameOf(cwd))].filter(Boolean).join(' · ') + tagMark(tag);
+  };
+
+  // ---- the list: by machine, by tag or by time ----
+  const VIEWS = { node: '按机器', tag: '按标签', time: '按时间' };
+  let view = store.get('view', '');
+  let only = { node: '', tag: '', ...store.get('only', {}) }; // tag '-': projects without one
+  const shut = new Set(store.get('shut', [])); // closed sections and projects
+  let recent = 60; // conversations shown by time
+  const passes = (f) => (!only.node || only.node === f.nodeId) && (!only.tag || only.tag === (tagOf(f) || '-'));
+  const chevron = '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>';
+  const more = '<svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg>';
+  const latest = (list) => Math.max(0, ...list.map((s) => s.at || 0));
+
+  function renderFilters() {
+    if (!tree.nodes.some((n) => n.id === only.node)) only.node = '';
+    if (only.tag !== '-' && !tree.tags.some((t) => t.id === only.tag)) only.tag = '';
+    const views = Object.keys(VIEWS).filter((v) => (v !== 'node' || many()) && (v !== 'tag' || tree.tags.length));
+    if (!views.includes(view)) view = views[0];
+    $('views').hidden = views.length < 2;
+    $('views').innerHTML = views.map((v) => `<button type="button" data-view-to="${v}" aria-pressed="${v === view}">${VIEWS[v]}</button>`).join('');
+    const chip = (kind, id, mark) => `<button type="button" data-only="${kind}" data-id="${esc(id)}" aria-pressed="${only[kind] === id}">${mark}</button>`;
     const chips = [
-      ...(many() ? tree.nodes.map((n) => [`n:${n.id}`, n.badge]) : []),
-      ...tree.tags.map((t) => [`t:${t.id}`, t.name]),
+      ...(many() ? tree.nodes.map((n) => chip('node', n.id, nodeMark(n.id))) : []),
+      ...tree.tags.map((t) => chip('tag', t.id, `<i class="m-dot" style="--c:${window.TaktColors.tag(t)}"></i>${esc(t.name)}`)),
+      ...(tree.tags.length && tree.folders.some((f) => !tagOf(f)) ? [chip('tag', '-', '未分类')] : []),
     ];
-    if (filter && !chips.some((c) => c[0] === filter)) filter = '';
     $('chips').hidden = !chips.length;
-    $('chips').innerHTML = [['', '全部'], ...chips].map(([id, name]) => `<button type="button" data-filter="${esc(id)}" aria-pressed="${id === filter}">${esc(name)}</button>`).join('');
+    $('chips').innerHTML = `<button type="button" data-only="" aria-pressed="${!only.node && !only.tag}">全部</button>${chips.join('')}`;
+  }
+
+  function sessionRow(s, f, where) {
+    const e = P.runningOf(f.nodeId, s.id, '');
+    return P.rowHtml({ key: `${f.key}|${s.id}`, state: e ? P.lamp(e) : 'ended', title: s.title, time: P.ago(s.at), small: e ? [P.STATE[P.lamp(e)]] : [], where });
+  }
+  function projectHtml({ f, list }, q) {
+    const closed = !q && shut.has(f.key);
+    const all = q || opened.has(f.key);
+    return `<section class="m-proj${closed ? ' is-shut' : ''}" data-proj="${esc(f.key)}">
+      <header><button type="button" class="m-fold" data-fold="${esc(f.key)}" aria-expanded="${!closed}">${chevron}<b>${esc(f.name)}</b>${view === 'tag' ? (many() ? nodeMark(f.nodeId) : '') : tagMark(tagOf(f))}<small>${list.length || ''}</small></button>
+        <button type="button" class="m-row-more" data-proj-menu aria-label="项目操作">${more}</button></header>
+      ${closed ? '' : `${(all ? list.slice(0, 200) : list.slice(0, SHOWN)).map((s) => sessionRow(s, f)).join('')}
+      ${!all && list.length > SHOWN ? `<button type="button" class="m-link" data-all>另外 ${list.length - SHOWN} 个对话</button>` : ''}`}
+    </section>`;
+  }
+  function sectionHtml({ id, color, name, note, off, menu }, found, q) {
+    const closed = !q && shut.has(id);
+    const n = found.reduce((sum, x) => sum + x.list.length, 0);
+    return `<section class="m-sec${off ? ' is-off' : ''}" style="--c:${esc(color)}">
+      <header><button type="button" class="m-fold" data-fold="${esc(id)}" aria-expanded="${!closed}">${chevron}<b>${esc(name)}</b><span>${esc(note || '')}</span><small>${off ? '离线 · ' : ''}${n}</small></button>
+        ${menu ? `<button type="button" class="m-row-more" data-tag-menu="${esc(menu)}" aria-label="标签操作">${more}</button>` : ''}</header>
+      ${closed ? '' : found.map((x) => projectHtml(x, q)).join('')}
+    </section>`;
+  }
+  function byTime(found) {
+    const list = found.flatMap(({ f, list: l }) => l.map((s) => ({ s, f }))).sort((a, b) => (b.s.at || 0) - (a.s.at || 0));
+    const today = new Date().setHours(0, 0, 0, 0);
+    const day = (t) => (t >= today ? '今天' : t >= today - 86400000 ? '昨天' : t >= today - 6 * 86400000 ? '最近 7 天' : '更早');
+    let last = '';
+    return list.slice(0, recent).map(({ s, f }) => {
+      const d = day(s.at || 0);
+      const head = d === last ? '' : `<div class="m-group"><span>${d}</span></div>`;
+      last = d;
+      return head + sessionRow(s, f, P.whereHtml(f.nodeId, f.path));
+    }).join('') + (list.length > recent ? `<button type="button" class="m-link" data-more>再显示 ${Math.min(100, list.length - recent)} 个</button>` : '');
+  }
+
+  function renderAll() {
+    renderFilters();
     const q = query.trim().toLowerCase();
-    const row = (s, f) => {
-      const e = P.runningOf(f.nodeId, s.id, '');
-      return P.rowHtml({ key: `${f.key}|${s.id}`, state: e ? P.lamp(e) : 'ended', title: s.title, time: P.ago(s.at), small: e ? [P.STATE[P.lamp(e)]] : [] });
-    };
-    const html = tree.folders.filter(passes).map((f) => {
-      const inName = q && f.name.toLowerCase().includes(q);
-      const list = q && !inName ? f.sessions.filter((s) => String(s.title || '').toLowerCase().includes(q)) : f.sessions;
-      if (!list.length && (q || !tagOf(f))) return { at: 0, html: '' };
-      const all = q || opened.has(f.key);
-      const tag = tree.tags.find((t) => t.id === tagOf(f));
-      return {
-        at: Math.max(0, ...list.map((s) => s.at || 0)),
-        html: `<section class="m-proj" data-proj="${esc(f.key)}">
-          <header><b>${esc(f.name)}</b>${many() ? `<span>${esc(f.badge)}</span>` : ''}${tag ? `<span>${esc(tag.name)}</span>` : ''}
-            <button type="button" class="m-row-more" data-proj-menu aria-label="项目操作"><svg viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01"/></svg></button></header>
-          ${(all ? list.slice(0, 200) : list.slice(0, SHOWN)).map((s) => row(s, f)).join('')}
-          ${!all && list.length > SHOWN ? `<button type="button" class="m-link" data-all>另外 ${list.length - SHOWN} 个对话</button>` : ''}
-        </section>`,
-      };
-    }).filter((x) => x.html).sort((a, b) => b.at - a.at).map((x) => x.html).join('');
-    const found = q ? saidHtml() : '';
-    $('all').innerHTML = html + found || `<p class="m-empty">${q ? '没有找到' : loading ? '正在读取…' : '还没有对话。'}</p>`;
+    const found = tree.folders.filter(passes).map((f) => ({
+      f,
+      list: q && !f.name.toLowerCase().includes(q) ? f.sessions.filter((s) => String(s.title || '').toLowerCase().includes(q)) : f.sessions,
+    })).filter(({ f, list }) => list.length || (!q && tagOf(f))).sort((a, b) => latest(b.list) - latest(a.list));
+    let html = '';
+    if (view === 'time') html = byTime(found);
+    else {
+      const sections = view === 'tag'
+        ? [...tree.tags.map((t) => ({ id: `t:${t.id}`, color: window.TaktColors.tag(t), name: t.name, menu: t.id, mine: (f) => tagOf(f) === t.id })), { id: 't:-', color: 'transparent', name: '未分类', mine: (f) => !tagOf(f) }]
+        : tree.nodes.map((n) => ({ id: `n:${n.id}`, color: nodeColor(n.id), name: n.badge, note: n.name === n.badge ? '' : n.name, off: n.online === false, mine: (f) => f.nodeId === n.id }));
+      html = sections.map((sec) => {
+        const mine = found.filter((x) => sec.mine(x.f));
+        if (!mine.length) return '';
+        return many() || view === 'tag' ? sectionHtml(sec, mine, q) : mine.map((x) => projectHtml(x, q)).join('');
+      }).join('');
+    }
+    const talk = q ? saidHtml() : '';
+    $('all').innerHTML = html + talk || `<p class="m-empty">${q || only.node || only.tag ? '没有找到' : loading ? '正在读取…' : '还没有对话。'}</p>`;
   }
 
   // what was said, below the matches in names (chat/search.js)
@@ -112,12 +182,23 @@
 
   const folderOf = (el) => tree.folders.find((f) => f.key === el.closest('[data-proj]').dataset.proj);
   $('q').addEventListener('input', () => { query = $('q').value; said.set(query); renderAll(); });
-  $('chips').addEventListener('click', (ev) => {
-    const b = ev.target.closest('[data-filter]');
+  $('views').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-view-to]');
     if (!b) return;
-    filter = b.dataset.filter;
-    store.set('filter', filter);
+    view = b.dataset.viewTo;
+    store.set('view', view);
     renderAll();
+  });
+  $('chips').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-only]');
+    if (!b) return;
+    const { only: kind, id } = b.dataset;
+    if (kind) only[kind] = only[kind] === id ? '' : id;
+    else only = { node: '', tag: '' };
+    store.set('only', only);
+    const x = $('chips').scrollLeft;
+    renderAll();
+    $('chips').scrollLeft = x;
   });
   $('all').addEventListener('click', (ev) => {
     const hit = ev.target.closest('[data-said]');
@@ -141,20 +222,53 @@
       opened.add(folderOf(ev.target).key);
       renderAll();
     } else if (ev.target.closest('[data-proj-menu]')) projectMenu(folderOf(ev.target));
+    else if (ev.target.closest('[data-tag-menu]')) editTag(tree.tags.find((t) => t.id === ev.target.closest('[data-tag-menu]').dataset.tagMenu));
+    else if (ev.target.closest('[data-more]')) {
+      recent += 100;
+      renderAll();
+    } else if (ev.target.closest('[data-fold]')) {
+      const id = ev.target.closest('[data-fold]').dataset.fold;
+      if (!shut.delete(id)) shut.add(id);
+      store.set('shut', Array.from(shut));
+      renderAll();
+    }
   });
 
+  /** Name and colour of a tag, new or existing. Resolves to its id */
+  async function editTag(t) {
+    const names = Object.keys(window.TaktColors.TAGS);
+    const r = await sheet({
+      title: t ? '编辑标签' : '新建标签',
+      fields: [{ id: 'name', label: '名称', value: t && t.name, placeholder: '例如：公司开发' }, { id: 'color', label: '颜色', value: (t && t.color) || names[tree.tags.length % names.length], colors: window.TaktColors.TAGS }],
+      ok: t ? '保存' : '新建',
+    });
+    if (!r || !r.values.name) return '';
+    try {
+      const d = await api('/api/tags', { method: t ? 'PATCH' : 'POST', body: { ...(t ? { id: t.id } : {}), ...r.values } });
+      await loadTree();
+      return d.id || '';
+    } catch (e) {
+      toast(e.message);
+      return '';
+    }
+  }
+
+  const nodeName = (id) => { const n = tree.nodes.find((x) => x.id === id); return n ? [n.badge, n.name === n.badge ? '' : n.name].filter(Boolean).join(' · ') : ''; };
   async function projectMenu(f) {
     const r = await sheet({
       title: f.name,
-      items: [{ id: 'new', label: '在这里新建对话' }, { id: 'files', label: '项目文件' }, ...(tree.tags.length ? [{ id: 'tag', label: '标签' }] : [])],
+      note: many() ? nodeName(f.nodeId) : '',
+      items: [{ id: 'new', label: '在这里新建对话' }, { id: 'files', label: '项目文件' }, { id: 'tag', label: '标签', mark: tagMark(tagOf(f)) }],
     });
     if (!r) return;
     if (r.id === 'new') newConversation(f);
     if (r.id === 'files') P.go('d', `${f.nodeId}:${f.path}`);
     if (r.id !== 'tag') return;
     const cur = tagOf(f);
-    const t = await sheet({ title: '标签', items: [...tree.tags.map((x) => ({ id: x.id, label: x.name, checked: x.id === cur })), { id: '-', label: '不加标签', checked: !cur }] });
+    const t = await sheet({ title: '标签', items: [...tree.tags.map((x) => ({ id: x.id, label: x.name, color: window.TaktColors.tag(x), checked: x.id === cur })), { id: '-', label: '不加标签', color: 'transparent', checked: !cur }, { id: '+', label: '新建标签…', color: 'transparent' }] });
     if (!t) return;
+    if (t.id === '+') t.id = await editTag(null);
+    if (!t.id) return;
     try {
       await api('/api/project-tag', { method: 'PUT', body: { projectKey: f.key, tagId: t.id === '-' ? '' : t.id } });
       loadTree();
@@ -180,7 +294,7 @@
     const r = await sheet({
       title: '新对话',
       note: '在哪个项目里？',
-      items: [{ id: '+', label: '新建项目…' }, ...recent.slice(0, 40).map((f) => ({ id: f.key, label: f.name, note: many() ? f.badge : '' }))],
+      items: [{ id: '+', label: '新建项目…' }, ...recent.slice(0, 40).map((f) => ({ id: f.key, label: f.name, mark: tagMark(tagOf(f)) + (many() ? nodeMark(f.nodeId) : '') }))],
     });
     if (!r) return;
     if (r.id !== '+') {
@@ -203,8 +317,9 @@
   // ---- files: which project ----
   function renderFiles() {
     const by = tree.nodes.map((n) => [n, tree.folders.filter((f) => f.nodeId === n.id)]);
-    $('pFiles').innerHTML = by.map(([n, list]) => `<div class="m-group"><span>${esc(n.badge)}</span></div>
-      ${[{ path: n.root, name: '工作目录', nodeId: n.id }, ...list.filter((f) => f.path !== n.root)].map((f) => `<button type="button" class="m-item" data-dir="${esc(`${f.nodeId}:${f.path}`)}"><svg viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><b>${esc(f.name)}</b><small>${esc(f.path)}</small></button>`).join('')}`).join('')
+    $('pFiles').innerHTML = by.map(([n, list]) => `<section class="m-sec${n.online === false ? ' is-off' : ''}" style="--c:${esc(nodeColor(n.id))}">
+      <header><div class="m-fold"><b>${esc(n.badge)}</b><span>${esc(n.name === n.badge ? '' : n.name)}</span><small>${n.online === false ? '离线' : ''}</small></div></header>
+      ${[{ path: n.root, name: '工作目录', nodeId: n.id }, ...list.filter((f) => f.path !== n.root)].map((f) => `<button type="button" class="m-item" data-dir="${esc(`${f.nodeId}:${f.path}`)}"><svg viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><b>${esc(f.name)} ${f.key ? tagMark(tagOf(f)) : ''}</b><small>${esc(f.path)}</small></button>`).join('')}</section>`).join('')
       || '<p class="m-empty">正在读取…</p>';
   }
   $('pFiles').addEventListener('click', (ev) => {
@@ -247,7 +362,8 @@
   }
   function usageHtml() {
     const rows = [['session', '5 小时'], ['week', '1 周'], ['week_opus', '1 周 · Opus'], ['week_sonnet', '1 周 · Sonnet']];
-    const cards = usage.accounts.map((a) => `<div class="m-card"><header><b>${esc((a.email || '').split('@')[0] || a.name || 'Claude')}</b><span>${esc([a.plan, ...a.nodes.map((n) => n.badge)].filter(Boolean).join(' · '))}</span></header>
+    const cards = usage.accounts.map((a) => `<div class="m-card"><header><b>${esc((a.email || '').split('@')[0] || a.name || 'Claude')}</b><span>${esc(a.plan || '')}</span></header>
+      <div class="m-marks">${a.nodes.map((n) => nodeMark(n.id, n.badge)).join('')}</div>
       ${rows.map(([k, name]) => {
         const w = win(a, k);
         const left = remaining(w);
@@ -288,8 +404,8 @@
     const d = details.get(n.id);
     const mem = h.mem && h.mem.totalKb ? `内存剩 ${gb(h.mem.availableKb)} / ${gb(h.mem.totalKb)}` : '';
     const tunnel = !s.online ? '' : s.healing ? 'Mac 工具正在修复' : s.tunnel === 'ok' || s.mcpOk === true ? 'Mac 工具正常' : s.tunnel && s.tunnel !== 'unknown' ? 'Mac 工具没有连上' : '';
-    return `<div class="m-card" data-node="${esc(n.id)}">
-      <header><span class="m-lamp is-${!status ? 'unknown' : s.online ? 'done' : 'offline'}"></span><b>${esc(n.badge)}</b><span>${esc(!status ? '' : s.online ? (route && route.label) || '在线' : '离线')}</span></header>
+    return `<div class="m-card m-card--node" data-node="${esc(n.id)}" style="--c:${esc(nodeColor(n.id))}">
+      <header><span class="m-lamp is-${!status ? 'unknown' : s.online ? 'done' : 'offline'}"></span><b>${nodeMark(n.id)}</b><span>${esc(!status ? '' : s.online ? (route && route.label) || '在线' : '离线')}</span></header>
       <small${h.mem && h.mem.low ? ' class="is-bad"' : ''}>${esc([mem, tunnel, h.sessionCount !== undefined ? `${h.sessionCount} 个会话` : ''].filter(Boolean).join(' · '))}</small>
       <div class="m-card-acts"><button type="button" class="m-link" data-act="sessions">${d ? '收起会话' : '查看会话'}</button>
         ${s.needsHeal ? '<button type="button" class="m-link" data-act="heal">修复 Mac 工具</button>' : ''}

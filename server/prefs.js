@@ -6,8 +6,7 @@
  *   POST /api/prefs  { pin: "<nodeId>|<conversation id>", on }
  */
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
+const { fileStore } = require('./json-store');
 
 const MAX_PROMPTS = 60;
 const MAX_TEXT = 8000;
@@ -28,17 +27,12 @@ function cleanPrompts(list) {
 
 const cleanPin = (s) => (typeof s === 'string' && /^[^|\s]{1,80}\|[\w.-]{1,120}$/.test(s) ? s : '');
 
-function createPrefs({ file, sendJson, readJsonBody }) {
+function createPrefs({ file, store = fileStore(file), sendJson, readJsonBody }) {
   let data = null;
 
   function load() {
     if (data) return data;
-    let o = null;
-    try {
-      o = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (err) {
-      if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err; // unreadable for now: never overwrite it with the defaults
-    }
+    const o = store.load();
     data = {
       prompts: o && Array.isArray(o.prompts) ? cleanPrompts(o.prompts) : cleanPrompts(FIRST.map((text) => ({ text }))),
       pins: ((o && Array.isArray(o.pins) && o.pins) || []).map(cleanPin).filter(Boolean).slice(0, MAX_PINS),
@@ -47,10 +41,7 @@ function createPrefs({ file, sendJson, readJsonBody }) {
   }
 
   function save(next) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    store.save(next);
     data = next;
   }
 

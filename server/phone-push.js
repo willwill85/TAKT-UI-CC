@@ -7,8 +7,7 @@
  * $TAKT_HOME/remote-push.json (0600): this computer's signing key and one subscription per phone.
  */
 
-const fs = require('node:fs');
-const path = require('node:path');
+const { fileStore } = require('./json-store');
 const { newVapidKeys, cleanSubscription, sendPush } = require('./web-push');
 const { followNotes } = require('./note-stream');
 
@@ -35,19 +34,14 @@ function wantedBy(sub, events) {
     .sort((a, b) => (a.kind === 'asking' ? 0 : 1) - (b.kind === 'asking' ? 0 : 1));
 }
 
-function createPhonePush({ file, host, devices, send = sendPush, retryMs = RETRY_MS, log = console.log }) {
+function createPhonePush({ file, store = fileStore(file), host, devices, send = sendPush, retryMs = RETRY_MS, log = console.log }) {
   let data = { vapid: null, subs: {} };
   try {
-    const o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const o = store.load();
     if (o && o.vapid && o.subs) data = o;
   } catch {}
 
-  function save() {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  }
+  const save = () => store.save(data);
 
   function publicKey() {
     if (!data.vapid) {

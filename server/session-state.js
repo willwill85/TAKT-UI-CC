@@ -843,6 +843,7 @@ function createSessionState({
   platform = process.platform,
   which = makeWhich(),
   notifyExec = (cmd, args, cb) => execFile(cmd, args, { timeout: 10000 }, cb),
+  notifyHere = true, // false: nobody sits at this computer
   sendJson,
   readJsonBody,
   // optional: the lines of a screen that asks -> the question with its options (tmux-bridge.js), to answer it from a list
@@ -1244,7 +1245,7 @@ function createSessionState({
       const needsYou = snapshot().needsYou;
       for (const res of sse) sseWrite(res, 'note', { events, needsYou });
     }
-    const send = decideNotifications(current, { settings, lastSent });
+    const send = notifyHere ? decideNotifications(current, { settings, lastSent }) : [];
     if (!send.length) return null;
     const note = buildNotification(send, { port });
     const cmd = buildNotifyCommand(note, { platform, which, sound: settings.sound });

@@ -66,16 +66,25 @@ function getMcpToken() {
   return token;
 }
 
-// Where TAKT itself runs (docs/HUB.md). On a server that is always on: {"role": "hub"}. On a computer that uses the
-// TAKT of such a server: {"hub": "<ssh host>"}; nothing but the door to it then runs here.
-const ROLE = String(process.env.TAKT_ROLE || fileConfig.role || '') === 'hub' ? 'hub' : '';
-const HUB = ROLE ? '' : String(process.env.TAKT_HUB || fileConfig.hub || '').trim();
+// Where TAKT itself runs. On a server that is always on: {"role": "hub"} (docs/HUB.md). In Cloudflare: each machine has
+// {"role": "machine", "cloud": "https://<host>"} and looks after itself only (docs/CLOUD.md). A computer that uses one
+// of these: {"hub": "<ssh host>"} or {"cloud": "https://<host>"}; nothing but the door to it then runs here.
+const ROLE = ['hub', 'machine'].find((r) => r === String(process.env.TAKT_ROLE || fileConfig.role || '')) || '';
+const CLOUD = ROLE === 'hub' ? '' : String(process.env.TAKT_CLOUD || fileConfig.cloud || '').trim().replace(/\/+$/, '');
+if (CLOUD && !/^https:\/\/[a-z0-9.-]+$|^http:\/\/(?:127\.0\.0\.1|localhost|[a-z0-9-]+)(?::\d+)?$/.test(CLOUD)) throw new Error(`not an address of a TAKT in Cloudflare: ${CLOUD}`);
+if (ROLE === 'machine' && !CLOUD) throw new Error('config.json: "role": "machine" needs "cloud"');
+const HUB = ROLE || CLOUD ? '' : String(process.env.TAKT_HUB || fileConfig.hub || '').trim();
 if (HUB && !/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(HUB)) throw new Error(`not an ssh host: ${HUB}`);
 
 module.exports = {
   HOME,
   ROLE,
   HUB,
+  CLOUD,
+  CLOUD_TOKEN_FILE: path.join(TAKT_HOME, 'cloud-token'), // a machine's own
+  CLOUD_DEVICE_FILE: path.join(TAKT_HOME, 'cloud-device'), // a computer's own
+  // another TAKT looks after the same machines at the moment: this one closes no idle conversations
+  TRIAL: fileConfig.trial === true,
   HUB_PORT: Number(process.env.TAKT_HUB_PORT || fileConfig.hubPort || 3080),
   getMcpToken,
   MCP_HOST: process.env.TAKT_MCP_HOST || '127.0.0.1',

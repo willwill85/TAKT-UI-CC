@@ -25,13 +25,15 @@ const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const cfg = require('../config');
 
-// This computer uses the TAKT of a server ("hub" in config.json): only the door to it runs here
-if (cfg.HUB) {
+// This computer uses the TAKT of a server or of Cloudflare ("hub" / "cloud" in config.json): only the door to it runs here
+if (cfg.HUB || (cfg.CLOUD && !cfg.ROLE)) {
   require('./hub-client').main();
   return;
 }
 // TAKT itself on a server: no copies of the work folders here, and no Mac to open things on (docs/HUB.md)
-const ON_SERVER = cfg.ROLE === 'hub';
+const ON_SERVER = cfg.ROLE !== '';
+// ... which looks after its own machine only and is seen through Cloudflare (docs/CLOUD.md)
+const MACHINE = cfg.ROLE === 'machine';
 
 const { createChatHub } = require('./claude-chat/chat-hub');
 const { createChatPreloader } = require('./claude-chat/chat-preload');
@@ -48,6 +50,7 @@ const { createSessionState } = require('./session-state');
 const { createChatSearch } = require('./chat-search');
 const { createSessionActions, readAsk } = require('./session-actions');
 const { createPrefs } = require('./prefs');
+const { createCloudLink } = require('./cloud-link');
 const { createRemoteFiles, placeOnNode, rootOf } = require('./remote-files');
 const { createComputers } = require('./computers');
 const { macOpenArgs } = require('./open-on-mac');
@@ -774,6 +777,39 @@ function saveCustomSessionTitle(sid, newTitle) {
       stmtRenameSession.run(newTitle, newTitle, Date.now(), sid);
     }
   } catch {}
+}
+
+/**
+ * What the cloud keeps about this machine (docs/CLOUD.md): its place in the list, names, what was taken out of the
+ * sidebar, settings. Sent on every connection, so that a machine that was away or set up anew has them again.
+ */
+function takeCloudConfig({ node = {}, names = {}, settings, usageMin }) {
+  const [mine] = loadNodes();
+  const next = { ...mine };
+  for (const k of ['name', 'badge', 'remoteWorkDir', 'localWorkAlias']) if (typeof node[k] === 'string' && node[k]) next[k] = node[k];
+  if (JSON.stringify(next) !== JSON.stringify(mine)) saveNodes([next]);
+  const now = Date.now();
+  const titles = (names.titles || []).filter((t) => t && /^[\w-]{1,120}$/.test(t.id || '') && t.title);
+  const map = loadCustomSessionTitles();
+  if (titles.some((t) => map[t.id] !== t.title)) {
+    for (const t of titles) map[t.id] = String(t.title).slice(0, 120);
+    fs.writeFileSync(SESSION_TITLES_FILE, JSON.stringify(map, null, 2), 'utf8');
+  }
+  inDbTransaction(() => {
+    const title = workbenchDb.prepare("UPDATE sessions SET title = ?, custom_title = ? WHERE id = ? AND custom_title != ?");
+    for (const t of titles) title.run(t.title, t.title, t.id, t.title);
+    const project = workbenchDb.prepare('UPDATE projects SET pinned_visible = ?, deleted = ? WHERE key = ?');
+    for (const p of names.projects || []) {
+      if (!p || typeof p.path !== 'string' || !p.path.startsWith('/')) continue;
+      const { key } = upsertProjectInSqlite(next, p.path, path.basename(p.path), 0);
+      project.run(p.pinned ? 1 : 0, p.deleted ? 1 : 0, key);
+    }
+    const gone = workbenchDb.prepare(`INSERT INTO sessions (id, node_id, project_path, title, updated_at, deleted) VALUES (?, ?, ?, '', ?, 1)
+      ON CONFLICT(node_id, id) DO UPDATE SET deleted = 1`);
+    for (const id of names.gone || []) if (/^[\w-]{1,120}$/.test(id)) gone.run(id, next.id, next.remoteWorkDir || '/root/work', now);
+  });
+  if (settings) sessionState.setSettings(settings);
+  if (Number.isFinite(usageMin)) usagePoller.setInterval(usageMin);
 }
 
 function normalizeToTopProjectPath(node, rawRemotePath) {
@@ -1595,9 +1631,19 @@ async function localTailscaleState() {
 // The computers that use this TAKT report what they offer (hub-client.js); empty where TAKT runs on the computer itself
 const computers = createComputers({ file: ON_SERVER ? path.join(BASE_TAKT_DIR, 'computers.json') : '' });
 
+// a machine sees for itself whether the tools of a computer reach it: their tunnel ends on its own loopback
+async function toolsHere() {
+  const answers = (port, at) => fetch(`http://127.0.0.1:${port}${at}`, { signal: AbortSignal.timeout(1500) }).then((r) => { r.body?.cancel(); return r.ok; }, () => false);
+  const [mcp, eda] = await Promise.all([answers(MCP_PORT, '/health'), answers(EDA_PORT, '/health')]);
+  if (!mcp) return null;
+  const now = Date.now();
+  const node = { mcpOk: true, tunnel: 'ok', online: true, edaOk: eda, probedAt: now };
+  return { updatedAt: now, nodesStatus: Object.fromEntries(loadNodes().map((n) => [n.id, node])), mcpStatus: { edaBridgeOk: eda } };
+}
+
 async function fetchMcpStatus(timeoutMs = 2000) {
   if (ON_SERVER) {
-    const data = computers.status();
+    const data = MACHINE ? await toolsHere() : computers.status();
     mcpStatusCache = { at: data ? Date.now() : 0, data };
     return data;
   }
@@ -1986,6 +2032,7 @@ const sessionLife = createSessionLife({
   loadNodes,
   getNodeById,
   runCmd,
+  handsOff: cfg.TRIAL,
   sshOpts: (target) => [...sshArgsFor(target, { mux: true }), ...DOCKTERM_SSH_OPTS],
   activePtyTabs,
   getChatHub: () => chatHub,
@@ -2024,6 +2071,7 @@ const sessionState = createSessionState({
   },
   reaper: sessionLife.reaper,
   settingsFile: path.join(BASE_TAKT_DIR, 'notify.json'),
+  notifyHere: !MACHINE,
   readAsk,
   port: PORT,
   // TAKT_NOTIFY=0: no desktop notifications (dev / test instances)
@@ -3665,4 +3713,11 @@ server.listen(PORT, '127.0.0.1', () => {
     fs.writeFileSync(DSH_WEB_LOG, logLine, 'utf8');
   } catch {}
   console.log(logLine.trim());
+  if (MACHINE) {
+    let token = '';
+    try { token = fs.readFileSync(cfg.CLOUD_TOKEN_FILE, 'utf8').trim(); } catch {}
+    const [node] = loadNodes();
+    if (!token || !node) console.error(`[cloud] no token in ${cfg.CLOUD_TOKEN_FILE}: run scripts/cloud.sh add on the computer`);
+    else createCloudLink({ url: cfg.CLOUD, node: node.id, token, port: PORT, onConfig: takeCloudConfig, log: (m) => console.log(`[${new Date().toISOString()}] [cloud] ${m}`) });
+  }
 });

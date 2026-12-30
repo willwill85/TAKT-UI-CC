@@ -26,8 +26,7 @@ function newVapidKeys() {
 function vapidHeader({ keys, endpoint, subject, now = Date.now() }) {
   const head = b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
   const body = b64u(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(now / 1000) + 12 * 3600, sub: subject }));
-  const key = crypto.createPrivateKey({ key: keys.jwk, format: 'jwk' });
-  const sig = crypto.sign('sha256', Buffer.from(`${head}.${body}`), { key, dsaEncoding: 'ieee-p1363' });
+  const sig = crypto.sign('sha256', Buffer.from(`${head}.${body}`), { key: keys.jwk, format: 'jwk', dsaEncoding: 'ieee-p1363' });
   return `vapid t=${head}.${body}.${b64u(sig)}, k=${keys.publicKey}`;
 }
 
@@ -63,30 +62,41 @@ function cleanSubscription(s) {
   }
 }
 
+/** What is posted to subscription.endpoint */
+function pushRequest({ subscription, payload, keys, subject, topic = '', urgent = true, ttl = 6 * 3600 }) {
+  const body = encrypt(Buffer.from(JSON.stringify(payload)).subarray(0, MAX_PAYLOAD), subscription.keys);
+  return {
+    body,
+    headers: {
+      Authorization: vapidHeader({ keys, endpoint: subscription.endpoint, subject }),
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': body.length,
+      TTL: String(ttl),
+      Urgency: urgent ? 'high' : 'normal',
+      // a newer one about the same conversation replaces one the phone has not received yet
+      ...(topic ? { Topic: crypto.createHash('sha256').update(topic).digest('base64url').slice(0, 32) } : {}),
+    },
+  };
+}
+
+const outcome = (status) => ({ ok: status >= 200 && status < 300, status, gone: status === 404 || status === 410 });
+
 /** -> { ok, status, gone }; gone: the browser gave the subscription up */
-function sendPush({ subscription, payload, keys, subject, topic = '', urgent = true, ttl = 6 * 3600, timeoutMs = 15000, request = https.request }) {
+function sendPush({ timeoutMs = 15000, request = https.request, ...what }) {
+  const { subscription } = what;
   return new Promise((resolve) => {
     let body;
     let headers;
     try {
-      body = encrypt(Buffer.from(JSON.stringify(payload)).subarray(0, MAX_PAYLOAD), subscription.keys);
-      headers = {
-        Authorization: vapidHeader({ keys, endpoint: subscription.endpoint, subject }),
-        'Content-Encoding': 'aes128gcm',
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': body.length,
-        TTL: String(ttl),
-        Urgency: urgent ? 'high' : 'normal',
-        // a newer one about the same conversation replaces one the phone has not received yet
-        ...(topic ? { Topic: crypto.createHash('sha256').update(topic).digest('base64url').slice(0, 32) } : {}),
-      };
+      ({ body, headers } = pushRequest(what));
     } catch (err) {
       resolve({ ok: false, status: 0, gone: false, error: err.message });
       return;
     }
     const r = request(subscription.endpoint, { method: 'POST', headers, timeout: timeoutMs }, (res) => {
       res.resume();
-      res.on('end', () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, gone: res.statusCode === 404 || res.statusCode === 410 }));
+      res.on('end', () => resolve(outcome(res.statusCode)));
     });
     r.on('timeout', () => r.destroy(new Error('timeout')));
     r.on('error', (err) => resolve({ ok: false, status: 0, gone: false, error: err.message }));
@@ -94,4 +104,4 @@ function sendPush({ subscription, payload, keys, subject, topic = '', urgent = t
   });
 }
 
-module.exports = { newVapidKeys, vapidHeader, encrypt, cleanSubscription, sendPush };
+module.exports = { newVapidKeys, vapidHeader, encrypt, cleanSubscription, pushRequest, outcome, sendPush };

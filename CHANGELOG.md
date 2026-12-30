@@ -2,6 +2,16 @@
 
 ## Unreleased — layout cleanup + DockTerm rework
 
+**TAKT in your Cloudflare account**
+- `bash scripts/cloud.sh deploy <address>` puts the pages, names, labels, settings, paired devices and notifications into your own Cloudflare account, on no machine of yours. Your machines connect to it by themselves; conversations, terminals and files stay on them. See docs/CLOUD.md.
+- Computers can be paired there too and get the full workbench in the browser.
+
+**Phone: machines, labels and colours as on the computer**
+- 对话 is grouped by machine, by label or by time. Every machine and label has the colour it has on the computer; sections and projects fold and stay folded. Machine and label filters can be combined.
+- Labels can be made, renamed and recoloured on the phone.
+- 运行, 文件, 机器, the new-conversation list and the head of a conversation show machine, project and label the same way.
+- The send button no longer runs over the edge of the input box on narrow phones.
+
 **TAKT on a server**
 - TAKT can move from your computer to a server that is always on (`bash scripts/hub.sh move <server>`): projects, names, labels, settings and the phone page. The computer then only opens it over SSH, and the phone keeps working while the computer is off. Mac tools and Syncthing pause until it is back. `hub.sh back` undoes it. See docs/HUB.md.
 - There the file panel, uploads and moves work on the machine itself, without a synced copy.

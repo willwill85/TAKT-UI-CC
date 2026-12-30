@@ -18,14 +18,15 @@
     const same = dir && dir.nodeId === nodeId && dir.path === path;
     dir = { nodeId, path };
     $('dirName').textContent = P.nameOf(path) || path;
-    $('dirPath').textContent = path;
-    if (!same) $('dirRows').innerHTML = '<p class="m-empty">正在读取…</p>';
     const at = dir;
+    const where = (text) => { $('dirPath').innerHTML = `${P.nodeMark(nodeId)} ${esc(text)}`; };
+    where(path);
+    if (!same) $('dirRows').innerHTML = '<p class="m-empty">正在读取…</p>';
     try {
       const d = await api(`/api/files?${new URLSearchParams({ nodeId, cwd: path, depth: '1' })}`);
       if (dir !== at) return;
       // a folder outside the synced work folder has no copy on the computer: the workbench answers with the work folder
-      if (d.remoteRoot && d.remoteRoot !== path) $('dirPath').textContent = `${d.remoteRoot}（${path} 不在同步目录里）`;
+      if (d.remoteRoot && d.remoteRoot !== path) where(`${d.remoteRoot}（${path} 不在同步目录里）`);
       $('dirRows').innerHTML = d.items.map((it) => `<button type="button" class="m-item" data-type="${it.type}" data-path="${esc(it.remotePath)}">${ICON[it.type]}<b>${esc(it.name)}</b><small>${esc([it.type === 'file' ? size(it.size) : '', P.ago(it.mtime)].filter(Boolean).join(' · '))}</small></button>`).join('')
         || '<p class="m-empty">空文件夹</p>';
     } catch (e) {
@@ -70,9 +71,9 @@
       for (const f of files) {
         if (f.size > 60 * 1048576) throw new Error(`${f.name} 超过 60 MB`);
         toast(`正在上传 ${f.name}…`);
-        await api('/api/files/upload', { method: 'POST', body: { nodeId: to.nodeId, cwd: to.path, targetDirPath: to.path, fileName: f.name, contentBase64: await base64(f) } });
+        await api(`/api/files/upload?nodeId=${encodeURIComponent(to.nodeId)}`, { method: 'POST', body: { nodeId: to.nodeId, cwd: to.path, targetDirPath: to.path, fileName: f.name, contentBase64: await base64(f) } });
       }
-      toast('已上传，稍后会同步到机器上');
+      toast('已上传');
     } catch (e) { toast(e.message); }
     if (dir === to) showDir(`${to.nodeId}:${to.path}`);
   });

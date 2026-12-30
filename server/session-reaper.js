@@ -531,6 +531,7 @@ function createSessionReaper({
   openTmuxSessions = () => new Set(),
   describeSession = () => ({}),
   onSessionsClosed = () => {},
+  handsOff = false, // looks, but closes nothing by itself: another TAKT looks after these machines
   intervalMs = 5 * 60 * 1000,
   firstRunDelayMs = 60 * 1000,
   warmupMs = 10 * 60 * 1000,
@@ -656,7 +657,7 @@ function createSessionReaper({
 
   function decide(nodeId) {
     const st = states.get(nodeId);
-    if (!st || !st.snapshot) return null;
+    if (handsOff || !st || !st.snapshot) return null;
     let open = new Set();
     try { open = openTmuxSessions(nodeId) || new Set(); } catch {}
     return decideClosures(st.snapshot, { autoClose: getSettings(nodeId).autoClose, openTmux: open });

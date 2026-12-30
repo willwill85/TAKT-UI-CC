@@ -35,6 +35,7 @@ function createSessionLife({
   getNodeById,
   runCmd,
   sshOpts = [],
+  handsOff = false,
   activePtyTabs,
   getChatHub = () => null,
   sanitizeTmuxSessionId,
@@ -137,6 +138,7 @@ function createSessionLife({
     sshOpts,
     isNodeOnline,
     openTmuxSessions,
+    handsOff,
     describeSession: (nodeId, sess) => ({ title: lookupTitle(nodeId, sess.claude && sess.claude.conversationId) }),
     onSessionsClosed: ({ records }) => {
       for (const rec of records) aliases.deleteTarget(rec.tmuxSession);

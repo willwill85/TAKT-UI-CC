@@ -7,27 +7,24 @@
  * $TAKT_HOME/computers.json keeps names and when each was last here, so that one that is off is still listed.
  */
 
-const fs = require('node:fs');
-const path = require('node:path');
+const { fileStore } = require('./json-store');
 
 const FRESH_MS = 35000;
 const FORGET_MS = 60 * 24 * 3600 * 1000;
 const MAX = 20;
 
-function createComputers({ file, now = Date.now }) {
+function createComputers({ file, store = file ? fileStore(file) : null, now = Date.now }) {
   const all = new Map(); // id -> { id, name, platform, seenAt, status, heal }
   let savedAt = 0;
   try {
-    for (const c of JSON.parse(fs.readFileSync(file, 'utf8')).computers) if (c && c.id) all.set(c.id, { ...c, status: null, heal: [] });
+    for (const c of store.load().computers) if (c && c.id) all.set(c.id, { ...c, status: null, heal: [] });
   } catch {}
 
   function save() {
-    if (!file) return;
+    if (!store) return;
     savedAt = now();
-    const tmp = `${file}.${process.pid}.tmp`;
     try {
-      fs.writeFileSync(tmp, JSON.stringify({ computers: Array.from(all.values(), ({ id, name, platform, seenAt }) => ({ id, name, platform, seenAt })) }, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      store.save({ computers: Array.from(all.values(), ({ id, name, platform, seenAt }) => ({ id, name, platform, seenAt })) });
     } catch {}
   }
 
